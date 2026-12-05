@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -14,6 +15,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -69,6 +71,8 @@ class MainActivity : Activity() {
     private lateinit var studio: Studio
     private var touchX = 0f
     private var touchY = 0f
+    private var shortGesture = false
+    private var shortDragging = false
 
     private enum class Screen(val title: String) {
         HOME("Accueil"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
@@ -125,6 +129,12 @@ class MainActivity : Activity() {
         updatePanel.detach()
         if (next != Screen.STUDIO) studio.detach()
         frame.removeAllViews()
+        frame.setBackgroundColor(if (next == Screen.SHORT_PLAYER) Color.BLACK else ground)
+        applyPlayerSystemBars()
+        if (next == Screen.SHORT_PLAYER) {
+            readingOrigin = null
+            return
+        }
         val shell = LinearLayout(this).apply {
             orientation = if (resources.configuration.screenWidthDp >= 600) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
@@ -134,10 +144,10 @@ class MainActivity : Activity() {
         if (shell.orientation == LinearLayout.HORIZONTAL) shell.addView(rail, LinearLayout.LayoutParams(dp(108), -1))
         shell.addView(page, if (shell.orientation == LinearLayout.HORIZONTAL) LinearLayout.LayoutParams(0, -1, 1f)
             else LinearLayout.LayoutParams(-1, 0, 1f))
-        if (shell.orientation == LinearLayout.VERTICAL && next !in listOf(Screen.WATCH, Screen.SHORT_PLAYER)) {
+        if (shell.orientation == LinearLayout.VERTICAL && next != Screen.WATCH) {
             shell.addView(rail, LinearLayout.LayoutParams(-1, -2))
         }
-        val reading = next == Screen.WATCH || next == Screen.SHORT_PLAYER
+        val reading = next == Screen.WATCH
         if (!reading) {
             val header = row().apply {
                 setPadding(dp(16), 0, dp(8), 0)
@@ -409,19 +419,44 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (screen == Screen.SHORT_PLAYER && fullscreen == null) {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                touchX = event.x
-                touchY = event.y
+        val web = player
+        if (screen != Screen.SHORT_PLAYER || fullscreen != null || web == null) {
+            return super.dispatchTouchEvent(event)
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val position = IntArray(2)
+                web.getLocationOnScreen(position)
+                touchX = event.rawX
+                touchY = event.rawY
+                shortGesture = touchX >= position[0] && touchX < position[0] + web.width &&
+                    touchY >= position[1] && touchY < position[1] + web.height
+                shortDragging = false
             }
-            if (event.actionMasked == MotionEvent.ACTION_UP) {
-                val dy = event.y - touchY
-                if (abs(dy) > dp(84) && abs(dy) > abs(event.x - touchX) * 2) {
+            MotionEvent.ACTION_MOVE -> if (shortGesture) {
+                val dy = event.rawY - touchY
+                if (!shortDragging && abs(dy) >= dp(24) && abs(dy) > abs(event.rawX - touchX) * 2) {
                     val cancel = MotionEvent.obtain(event)
                     cancel.action = MotionEvent.ACTION_CANCEL
                     super.dispatchTouchEvent(cancel)
                     cancel.recycle()
-                    moveShort(if (dy < 0) 1 else -1)
+                    shortDragging = true
+                }
+                if (shortDragging) return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                val consumed = shortDragging
+                shortGesture = false
+                shortDragging = false
+                if (consumed) return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val wasDragging = shortDragging
+                val dy = event.rawY - touchY
+                shortGesture = false
+                shortDragging = false
+                if (wasDragging) {
+                    if (abs(dy) >= dp(76)) moveShort(if (dy < 0) 1 else -1)
                     return true
                 }
             }
@@ -513,13 +548,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun watch(video: Video, from: Screen, short: Boolean = false) {
-        if (screen != Screen.WATCH && screen != Screen.SHORT_PLAYER) watchBackY = readingOrigin?.scrollY ?: 0
-        watchBack = from
-        show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
+    private fun createPlayer(): WebView {
         val web = WebView(this)
         player = web
-        web.setBackgroundColor(android.graphics.Color.BLACK)
+        web.setBackgroundColor(Color.BLACK)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.useWideViewPort = true
@@ -541,18 +573,44 @@ class MainActivity : Activity() {
                 fullscreen = view
                 chromeCallback = callback
                 frame.addView(view, FrameLayout.LayoutParams(-1, -1))
-                window.insetsController?.hide(WindowInsets.Type.systemBars())
+                applyPlayerSystemBars()
             }
 
             override fun onHideCustomView() = exitFullscreen()
         }
-        val viewport = MediaFrame(if (short) .77f else 16f / 9f, dp(200), dp(378))
-        viewport.setBackgroundColor(android.graphics.Color.BLACK)
+        return web
+    }
+
+    private fun startPlayback(web: WebView, video: Video) {
+        web.post {
+            if (player == web) {
+                web.loadUrl("https://www.youtube.com/embed/${video.id}?playsinline=1&rel=0&autoplay=1",
+                    mapOf("Referer" to "https://$packageName"))
+            }
+        }
+    }
+
+    private fun watch(video: Video, from: Screen, short: Boolean = false) {
+        if (!short && video.explicitShort) {
+            val playlist = (listOf(video) + savedShorts(feedCache.orEmpty())).distinctBy(Video::id)
+            openShorts(playlist, 0, from)
+            return
+        }
+        if (screen != Screen.WATCH && screen != Screen.SHORT_PLAYER) watchBackY = readingOrigin?.scrollY ?: 0
+        watchBack = from
+        show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
+        val web = createPlayer()
+        if (short) {
+            showShortPlayer(web, video)
+            startPlayback(web, video)
+            return
+        }
+
+        val viewport = MediaFrame(16f / 9f, dp(200), dp(378))
+        viewport.setBackgroundColor(Color.BLACK)
         viewport.addView(web, FrameLayout.LayoutParams(-1, -1))
         body.addView(viewport, LinearLayout.LayoutParams(-1, -2))
-        val origin = "https://$packageName"
-        web.loadUrl("https://www.youtube.com/embed/${video.id}?playsinline=1&rel=0&autoplay=1",
-            mapOf("Referer" to origin))
+        startPlayback(web, video)
 
         val panel = column().apply { setPadding(dp(16), dp(14), dp(16), dp(20)) }
         body.addView(panel)
@@ -589,34 +647,105 @@ class MainActivity : Activity() {
         }
         actions.addView(options)
         panel.addView(actions)
-        if (video.channelId.isBlank() || video.title.isBlank()) {
-            val catalog = Catalog(library.apiKey)
-            task({ catalog.details(video) }, reportError = false) { details ->
-                if (details != null) {
-                    current = details.copy(explicitShort = video.explicitShort)
-                    knownVideos.put(current.id, current)
-                    library.enrichLike(current)
-                    heading.text = current.label
-                    name.text = current.channel.ifBlank { "YouTube" }
-                    attribution.text = metadata(current)
-                    follow.visibility = if (YouTubeLinks.isChannelId(current.channelId)) View.VISIBLE else View.GONE
-                    follow.text = followLabel(current.channelId)
-                }
-            }
+        resolveVideo(video) { details ->
+            current = details
+            heading.text = current.label
+            name.text = current.channel.ifBlank { "YouTube" }
+            attribution.text = metadata(current)
+            follow.visibility = if (YouTubeLinks.isChannelId(current.channelId)) View.VISIBLE else View.GONE
+            follow.text = followLabel(current.channelId)
         }
-        if (short) {
-            val controls = row()
-            controls.addView(button("Précédent") { moveShort(-1) }.apply { isEnabled = shortIndex > 0 })
-            controls.addView(button("Suivant") { moveShort(1) }.apply { isEnabled = shortIndex < shortPlaylist.lastIndex })
-            panel.addView(controls)
-        } else {
-            comments(panel, video)
-            val moreVideos = library.rank(feedCache.orEmpty() + searchResults.items)
-                .filter { it.id != video.id && !it.explicitShort }.take(8)
-            if (moreVideos.isNotEmpty()) {
-                gap(panel)
-                section(panel, "À regarder ensuite", null)
-                moreVideos.forEach { card(panel, it, from) }
+        comments(panel, video)
+        val moreVideos = library.rank(feedCache.orEmpty() + searchResults.items)
+            .filter { it.id != video.id && !it.explicitShort }.take(8)
+        if (moreVideos.isNotEmpty()) {
+            gap(panel)
+            section(panel, "À regarder ensuite", null)
+            moreVideos.forEach { card(panel, it, from) }
+        }
+    }
+
+    private fun showShortPlayer(web: WebView, video: Video) {
+        val background = 0xff101217.toInt()
+        val foreground = Color.WHITE
+        val secondary = 0xffc7c9d2.toInt()
+        val chrome = column().apply { setBackgroundColor(background) }
+        frame.addView(chrome, FrameLayout.LayoutParams(-1, -1))
+
+        val header = row().apply { setPadding(dp(6), 0, dp(6), 0) }
+        header.addView(iconButton(Glyph.BACK, "Retour", foreground) { onBackPressed() })
+        val creator = label(video.channel.ifBlank { "YouTube" }, 14, secondary, true).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        header.addView(creator, LinearLayout.LayoutParams(0, -2, 1f))
+        val options = iconButton(Glyph.MORE, "Options du Short", foreground)
+        header.addView(options)
+        chrome.addView(header)
+        chrome.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val footer = row().apply { setPadding(dp(14), dp(3), dp(6), dp(3)) }
+        val title = label(video.label, 14, foreground, true).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, dp(6), 0)
+        }
+        footer.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+        val like = iconButton(Glyph.HEART, likeLabel(video.id), foreground)
+        val likeImage = like.getChildAt(0) as ImageView
+        fun updateLike() {
+            val liked = library.isLiked(video.id)
+            like.isSelected = liked
+            like.contentDescription = likeLabel(video.id)
+            likeImage.setImageDrawable(GlyphDrawable(if (liked) Glyph.HEART_FILLED else Glyph.HEART,
+                if (liked) 0xffbac6ff.toInt() else foreground))
+        }
+
+        var current = video
+        like.setOnClickListener {
+            library.toggleLike(current)
+            feedCache = null
+            updateLike()
+        }
+        updateLike()
+        footer.addView(like)
+        footer.addView(iconButton(Glyph.SHARE, "Partager", foreground) { share(current) })
+        chrome.addView(footer)
+
+        options.setOnClickListener {
+            val actions = buildList<Pair<String, () -> Unit>> {
+                if (shortIndex > 0) add("Short précédent" to { moveShort(-1) })
+                if (shortIndex < shortPlaylist.lastIndex) add("Short suivant" to { moveShort(1) })
+                if (YouTubeLinks.isChannelId(current.channelId)) {
+                    val channel = Channel(current.channelId, current.channel.ifBlank { current.channelId })
+                    val isFollowed = library.channels().any { it.id == channel.id }
+                    add((if (isFollowed) "Se désabonner dans DigTube" else "Suivre dans DigTube") to {
+                        if (isFollowed) library.unfollow(channel.id) else library.follow(channel)
+                        feedCache = null
+                    })
+                }
+                add("Ouvrir sur YouTube" to { openExternal(videoUri(current)) })
+            }
+            popup(options, actions)
+        }
+
+        resolveVideo(video) { details ->
+            current = details
+            creator.text = current.channel.ifBlank { "YouTube" }
+            title.text = current.label
+        }
+    }
+
+    private fun resolveVideo(video: Video, update: (Video) -> Unit) {
+        if (video.channelId.isNotBlank() && video.title.isNotBlank()) return
+        val catalog = Catalog(library.apiKey)
+        task({ catalog.details(video) }, reportError = false) { details ->
+            if (details != null) {
+                val resolved = details.copy(explicitShort = video.explicitShort)
+                knownVideos.put(resolved.id, resolved)
+                library.enrichLike(resolved)
+                update(resolved)
             }
         }
     }
@@ -667,9 +796,29 @@ class MainActivity : Activity() {
         fullscreen = null
         frame.removeView(view)
         frame.getChildAt(0)?.visibility = View.VISIBLE
-        window.insetsController?.show(WindowInsets.Type.systemBars())
+        applyPlayerSystemBars()
         chromeCallback?.onCustomViewHidden()
         chromeCallback = null
+    }
+
+    private fun applyPlayerSystemBars() {
+        val controller = window.insetsController ?: return
+        val immersive = screen == Screen.SHORT_PLAYER || fullscreen != null
+        val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        val appearance = if (!immersive && resources.getBoolean(R.bool.light_bars)) light else 0
+        controller.setSystemBarsAppearance(appearance, light)
+        if (immersive) {
+            controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsets.Type.systemBars())
+        } else {
+            controller.show(WindowInsets.Type.systemBars())
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && (screen == Screen.SHORT_PLAYER || fullscreen != null)) applyPlayerSystemBars()
     }
 
     private fun leavePlayer() {
@@ -907,9 +1056,10 @@ class MainActivity : Activity() {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    private fun iconButton(glyph: Glyph, name: String, action: (() -> Unit)? = null) = FrameLayout(this).apply {
+    private fun iconButton(glyph: Glyph, name: String, ink: Int = textColor,
+                           action: (() -> Unit)? = null) = FrameLayout(this).apply {
         layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-        addView(icon(glyph, textColor), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+        addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
         background = ripple(android.graphics.Color.TRANSPARENT, 14)
         contentDescription = name
         isFocusable = true

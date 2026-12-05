@@ -7,7 +7,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
-internal enum class Glyph { HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE }
+internal enum class Glyph { HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -59,6 +59,30 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int) : D
                 canvas.drawLine(15f, 14f, 15f, 20f, paint)
             }
             Glyph.BACK -> path(13.5f, 5f, 6.5f, 12f, 13.5f, 19f, 6.5f, 12f, 20f, 12f)
+            Glyph.HEART, Glyph.HEART_FILLED -> {
+                val heart = Path().apply {
+                    moveTo(12f, 20f)
+                    cubicTo(8f, 17f, 3f, 13f, 3f, 8.5f)
+                    cubicTo(3f, 4f, 8.7f, 2.7f, 12f, 7f)
+                    cubicTo(15.3f, 2.7f, 21f, 4f, 21f, 8.5f)
+                    cubicTo(21f, 13f, 16f, 17f, 12f, 20f)
+                    close()
+                }
+                if (glyph == Glyph.HEART_FILLED) paint.style = Paint.Style.FILL
+                canvas.drawPath(heart, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            Glyph.SHARE -> {
+                path(20f, 9.5f, 13f, 3.5f, 13f, 7.5f)
+                val arrow = Path().apply {
+                    moveTo(13f, 7.5f)
+                    cubicTo(6f, 7.5f, 4f, 12.5f, 4f, 19.5f)
+                    cubicTo(6.5f, 15.5f, 9.5f, 13.5f, 13f, 13.5f)
+                    lineTo(13f, 17.5f)
+                    lineTo(20f, 9.5f)
+                }
+                canvas.drawPath(arrow, paint)
+            }
             Glyph.MORE -> {
                 paint.style = Paint.Style.FILL
                 for (y in listOf(6f, 12f, 18f)) canvas.drawCircle(12f, y, 1.35f, paint)
