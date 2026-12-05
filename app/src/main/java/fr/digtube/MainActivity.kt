@@ -1632,7 +1632,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun createPlayer(pageUrl: String, onPreviewEnd: (() -> Unit)? = null): WebView {
+    private fun createPlayer(pageUrl: String, onPreviewState: ((Boolean) -> Unit)? = null): WebView {
         val web = WebView(this)
         web.setBackgroundColor(Color.BLACK)
         web.settings.javaScriptEnabled = true
@@ -1645,14 +1645,17 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val uri = request.url
-                if (onPreviewEnd == null && request.hasGesture() && uri.scheme == "https") openExternal(uri)
+                if (onPreviewState == null && request.hasGesture() && uri.scheme == "https") openExternal(uri)
                 return true
             }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                if (message.sourceId() == pageUrl && onPreviewEnd != null) {
-                    if (message.message() in listOf("DigTubePlayback:unavailable", "DigTubePlayback:previewEnded")) onPreviewEnd()
+                if (message.sourceId() == pageUrl && onPreviewState != null) {
+                    when (message.message()) {
+                        "DigTubePlayback:previewStarted" -> onPreviewState(true)
+                        "DigTubePlayback:unavailable", "DigTubePlayback:previewEnded" -> onPreviewState(false)
+                    }
                     if (message.message().startsWith("DigTubePlayback:")) return true
                 }
                 if (player == web && message.sourceId() == pageUrl) {
@@ -1671,7 +1674,7 @@ class MainActivity : Activity() {
             }
 
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                if (onPreviewEnd != null || fullscreen != null) { callback.onCustomViewHidden(); return }
+                if (onPreviewState != null || fullscreen != null) { callback.onCustomViewHidden(); return }
                 frame.getChildAt(0).visibility = View.GONE
                 fullscreen = view
                 chromeCallback = callback
@@ -3520,11 +3523,22 @@ class MainActivity : Activity() {
             if (reason != null) addView(badge(reason), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         }
         info.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        val sound = if (previews) iconButton(Glyph.MUTED, "Activer le son de l’aperçu") { feedPreview.toggleSound(cover) }
+            .apply { visibility = View.GONE } else null
+        sound?.let(info::addView)
         info.addView(videoHeart(video))
         info.addView(videoMenu(video))
         item.addView(info)
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
-        if (previews) feedPreview.register(cover, video)
+        if (sound != null) {
+            feedPreview.register(cover, video) { muted ->
+                sound.visibility = if (muted == null) View.GONE else View.VISIBLE
+                if (muted != null) {
+                    sound.contentDescription = if (muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
+                    (sound.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (muted) Glyph.MUTED else Glyph.SOUND, textColor))
+                }
+            }
+        }
     }
 
     /** Vignette à gauche, texte à droite : liste compacte des vidéos d’une chaîne, de l’historique, etc. */

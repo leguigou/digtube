@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT
+    COMMENT, SOUND, MUTED
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -158,6 +158,16 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 path(4f, 6.5f, 20f, 6.5f)
                 path(9f, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15f, 6.5f)
                 path(6f, 6.5f, 7f, 20.5f, 17f, 20.5f, 18f, 6.5f)
+            }
+            Glyph.SOUND, Glyph.MUTED -> {
+                path(3f, 9f, 7f, 9f, 12f, 5f, 12f, 19f, 7f, 15f, 3f, 15f, 3f, 9f)
+                if (glyph == Glyph.SOUND) {
+                    canvas.drawArc(8.5f, 7f, 18.5f, 17f, -55f, 110f, false, paint)
+                    canvas.drawArc(7f, 3.5f, 23f, 20.5f, -55f, 110f, false, paint)
+                } else {
+                    canvas.drawLine(16f, 9f, 21f, 15f, paint)
+                    canvas.drawLine(21f, 9f, 16f, 15f, paint)
+                }
             }
             Glyph.COMMENT -> {
                 path(5f, 4f, 19f, 4f, 21f, 6f, 21f, 15f, 19f, 17f, 11f, 17f, 6f, 21f,
