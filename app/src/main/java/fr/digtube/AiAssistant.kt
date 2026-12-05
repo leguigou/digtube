@@ -46,11 +46,16 @@ val AI_PROVIDERS = listOf(
     AiProvider("custom", "Personnalisé", "", "", needsKey = false)
 )
 
-internal class AiFailure(message: String, val detail: String? = null) : IllegalStateException(message)
+internal open class AiFailure(message: String, val detail: String? = null) : IllegalStateException(message)
+
+internal class AiOutputFailure(message: String) : AiFailure(message)
 
 /** Client minimal pour toute API compatible OpenAI : DeepSeek, OpenAI, Mistral, LM Studio, Ollama… */
 internal class AiClient(private val config: AiConfig) {
     private val base = config.url.trim().trimEnd('/')
+    private val directDeepSeek = runCatching { java.net.URI(base) }.getOrNull()?.let { uri ->
+        uri.scheme.equals("https", ignoreCase = true) && uri.host.equals("api.deepseek.com", ignoreCase = true)
+    } == true
 
     fun models(): List<String> {
         val json = request("$base/models", null, 15_000)
@@ -58,31 +63,31 @@ internal class AiClient(private val config: AiConfig) {
         return List(data.length()) { data.optJSONObject(it)?.optString("id").orEmpty() }.filter(String::isNotBlank).sorted()
     }
 
-    /** Envoie un message (avec une image facultative en data URL) et renvoie le texte de la réponse. */
-    fun chat(system: String, user: String, image: String? = null, maxTokens: Int = 1800): String =
-        converse(listOf("system" to system, "user" to user), image, maxTokens)
-
-    /** Discussion complète (rôles system, user, assistant) ; l’image éventuelle accompagne le dernier message. */
-    fun converse(turns: List<Pair<String, String>>, image: String? = null, maxTokens: Int = 1800): String {
+    /** Renvoie le texte final du modèle. L’image éventuelle accompagne la demande. */
+    fun chat(system: String, user: String, image: String? = null, maxTokens: Int = 1800, jsonObject: Boolean = false): String {
+        val content: Any = if (image == null) user else JSONArray()
+            .put(JSONObject().put("type", "text").put("text", user))
+            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", image)))
         val messages = JSONArray()
-        turns.forEachIndexed { index, (role, text) ->
-            val content: Any = if (image == null || index != turns.lastIndex) text else JSONArray()
-                .put(JSONObject().put("type", "text").put("text", text))
-                .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", image)))
-            messages.put(JSONObject().put("role", role).put("content", content))
-        }
+            .put(JSONObject().put("role", "system").put("content", system))
+            .put(JSONObject().put("role", "user").put("content", content))
         val body = JSONObject()
             .put("model", config.model.trim())
             .put("temperature", 0.6)
             .put("max_tokens", maxTokens)
             .put("messages", messages)
+        if (directDeepSeek) {
+            body.put("thinking", JSONObject().put("type", "disabled"))
+            if (jsonObject) body.put("response_format", JSONObject().put("type", "json_object"))
+        }
         val json = request("$base/chat/completions", body, 180_000)
-        val message = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            ?: throw AiFailure("Réponse inattendue du fournisseur.", json.toString().take(400))
-        return message.optString("content").ifBlank {
-            // Certains modèles « raisonneurs » mettent tout dans reasoning_content si la limite est atteinte.
-            message.optString("reasoning_content")
-        }.ifBlank { throw AiFailure("Le modèle a renvoyé une réponse vide.") }
+        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: throw AiFailure("Réponse inattendue du fournisseur.")
+        if (choice.optString("finish_reason") == "length") {
+            throw AiOutputFailure("La réponse du modèle a été interrompue avant la fin.")
+        }
+        val message = choice.optJSONObject("message") ?: throw AiFailure("Réponse inattendue du fournisseur.")
+        return (message.opt("content") as? String)?.takeIf(String::isNotBlank)
+            ?: throw AiOutputFailure("Le modèle n’a pas donné de réponse finale.")
     }
 
     private fun request(url: String, body: JSONObject?, readTimeout: Int): JSONObject {
@@ -118,7 +123,7 @@ internal class AiClient(private val config: AiConfig) {
                     else -> "Le fournisseur a répondu avec le code $code."
                 }, reason ?: text.take(400).ifBlank { null })
             }
-            return runCatching { JSONObject(text) }.getOrElse { throw AiFailure("Réponse illisible du fournisseur.", text.take(400)) }
+            return runCatching { JSONObject(text) }.getOrElse { throw AiFailure("Réponse illisible du fournisseur.") }
         } catch (failure: AiFailure) {
             throw failure
         } catch (failure: java.net.SocketTimeoutException) {
@@ -192,12 +197,26 @@ internal object AiRecommendations {
         }
     }.take(14_000)
 
+    fun request(client: AiClient, context: String, image: String?): AiAdvice {
+        fun complete(prompt: String, maxTokens: Int) =
+            parse(client.chat(prompt, context, image, maxTokens = maxTokens, jsonObject = true))
+        return try {
+            complete(SYSTEM, 2_400)
+        } catch (_: AiOutputFailure) {
+            complete("$SYSTEM\nGarde les textes courts et renvoie uniquement l’objet JSON complet.", 4_800)
+        }
+    }
+
     fun parse(text: String): AiAdvice {
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        if (start < 0 || end <= start) throw AiFailure("Le modèle n’a pas répondu au format attendu.", text.take(400))
-        val json = runCatching { JSONObject(text.substring(start, end + 1)) }
-            .getOrElse { throw AiFailure("Le modèle a renvoyé un JSON invalide.", text.take(400)) }
+        val answer = text.trimStart().replaceFirst(Regex("""(?is)^<think\b[^>]*>.*?(?:</think\s*>|\z)"""), "")
+        val start = answer.indexOf('{')
+        val end = answer.lastIndexOf('}')
+        if (start < 0 || end <= start) throw AiOutputFailure("Le modèle n’a pas répondu au format attendu.")
+        val json = runCatching { JSONObject(answer.substring(start, end + 1)) }
+            .getOrElse { throw AiOutputFailure("Le modèle a renvoyé une réponse structurée illisible.") }
+        if (json.optJSONArray("chaines") == null || json.optJSONArray("recherches") == null) {
+            throw AiOutputFailure("La réponse du modèle ne contient pas les listes attendues.")
+        }
         fun strings(name: String) = json.optJSONArray(name)?.let { array -> List(array.length()) { array.optString(it) } }
             .orEmpty().map(String::trim).filter(String::isNotBlank)
         fun objects(name: String) = json.optJSONArray(name)?.let { array -> List(array.length()) { array.optJSONObject(it) } }

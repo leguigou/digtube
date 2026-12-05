@@ -301,7 +301,7 @@ internal class AiPanel(private val a: MainActivity) {
         render()
         Thread {
             val outcome = runCatching {
-                val result = AiRecommendations.parse(AiClient(config).chat(AiRecommendations.SYSTEM, text, picture))
+                val result = AiRecommendations.request(AiClient(config), text, picture)
                 a.runOnUiThread { advice = result; channels = emptyList(); missing = emptyList(); videos.clear(); step = "Vérification sur YouTube…"; render() }
                 // Vérifie chaque chaîne : pseudo exact d’abord (peu coûteux), sinon recherche par nom.
                 val found = mutableListOf<Pair<ChannelProfile, String>>()
