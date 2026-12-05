@@ -42,6 +42,7 @@ class MainActivity : Activity() {
         private const val FEED_PAGE = 20
         private const val FEED_SOURCES = 10
         private const val FEED_END = "\u0000fin"
+        private const val SHORT_TIMELINE_CLEARANCE_DP = 112
         const val EXPORT_JSON = 61
         const val EXPORT_CSV = 62
         const val IMPORT_DATA = 63
@@ -1369,9 +1370,15 @@ class MainActivity : Activity() {
                 touchY = event.rawY
                 val x = touchX - position[0]
                 val y = touchY - position[1]
-                playerGesture = x >= 0 && x < web.width && y >= 0 && y < web.height
+                val onShortActions = shortActions?.takeIf(View::isShown)?.let { actions ->
+                    actions.getLocationOnScreen(position)
+                    touchX >= position[0] && touchX < position[0] + actions.width &&
+                        touchY >= position[1] && touchY < position[1] + actions.height
+                } ?: false
+                playerGesture = !onShortActions && x >= 0 && x < web.width && y >= 0 && y < web.height
+                val timelineClearance = if (screen == Screen.SHORT_PLAYER) SHORT_TIMELINE_CLEARANCE_DP else 56
                 seekGesture = playerGesture && playerPaused && x >= dp(24) &&
-                    x <= web.width - dp(24) && y < web.height - dp(56)
+                    x <= web.width - dp(24) && y < web.height - dp(timelineClearance)
                 playerDrag = null
             }
             MotionEvent.ACTION_MOVE -> if (playerGesture) {
@@ -1760,7 +1767,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Le Short conserve la largeur disponible pendant la lecture. */
+    /** Les actions en pause se superposent au Short au-dessus de la barre de lecture. */
     private fun showShortPlayer(web: WebView, video: Video) {
         val white = Color.WHITE
         val stage = column().apply { setBackgroundColor(Color.BLACK) }
@@ -1777,12 +1784,11 @@ class MainActivity : Activity() {
         stage.addView(header)
         val options = iconButton(Glyph.MORE, "Options du Short", white)
 
-        val playback = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        playback.addView(web, LinearLayout.LayoutParams(0, -1, 1f))
+        val playback = FrameLayout(this)
+        playback.addView(web, FrameLayout.LayoutParams(-1, -1))
         stage.addView(playback, LinearLayout.LayoutParams(-1, 0, 1f))
         val rail = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, dp(36))
         }
         val controls = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -1790,7 +1796,11 @@ class MainActivity : Activity() {
             addView(rail, FrameLayout.LayoutParams(-1, -2))
         }
         shortActions = controls
-        playback.addView(controls, LinearLayout.LayoutParams(dp(72), -2))
+        playback.addView(controls, FrameLayout.LayoutParams(dp(72), -2, Gravity.END or Gravity.BOTTOM).apply {
+            marginEnd = dp(8)
+            topMargin = dp(52)
+            bottomMargin = dp(SHORT_TIMELINE_CLEARANCE_DP)
+        })
         rail.addView(options, LinearLayout.LayoutParams(dp(48), dp(48)))
 
         fun railAction(glyph: Glyph, text: String, ink: Int = white, action: (FrameLayout, TextView) -> Unit): Pair<FrameLayout, TextView> {
@@ -1921,13 +1931,33 @@ class MainActivity : Activity() {
 
     /** Capture la zone du lecteur dans Images/DigTube. */
     private fun captureShort(web: WebView, video: Video) {
-        if (web.width == 0 || web.height == 0) return
+        val controls = shortActions ?: return
+        if (controls.alpha == 0f) return
+        controls.alpha = 0f
+        // Laisser le calque disparaître à l’écran avant de copier le contenu de la fenêtre.
+        web.postOnAnimation {
+            web.postOnAnimation capture@{
+                if (player != web || fullscreen != null) {
+                    controls.alpha = 1f
+                    return@capture
+                }
+                captureShortFrame(web, video) { controls.alpha = 1f }
+            }
+        }
+    }
+
+    private fun captureShortFrame(web: WebView, video: Video, restoreControls: () -> Unit) {
+        if (web.width == 0 || web.height == 0) {
+            restoreControls()
+            return
+        }
         val position = IntArray(2)
         web.getLocationInWindow(position)
         val area = android.graphics.Rect(position[0], position[1], position[0] + web.width, position[1] + web.height)
         val bitmap = android.graphics.Bitmap.createBitmap(web.width, web.height, android.graphics.Bitmap.Config.ARGB_8888)
         runCatching {
             android.view.PixelCopy.request(window, area, bitmap, { result ->
+                restoreControls()
                 if (result != android.view.PixelCopy.SUCCESS) {
                     bitmap.recycle()
                     notice("La capture a échoué (code $result).")
@@ -1945,6 +1975,7 @@ class MainActivity : Activity() {
                 }
             }, android.os.Handler(mainLooper))
         }.onFailure {
+            restoreControls()
             bitmap.recycle()
             notice("La capture n’est pas disponible sur cet appareil.")
         }
