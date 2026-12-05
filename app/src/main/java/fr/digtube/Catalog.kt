@@ -509,13 +509,23 @@ class Catalog(private val key: String) {
         }
     }
 
-    fun commentPreview(id: String): PublicComment? {
+    fun commentPreview(id: String): PublicComment? = publicComments(id, limit = 1).items.firstOrNull()
+
+    fun publicComments(id: String, next: String? = null, limit: Int = 20): Page<PublicComment> {
         require(YouTubeLinks.isVideoId(id))
-        val response = api("commentThreads", "part" to "snippet", "videoId" to id,
-            "maxResults" to "1", "order" to "relevance", "textFormat" to "plainText")
-        val snippet = items(response).firstOrNull()?.getJSONObject("snippet")
-            ?.getJSONObject("topLevelComment")?.getJSONObject("snippet") ?: return null
-        return PublicComment(snippet.optString("authorDisplayName"), snippet.getString("textDisplay"))
+        val query = buildList {
+            addAll(listOf("part" to "snippet", "videoId" to id, "maxResults" to limit.toString(),
+                "order" to "relevance", "textFormat" to "plainText"))
+            next?.let { add("pageToken" to it) }
+        }
+        val response = api("commentThreads", *query.toTypedArray())
+        val comments = items(response).mapNotNull { item ->
+            val snippet = item.optJSONObject("snippet")?.optJSONObject("topLevelComment")
+                ?.optJSONObject("snippet") ?: return@mapNotNull null
+            val text = snippet.optString("textDisplay").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            PublicComment(snippet.optString("authorDisplayName"), text)
+        }
+        return Page(comments, response.optString("nextPageToken").ifBlank { null })
     }
 
     fun videos(ids: List<String>): List<Video> {
