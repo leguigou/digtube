@@ -1,7 +1,8 @@
 # Dépôt d'APK
 
 Chaque APK produit s'archive sur `/apk/` du serveur du projet (`APK_HUB_URL`),
-du plus récent au plus ancien, avec sa version, sa taille et son empreinte SHA-256.
+du plus récent au plus ancien, avec sa version, sa taille et sa date. Les
+empreintes SHA-256 sont dans `/apk/index.json` et `/apk/latest.json`.
 
 ## Accès et rétention
 
