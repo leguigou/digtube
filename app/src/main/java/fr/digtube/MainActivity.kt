@@ -39,6 +39,8 @@ import kotlin.math.abs
 class MainActivity : Activity() {
     private companion object {
         private const val FEED_PAGE = 20
+        private const val HOME_SHORT_GRID_SIZE = 4
+        private const val HOME_SHORT_CAROUSEL_SIZE = 15
         private const val FEED_SOURCES = 10
         private const val FEED_END = "\u0000fin"
         private const val SHORT_TIMELINE_CLEARANCE_DP = 112
@@ -103,11 +105,13 @@ class MainActivity : Activity() {
     // Défilement infini du fil : vidéos déjà affichées, vidéos chargées en plus et sources restantes.
     private var feedShown = FEED_PAGE
     private val feedExtra = ArrayList<Video>()
+    private var feedSources = emptyList<String>()
     private var feedSourceOffset = FEED_SOURCES
     private val feedOlder = HashMap<String, String>()
     private var feedSearches = 0
     private var feedExhausted = false
     private val impressedThisSession = HashSet<String>()
+    private var feedImpressions: Map<String, Int> = emptyMap()
     private var onNearBottom: (() -> Unit)? = null
     // Posts avec images de tes chaînes, glissés de temps en temps dans le fil (lus une fois par actualisation).
     private var feedPosts: List<Pair<Channel, Post>>? = null
@@ -156,6 +160,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         library = Library(this)
+        startFeedRotation()
         AndroidIdentity.packageName = packageName
         AndroidIdentity.certSha1 = signingSha1()
         channelPage = ChannelPage(this)
@@ -323,13 +328,18 @@ class MainActivity : Activity() {
     /** Recharge les données de l’écran et renouvelle les recommandations. */
     private fun refresh(target: Screen) {
         refreshRound++
-        Recommender.shuffleSeed = System.nanoTime()
+        startFeedRotation()
         feedCache = null
         discoveryCache = null
         resetFeedStream()
         if (target == Screen.CHANNEL) channelPage.refresh()
         show(target)
         notice(if (target == Screen.CHANNEL) "Chaîne actualisée." else "Nouvelles recommandations en cours de chargement…")
+    }
+
+    private fun startFeedRotation() {
+        Recommender.shuffleSeed = System.nanoTime()
+        feedImpressions = library.impressions()
     }
 
     /**
@@ -420,6 +430,7 @@ class MainActivity : Activity() {
     private fun resetFeedStream() {
         feedShown = FEED_PAGE
         feedExtra.clear()
+        feedSources = emptyList()
         feedSourceOffset = FEED_SOURCES
         feedOlder.clear()
         feedSearches = 0
@@ -536,11 +547,19 @@ class MainActivity : Activity() {
     private fun fetchFeed(status: View, done: (List<Video>) -> Unit) {
         val catalog = Catalog(library.apiKey)
         val ids = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
+        val priority = FEED_SOURCES / 2
+        val ordered = if (ids.size <= FEED_SOURCES) ids else ids.take(priority) +
+            ids.drop(priority).shuffled(kotlin.random.Random(Recommender.shuffleSeed))
         task({
-            ids.take(FEED_SOURCES).map { runCatching { catalog.uploads(it) } }
+            ordered.take(FEED_SOURCES).map { runCatching { catalog.uploads(it) } }
         }, reportError = false) { results ->
             val videos = results.flatMap { it.getOrDefault(emptyList()) }
             if (results.any { it.isSuccess }) {
+                if (feedSources != ordered) {
+                    feedSources = ordered
+                    feedSourceOffset = FEED_SOURCES
+                    feedExhausted = false
+                }
                 feedCache = videos
                 videos.forEach { knownVideos.put(it.id, it) }
             }
@@ -671,9 +690,11 @@ class MainActivity : Activity() {
         list.removeAllViews()
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
-        val seen = library.impressions()
+        val seen = feedImpressions
         val pool = (videos + discoveryCache.orEmpty()).filterNot(Video::explicitShort)
-        val ranked = recommender.rank(pool.sortedByDescending(Video::published))
+        val ranked = recommender.rank(pool.sortedByDescending(Video::published)).withIndex()
+            .sortedBy { (index, video) -> index + 3 * (seen[video.id] ?: 0).coerceIn(0, 3) }
+            .map { it.value }
         fun isFresh(video: Video) = video.id !in watchedIds && (seen[video.id] ?: 0) < 3
         val (fresh, stale) = ranked.partition(::isFresh)
         // Pas assez de nouveautés : on garde les vidéos déjà proposées (pas celles déjà vues) dans le fil principal.
@@ -682,7 +703,7 @@ class MainActivity : Activity() {
         val known = keep.map(Video::id).toHashSet()
         val stream = ArrayList(keep)
         recommender.rank(feedExtra).forEach { if (known.add(it.id)) stream += it }
-        val clips = savedShorts(videos)
+        val clips = rotateShorts(savedShorts(videos), watchedIds, seen)
         if (stream.isEmpty() && clips.isEmpty() && later.isEmpty()) {
             section(list, "Ton fil", "Tu peux ajouter une chaîne ou ouvrir une vidéo YouTube directement.")
             list.addView(button("Ajouter une chaîne", true) { addChannel() })
@@ -691,10 +712,11 @@ class MainActivity : Activity() {
         }
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
 
-        // Toutes les 6 vidéos, un bloc : 4 Shorts, puis un post en images, en alternance.
+        // Les emplacements alternent entre Shorts et posts. Les blocs Shorts alternent entre grille et carrousel.
         var clipCursor = 0
         var postCursor = 0
         var slot = 0
+        var gridNext = refreshRound % 2 == 0
         fun block(target: LinearLayout) {
             val posts = feedPosts.orEmpty()
             val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
@@ -706,9 +728,17 @@ class MainActivity : Activity() {
                 channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
                 target.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
             } else if (shortsOk) {
-                val chunk = clips.subList(clipCursor, minOf(clipCursor + 4, clips.size)).toList()
-                clipCursor += 4
-                shortCarousel(target, chunk)
+                val count = if (gridNext) HOME_SHORT_GRID_SIZE else HOME_SHORT_CAROUSEL_SIZE
+                val end = minOf(clipCursor + count, clips.size)
+                val chunk = clips.subList(clipCursor, end)
+                if (clipCursor == 0) impress(chunk.take(HOME_SHORT_GRID_SIZE))
+                if (gridNext) {
+                    shortGrid(target, chunk, "Shorts", Screen.HOME, columns = 2) { show(Screen.SHORTS) }
+                } else {
+                    shortCarousel(target, chunk)
+                }
+                clipCursor = end
+                gridNext = !gridNext
             }
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
@@ -768,7 +798,7 @@ class MainActivity : Activity() {
             if (feedExhausted) { end(); return }
             // Ce qu’on va chercher cette fois : d’autres chaînes, sinon (avec une clé) plus loin dans tes chaînes et tes sujets.
             val apiKey = library.apiKey
-            val all = sources()
+            val all = feedSources
             val rss = all.drop(feedSourceOffset).take(6)
             feedSourceOffset += rss.size
             val older = if (rss.isEmpty() && apiKey.isNotBlank()) all.filter { feedOlder[it] != FEED_END }.take(3) else emptyList()
@@ -1210,7 +1240,8 @@ class MainActivity : Activity() {
         body.addView(grid)
         fun render(videos: List<Video>) {
             grid.removeAllViews()
-            val clips = savedShorts(videos)
+            val watchedIds = library.watched().mapTo(HashSet()) { it.video.id }
+            val clips = rotateShorts(savedShorts(videos), watchedIds, feedImpressions)
             if (clips.isEmpty()) section(grid, "Mes Shorts", "Ajoute un lien ou suis une chaîne qui publie des Shorts.")
             else shortGrid(grid, clips, "Shorts", Screen.SHORTS, limit = 20)
         }
@@ -3680,10 +3711,11 @@ class MainActivity : Activity() {
         gap(parent)
     }
 
-    internal fun shortGrid(parent: LinearLayout, videos: List<Video>, title: String?, from: Screen, limit: Int = 20) {
+    internal fun shortGrid(parent: LinearLayout, videos: List<Video>, title: String?, from: Screen, limit: Int = 20,
+                           columns: Int = if (resources.configuration.screenWidthDp >= 720) 4 else 2,
+                           more: (() -> Unit)? = null) {
         if (videos.isEmpty()) return
-        if (title != null) shortShelfHeader(parent, title)
-        val columns = if (resources.configuration.screenWidthDp >= 720) 4 else 2
+        if (title != null) shortShelfHeader(parent, title, more)
         videos.take(limit).chunked(columns).forEachIndexed { rowIndex, entries ->
             val line = row().apply { gravity = Gravity.TOP }
             for (slot in 0 until columns) {
