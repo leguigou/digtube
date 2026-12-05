@@ -137,6 +137,22 @@ class Library(context: Context) {
     fun removeChannelLike(id: String) = save("liked_channels", likedChannels().filterNot { it.id == id }.map(::encodeChannel))
     fun removeLike(id: String) = save("liked", objects("liked").filterNot { it.optString("id") == id })
 
+    /** Vrai tant qu’aucune donnée personnelle n’est enregistrée (première installation ou réinstallation). */
+    fun isEmpty() = objects("liked").isEmpty() && objects("liked_channels").isEmpty() &&
+        objects("channels").isEmpty() && objects("shorts").isEmpty() && !prefs.contains("tuning")
+
+    var restoreOffered: Boolean
+        get() = prefs.getBoolean("restore_offered", false)
+        set(value) { prefs.edit().putBoolean("restore_offered", value).apply() }
+
+    var backupHash: Int
+        get() = prefs.getInt("backup_hash", 0)
+        set(value) { prefs.edit().putInt("backup_hash", value).apply() }
+
+    /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
+    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning")
+        .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode()
+
     fun clearHistory() {
         prefs.edit().remove("liked").remove("liked_channels").apply()
     }

@@ -499,6 +499,23 @@ internal class ChannelPage(private val a: MainActivity) {
                             setMargins(0, a.dp(if (fullscreen) 56 else 12), a.dp(12), 0)
                         })
                     }
+                    // Bouton de téléchargement de cette image, à l’unité.
+                    frame.addView(FrameLayout(a).apply {
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.OVAL
+                            setColor(0xb30b0c12.toInt())
+                        }
+                        foreground = a.ripple(Color.TRANSPARENT, 22)
+                        isFocusable = true
+                        contentDescription = "Télécharger l’image ${index + 1}"
+                        addView(a.icon(Glyph.DOWNLOAD, Color.WHITE), FrameLayout.LayoutParams(a.dp(22), a.dp(22), Gravity.CENTER))
+                        setOnClickListener {
+                            a.pop(this)
+                            a.downloadImage(url, "DigTube-post-${channel.id.takeLast(6)}-${index + 1}-${System.currentTimeMillis()}")
+                        }
+                    }, FrameLayout.LayoutParams(a.dp(44), a.dp(44), Gravity.BOTTOM or Gravity.END).apply {
+                        setMargins(0, 0, a.dp(12), a.dp(if (fullscreen) 32 else 12))
+                    })
                     val height = if (fullscreen) scroller.height else tile
                     strip.addView(frame, LinearLayout.LayoutParams(tile, height).apply {
                         if (!fullscreen && index < images.lastIndex) marginEnd = gap

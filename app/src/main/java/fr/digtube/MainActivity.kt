@@ -41,6 +41,8 @@ class MainActivity : Activity() {
         const val EXPORT_JSON = 61
         const val EXPORT_CSV = 62
         const val IMPORT_DATA = 63
+        const val HEADER_HEIGHT = 60
+        const val BACKUP_NAME = "digtube-sauvegarde.json"
     }
 
     internal val ground get() = getColor(R.color.ground)
@@ -133,6 +135,7 @@ class MainActivity : Activity() {
         })
         localVideo?.let(studio::open)
         account.restore(awaitingConsent)
+        if (savedInstanceState == null && localVideo == null) frame.post { offerRestore() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -167,10 +170,11 @@ class MainActivity : Activity() {
             shell.addView(rail, LinearLayout.LayoutParams(-1, -2))
         }
         val reading = next == Screen.WATCH
+        var topBar: LinearLayout? = null
         if (!reading) {
             val header = row().apply {
                 setPadding(dp(16), 0, dp(8), 0)
-                minimumHeight = dp(60)
+                minimumHeight = dp(HEADER_HEIGHT)
             }
             if (next == Screen.HOME) {
                 header.addView(ImageView(this).apply {
@@ -198,15 +202,23 @@ class MainActivity : Activity() {
                     header.addView(iconButton(Glyph.SHARE, "Partager la chaîne") { channelPage.share() })
                 }
             }
-            page.addView(header)
+            topBar = header
         }
         val scroll = ScrollView(this).apply { isFillViewport = true; clipToPadding = false }
         readingOrigin = scroll
         body = column().apply {
-            if (!reading) setPadding(dp(16), dp(4), dp(16), dp(24))
+            // La barre du haut flotte au-dessus du contenu : on réserve sa hauteur.
+            if (!reading) setPadding(dp(16), dp(4) + dp(HEADER_HEIGHT), dp(16), dp(24))
         }
         scroll.addView(body, FrameLayout.LayoutParams(-1, -2))
-        page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val stack = FrameLayout(this)
+        stack.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        topBar?.let { bar ->
+            bar.setBackgroundColor(ground)
+            stack.addView(bar, FrameLayout.LayoutParams(-1, dp(HEADER_HEIGHT), Gravity.TOP))
+            hideOnScroll(scroll, bar)
+        }
+        page.addView(stack, LinearLayout.LayoutParams(-1, 0, 1f))
         when (next) {
             Screen.HOME -> home()
             Screen.SEARCH -> search(false)
@@ -220,6 +232,27 @@ class MainActivity : Activity() {
             Screen.WATCH, Screen.SHORT_PLAYER -> Unit
         }
         restorePosition()
+    }
+
+    /** Cache la barre du haut quand on descend, la fait réapparaître dès qu’on remonte. */
+    private fun hideOnScroll(scroll: ScrollView, bar: View) {
+        var hidden = false
+        fun place(hide: Boolean) {
+            if (hide == hidden) return
+            hidden = hide
+            bar.animate().cancel()
+            bar.animate().translationY(if (hide) -dp(HEADER_HEIGHT).toFloat() else 0f)
+                .setDuration(200).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        }
+        scroll.setOnScrollChangeListener { _, _, y, _, oldY ->
+            val dy = y - oldY
+            bar.elevation = if (y > dp(4)) dp(3).toFloat() else 0f
+            when {
+                y < dp(HEADER_HEIGHT) -> place(false)
+                dy > dp(3) -> place(true)
+                dy < -dp(3) -> place(false)
+            }
+        }
     }
 
     private fun restorePosition() {
@@ -1035,6 +1068,58 @@ class MainActivity : Activity() {
         return lit < 6
     }
 
+    /** Télécharge une image (ex. photo d’un post) dans Images/DigTube, dans son format d’origine. */
+    internal fun downloadImage(url: String, name: String) {
+        notice("Téléchargement…", short = true)
+        val resolver = contentResolver
+        images.execute {
+            val saved = runCatching {
+                val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                connection.connectTimeout = 8_000
+                connection.readTimeout = 15_000
+                try {
+                    check(connection.responseCode in 200..299)
+                    val mime = connection.contentType?.substringBefore(';')?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                    val extension = when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"; else -> "jpg" }
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "$name.$extension")
+                        put(android.provider.MediaStore.Images.Media.MIME_TYPE, mime)
+                        put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DigTube")
+                        put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val output = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Le dossier Images est indisponible.")
+                    try {
+                        resolver.openOutputStream(output)!!.use { out ->
+                            connection.inputStream.use { input ->
+                                val buffer = ByteArray(16_384)
+                                var total = 0L
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    check(total < 40_000_000)
+                                    out.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        resolver.update(output, android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                        }, null, null)
+                    } catch (failure: Exception) {
+                        resolver.delete(output, null, null)
+                        throw failure
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            runOnUiThread {
+                if (!isDestroyed) notice(if (saved.isSuccess) "Image enregistrée dans Images/DigTube." else "L’image n’a pas pu être téléchargée.")
+            }
+        }
+    }
+
     private fun savePicture(image: android.graphics.Bitmap, name: String) {
         val resolver = contentResolver
         val values = android.content.ContentValues().apply {
@@ -1152,7 +1237,8 @@ class MainActivity : Activity() {
     private fun settings() {
         settingsCard(Glyph.SPARK, "Mes recommandations", "Ton algorithme maison fonctionne uniquement sur ce téléphone. " +
             "Règle l’importance de chaque critère.") { box -> tuningControls(box) }
-        settingsCard(Glyph.HISTORY, "Historique et données", "${library.liked().size} vidéos et ${library.likedChannels().size} chaînes aimées.") { box ->
+        settingsCard(Glyph.HISTORY, "Historique et données", "${library.liked().size} vidéos et ${library.likedChannels().size} chaînes aimées. " +
+            "Une sauvegarde automatique est tenue à jour dans Téléchargements › DigTube › $BACKUP_NAME.") { box ->
             box.addView(button("Voir l’historique des J’aime", true, Glyph.HISTORY) { show(Screen.HISTORY) })
             val exports = row()
             exports.addView(button("Exporter (JSON)", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
@@ -1345,6 +1431,47 @@ class MainActivity : Activity() {
             else -> day.format(java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", Locale.FRENCH))
                 .replaceFirstChar { it.titlecase(Locale.FRENCH) }
         }
+    }
+
+    /**
+     * Sauvegarde automatique dans Téléchargements/DigTube à chaque sortie de l’appli si les données ont changé.
+     * Ce fichier reste sur le téléphone même si DigTube est désinstallé.
+     */
+    private fun backupIfChanged() {
+        val signature = library.backupSignature()
+        if (library.isEmpty() || signature == library.backupHash) return
+        val content = library.export()
+        val resolver = contentResolver
+        Thread {
+            val saved = runCatching {
+                val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val folder = "${android.os.Environment.DIRECTORY_DOWNLOADS}/DigTube/"
+                val existing = resolver.query(collection, arrayOf(android.provider.MediaStore.MediaColumns._ID),
+                    "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}=?",
+                    arrayOf(BACKUP_NAME, folder), null)?.use { cursor ->
+                    if (cursor.moveToFirst()) android.content.ContentUris.withAppendedId(collection, cursor.getLong(0)) else null
+                }
+                val target = existing ?: resolver.insert(collection, android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, BACKUP_NAME)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                }) ?: error("Téléchargements indisponible")
+                resolver.openOutputStream(target, "wt")!!.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            }
+            if (saved.isSuccess) library.backupHash = signature
+        }.start()
+    }
+
+    /** Après une réinstallation, propose une fois de récupérer la sauvegarde automatique. */
+    private fun offerRestore() {
+        if (!library.isEmpty() || library.restoreOffered) return
+        library.restoreOffered = true
+        AlertDialog.Builder(this).setTitle("Récupérer tes données ?")
+            .setMessage("Si tu avais déjà utilisé DigTube, choisis le fichier « $BACKUP_NAME » dans Téléchargements › DigTube " +
+                "pour retrouver tes J’aime, tes chaînes et tes réglages.")
+            .setNegativeButton("Plus tard", null)
+            .setPositiveButton("Choisir le fichier") { _, _ -> importData() }
+            .show()
     }
 
     private fun exportData(json: Boolean) {
@@ -2144,6 +2271,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        backupIfChanged()
         player?.onPause()
         studio.pause()
     }
