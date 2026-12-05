@@ -118,9 +118,16 @@ class Recommender(
             ?: if (tuning.discovery > 0 && !knows(video.channelId)) "Découverte" else null
     }
 
+    private fun mixed(video: Video): Double {
+        val base = score(video)
+        if (shuffleSeed == 0L) return base
+        val noise = java.util.Random(video.id.hashCode().toLong() xor shuffleSeed).nextDouble()
+        return base * (0.75 + 0.5 * noise)
+    }
+
     fun rank(videos: List<Video>): List<Video> {
         val pool = videos.distinctBy(Video::id).filterNot { tuning.hideLiked && it.id in likedIds }
-        val ranked = pool.sortedWith(compareByDescending<Video> { score(it) }.thenByDescending { it.published })
+        val ranked = pool.sortedWith(compareByDescending<Video> { mixed(it) }.thenByDescending { it.published })
         if (tuning.discovery == 0) return ranked
         val (known, unknown) = ranked.partition { knows(it.channelId) }
         if (known.isEmpty() || unknown.isEmpty()) return ranked
@@ -166,6 +173,9 @@ class Recommender(
     }.getOrNull()
 
     companion object {
+        /** Change à chaque « tirer pour actualiser » : brasse légèrement le classement (stable entre deux affichages). */
+        @Volatile var shuffleSeed = 0L
+
         private val STOP = setOf(
             "avec", "pour", "dans", "sans", "sur", "sous", "chez", "plus", "moins", "tout", "tous", "toute", "toutes",
             "cette", "votre", "notre", "leurs", "elle", "elles", "nous", "vous", "mais", "donc", "comme", "quand",

@@ -1,14 +1,18 @@
 <resources>
-    <color name="ground">#0E1016</color>
-    <color name="surface">#1D2030</color>
-    <color name="card">#161925</color>
-    <color name="ink">#F2F2F8</color>
-    <color name="muted">#A9AEC2</color>
-    <color name="accent">#B3A4FF</color>
-    <color name="accent_end">#FF7AA6</color>
-    <color name="on_accent">#1C0F5C</color>
-    <color name="accent_surface">#2A2452</color>
-    <color name="heart">#FF5C8D</color>
-    <color name="line">#262A3A</color>
+    <!-- Thème sombre « nuit violette » : noir profond, cartes à liseré, dégradé violet → rose. -->
+    <color name="ground">#07070C</color>
+    <color name="surface">#1B1B24</color>
+    <color name="card">#111118</color>
+    <color name="ink">#F6F5FB</color>
+    <color name="muted">#9C9BB0</color>
+    <color name="accent">#B77CFF</color>
+    <color name="accent_end">#F160B5</color>
+    <color name="on_accent">#1A0B2E</color>
+    <color name="accent_surface">#291D45</color>
+    <color name="heart">#FF5C9A</color>
+    <color name="line">#2A2936</color>
+    <color name="slider">#93C5FD</color>
+    <color name="glow_top">#7A2BD1</color>
+    <color name="glow_bottom">#9B1F5E</color>
     <bool name="light_bars">false</bool>
 </resources>

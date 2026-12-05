@@ -107,6 +107,21 @@ object YouTubeLinks {
 class Library(context: Context) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
 
+    /** Apparence choisie : 0 = comme le téléphone, 1 = clair, 2 = sombre. */
+    var appearance: Int
+        get() = prefs.getInt("appearance", 0)
+        set(value) { prefs.edit().putInt("appearance", value).commit() }
+
+    /** Recherches récentes, la plus récente d’abord, uniquement sur ce téléphone. */
+    var recentSearches: List<String>
+        get() = runCatching { JSONArray(prefs.getString("recent_searches", "[]")) }.getOrNull()
+            ?.let { array -> List(array.length()) { array.optString(it) }.filter(String::isNotBlank) }.orEmpty()
+        set(value) { prefs.edit().putString("recent_searches", JSONArray(value.take(12)).toString()).apply() }
+
+    fun rememberSearch(term: String) {
+        recentSearches = listOf(term) + recentSearches.filterNot { it.equals(term, ignoreCase = true) }
+    }
+
     var apiKey: String
         get() = prefs.getString("youtube_key", "").orEmpty()
         set(value) { prefs.edit().putString("youtube_key", value.trim()).apply() }
@@ -393,6 +408,12 @@ class Catalog(private val key: String) {
 
     val hasKey get() = key.isNotBlank()
 
+    /** Test de la clé : une requête minimale à YouTube Data API (1 unité de quota). */
+    fun testKey() {
+        check(key.isNotBlank()) { "Saisis une clé avant de la tester." }
+        api("videos", "part" to "id", "id" to "jNQXAC9IVRw")
+    }
+
     /** Profil complet avec la clé API ; sinon lecture des balises publiques de la page de la chaîne. */
     fun profile(id: String): ChannelProfile {
         require(YouTubeLinks.isChannelId(id))
@@ -639,6 +660,32 @@ class Catalog(private val key: String) {
 
     companion object {
         private val oldest = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+        /** Suggestions de saisie de YouTube (service public de Google, sans clé, non officiel). */
+        fun suggest(term: String): List<String> {
+            val url = Uri.parse("https://suggestqueries.google.com/complete/search").buildUpon()
+                .appendQueryParameter("client", "firefox").appendQueryParameter("ds", "yt")
+                .appendQueryParameter("hl", java.util.Locale.getDefault().language)
+                .appendQueryParameter("ie", "utf-8").appendQueryParameter("oe", "utf-8")
+                .appendQueryParameter("q", term).build().toString()
+            val connection = java.net.URL(url).openConnection() as HttpURLConnection
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 4_000
+            try {
+                if (connection.responseCode !in 200..299) return emptyList()
+                val charset = Regex("charset=([\\w-]+)").find(connection.contentType.orEmpty())?.groupValues?.get(1)
+                val raw = connection.inputStream.use { it.readBytes() }
+                val text = String(raw, runCatching { charset(charset ?: "UTF-8") }.getOrDefault(Charsets.UTF_8))
+                val array = JSONArray(text.substring(text.indexOf('[').coerceAtLeast(0)))
+                val list = array.optJSONArray(1) ?: return emptyList()
+                return List(list.length()) { index ->
+                    // Selon le client, une suggestion est une chaîne ou un tableau dont le premier élément est le texte.
+                    list.optJSONArray(index)?.optString(0) ?: list.optString(index)
+                }.filter(String::isNotBlank).take(8)
+            } finally {
+                connection.disconnect()
+            }
+        }
     }
 
     private fun video(item: JSONObject): Video {
@@ -684,10 +731,25 @@ private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHtt
         }
     }.getOrNull()
     val error = runCatching { org.json.JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
-    val reason = error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
+    // Le nouveau format d’erreur Google place la raison précise dans details[].reason (ex. API_KEY_ANDROID_APP_BLOCKED).
+    val details = error?.optJSONArray("details")
+    val detailReason = details?.let { list ->
+        (0 until list.length()).firstNotNullOfOrNull { list.optJSONObject(it)?.optString("reason")?.ifBlank { null } }
+    }
+    val reason = detailReason
+        ?: error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
         ?: error?.optString("status")?.ifBlank { null }
     val message = error?.optString("message")?.ifBlank { null }
     return GoogleHttpFailure(status, reason, message)
+}
+
+/**
+ * Identité Android envoyée avec la clé API : nécessaire quand la clé est restreinte
+ * aux applications Android (paquet + empreinte SHA-1 du certificat) dans Google Cloud.
+ */
+object AndroidIdentity {
+    @Volatile var packageName: String? = null
+    @Volatile var certSha1: String? = null
 }
 
 fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
@@ -696,7 +758,11 @@ fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
     connection.connectTimeout = 8_000
     connection.readTimeout = 10_000
     connection.instanceFollowRedirects = key == null && accessToken == null
-    if (key != null) connection.setRequestProperty("X-Goog-Api-Key", key)
+    if (key != null) {
+        connection.setRequestProperty("X-Goog-Api-Key", key)
+        AndroidIdentity.packageName?.let { connection.setRequestProperty("X-Android-Package", it) }
+        AndroidIdentity.certSha1?.let { connection.setRequestProperty("X-Android-Cert", it) }
+    }
     if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
     try {
         val status = connection.responseCode

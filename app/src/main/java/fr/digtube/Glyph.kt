@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable
 
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
-    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH
+    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -93,10 +93,16 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             Glyph.CHECK -> path(5f, 12.5f, 10f, 17.5f, 19f, 7f)
             Glyph.CLOSE -> { canvas.drawLine(6f, 6f, 18f, 18f, paint); canvas.drawLine(18f, 6f, 6f, 18f, paint) }
             Glyph.CHEVRON -> path(9f, 5f, 16f, 12f, 9f, 19f)
+            Glyph.REFRESH -> { canvas.drawArc(5f, 5f, 19f, 19f, -50f, 290f, false, paint); path(12.5f, 4f, 16.5f, 6.6f, 13.5f, 10f) }
             Glyph.PLAY -> path(8f, 5f, 19f, 12f, 8f, 19f, fill = true)
             Glyph.LINK -> {
                 canvas.drawRoundRect(2.5f, 8f, 13.5f, 16f, 4f, 4f, paint)
                 canvas.drawRoundRect(10.5f, 8f, 21.5f, 16f, 4f, 4f, paint)
+            }
+            Glyph.LOGOUT -> {
+                path(10f, 4f, 5f, 4f, 5f, 20f, 10f, 20f)
+                canvas.drawLine(9.5f, 12f, 20f, 12f, paint)
+                path(16f, 8f, 20f, 12f, 16f, 16f)
             }
             Glyph.EXTERNAL -> {
                 path(13f, 4f, 20f, 4f, 20f, 11f)

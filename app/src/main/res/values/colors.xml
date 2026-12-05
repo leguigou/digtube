@@ -10,5 +10,8 @@
     <color name="accent_surface">#ECE8FF</color>
     <color name="heart">#F0306B</color>
     <color name="line">#E2E3EC</color>
+    <color name="slider">#5B3FE6</color>
+    <color name="glow_top">#00000000</color>
+    <color name="glow_bottom">#00000000</color>
     <bool name="light_bars">true</bool>
 </resources>
