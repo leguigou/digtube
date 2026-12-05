@@ -112,7 +112,7 @@ class MainActivity : Activity() {
     internal enum class Screen(val title: String) {
         HOME("Accueil"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
         SEARCH("Recherche"), SETTINGS("Réglages"), WATCH("Lecture"), SHORT_PLAYER("Shorts"),
-        CHANNEL("Chaîne"), HISTORY("Mes J’aime")
+        CHANNEL("Chaîne"), HISTORY("Historique")
     }
     private var watchBack = Screen.HOME
     private var watchBackY = 0
@@ -128,7 +128,7 @@ class MainActivity : Activity() {
         account = YouTubeAccount(this) {
             if (screen == Screen.LIBRARY || screen == Screen.CHANNELS) {
                 show(screen, readingOrigin?.scrollY ?: 0)
-            }
+            } else refreshRail()
         }
         studio = Studio(this)
         window.setDecorFitsSystemWindows(false)
@@ -183,6 +183,7 @@ class MainActivity : Activity() {
         frame.addView(shell, FrameLayout.LayoutParams(-1, -1))
         val page = column()
         val rail = navigation()
+        currentRail = rail
         if (shell.orientation == LinearLayout.HORIZONTAL) shell.addView(rail, LinearLayout.LayoutParams(dp(108), -1))
         shell.addView(page, if (shell.orientation == LinearLayout.HORIZONTAL) LinearLayout.LayoutParams(0, -1, 1f)
             else LinearLayout.LayoutParams(-1, 0, 1f))
@@ -360,6 +361,20 @@ class MainActivity : Activity() {
         scroll.post { if (readingOrigin == scroll) scroll.scrollTo(0, position) }
     }
 
+    private var currentRail: View? = null
+
+    /** Remplace la barre de navigation sans reconstruire la page (ex. avatar connu après la connexion). */
+    private fun refreshRail() {
+        val old = currentRail ?: return
+        val parent = old.parent as? LinearLayout ?: return
+        val index = parent.indexOfChild(old)
+        val params = old.layoutParams
+        val next = navigation()
+        parent.removeViewAt(index)
+        parent.addView(next, index, params)
+        currentRail = next
+    }
+
     private fun navigation(): View {
         val compact = resources.configuration.screenWidthDp < 600
         val nav = if (compact) row() else column()
@@ -389,7 +404,19 @@ class MainActivity : Activity() {
             }
             val pill = FrameLayout(this).apply {
                 if (active) background = rounded(accentSurface, 16)
-                addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
+                // Connecté : l’onglet Vous montre l’avatar de la chaîne YouTube à la place de l’icône.
+                val me = if (destination == Screen.LIBRARY) account.profile?.channels?.firstOrNull() else null
+                if (me != null) {
+                    addView(FrameLayout(context).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(Color.TRANSPARENT)
+                            setStroke(dp(2), if (active) accent else Color.TRANSPARENT)
+                        }
+                        setPadding(dp(2), dp(2), dp(2), dp(2))
+                        addView(avatar(me.id, me.name, 24, clickable = false), FrameLayout.LayoutParams(-1, -1))
+                    }, FrameLayout.LayoutParams(dp(29), dp(29), Gravity.CENTER))
+                } else addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
             }
             tab.addView(pill, LinearLayout.LayoutParams(dp(55), dp(29)))
             tab.addView(label(destination.title, 11, ink, active).apply {
@@ -545,8 +572,10 @@ class MainActivity : Activity() {
         val field = searchBar(body, if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery,
             autofocus = !short && currentQuery.isBlank()) { term -> find(term, short, false) }
         if (!short && currentQuery.isBlank()) searchIdeas(field)
+        if (!short && currentQuery.isNotBlank() && channelQuery == currentQuery && channelResults.isNotEmpty()) channelMatches(currentQuery)
         if (library.apiKey.isBlank()) {
-            section(body, "Recherche YouTube", "Une clé YouTube Data API est requise pour la recherche. Les liens directs fonctionnent sans clé.")
+            section(body, "Recherche YouTube", "La recherche de vidéos par mots-clés demande une clé YouTube Data API. " +
+                "Les @pseudos de chaînes et les liens directs fonctionnent sans clé.")
             body.addView(button("Configurer la clé", true, Glyph.SETTINGS) { openSettings(SettingsPage.API) })
             return
         }
@@ -559,18 +588,79 @@ class MainActivity : Activity() {
         if (currentResults.next != null) body.addView(button("Charger la suite") { find(currentQuery, short, true) })
     }
 
+    private var channelResults: List<ChannelProfile> = emptyList()
+    private var channelQuery = ""
+
     private fun find(raw: String, short: Boolean, more: Boolean) {
         val term = raw.trim()
         if (term.isBlank()) return
         if (!short) YouTubeLinks.video(term)?.let { watch(it, Screen.SEARCH); return }
         val old = if (short) shortResults else searchResults
         val catalog = Catalog(library.apiKey)
+        if (!short && !more) {
+            // Recherche principale : chaînes correspondantes (avec bouton S’abonner) puis vidéos.
+            val handleOnly = YouTubeLinks.channel(term) != null
+            task({
+                val channels = runCatching { catalog.findChannels(term) }.getOrDefault(emptyList())
+                val videos = if (library.apiKey.isBlank() || handleOnly) Page(emptyList())
+                    else catalog.search(term, false, null)
+                channels to videos
+            }) { (channels, page) ->
+                channels.forEach { if (it.avatar.isNotBlank()) rememberAvatar(it.id, it.avatar) }
+                library.rememberSearch(term)
+                channelResults = channels
+                channelQuery = term
+                query = term
+                searchResults = Page(page.items.distinctBy(Video::id), page.next)
+                if (channels.isEmpty() && library.apiKey.isBlank()) notice("Aucune chaîne trouvée pour « $term ».")
+                show(Screen.SEARCH)
+            }
+            return
+        }
         task({ catalog.search(term, short, if (more) old.next else null) }) { page ->
             val result = Page((if (more) old.items + page.items else page.items).distinctBy(Video::id), page.next)
             if (!more) library.rememberSearch(term)
             if (short) { shortQuery = term; shortResults = result } else { query = term; searchResults = result }
             show(if (short) Screen.SHORTS else Screen.SEARCH)
         }
+    }
+
+    /** Chaînes trouvées par la recherche, avec un bouton S’abonner direct. */
+    private fun channelMatches(term: String) {
+        val wanted = term.trim().removePrefix("@").substringAfterLast("/@").lowercase(Locale.FRENCH)
+        sectionHeader(body, if (channelResults.size == 1) "Chaîne" else "Chaînes", "${channelResults.size}", null)
+        channelResults.forEach { profile ->
+            val channel = profile.channel
+            val exact = profile.handle.removePrefix("@").lowercase(Locale.FRENCH) == wanted ||
+                profile.name.lowercase(Locale.FRENCH) == wanted || profile.id == term.trim()
+            val tile = row().apply {
+                background = rounded(card, 20)
+                elevation = dp(1).toFloat()
+                setPadding(dp(12), dp(12), dp(10), dp(12))
+                isFocusable = true
+                setOnClickListener { openChannel(channel) }
+            }
+            tile.addView(avatar(profile.id, profile.name, 52, clickable = false), LinearLayout.LayoutParams(dp(52), dp(52)))
+            val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
+            copy.addView(label(profile.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            val details = listOfNotNull(profile.handle.ifBlank { null },
+                profile.subscribers?.let { countLabel(it, "abonné", "abonnés") }).joinToString(" · ")
+            if (details.isNotBlank()) copy.addView(label(details, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            if (exact) copy.addView(label("✓ Correspondance exacte", 12, accent, true).apply { setPadding(0, dp(2), 0, 0) })
+            else if (profile.description.isNotBlank()) copy.addView(label(profile.description.replace('\n', ' '), 12, muted).apply {
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            tile.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            val followed = library.channels().any { it.id == channel.id }
+            tile.addView(button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
+                if (followed) library.unfollow(channel.id) else library.follow(channel)
+                feedCache = null
+                notice(if (followed) "Abonnement retiré : ${channel.name}" else "Abonné à ${channel.name}")
+                show(Screen.SEARCH, readingOrigin?.scrollY ?: 0)
+            }.apply { minHeight = dp(40); minimumHeight = dp(40); setPadding(dp(12), 0, dp(14), 0) },
+                LinearLayout.LayoutParams(-2, -2))
+            body.addView(tile, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(5), dp(1), dp(5)) })
+        }
+        gap(body)
     }
 
     private fun searchHero() {
@@ -796,7 +886,7 @@ class MainActivity : Activity() {
         youtubeAccountPanel()
         val tiles = row().apply { gravity = Gravity.TOP }
         listOf(
-            Triple<Glyph, String, () -> Unit>(Glyph.HISTORY, "Mes J’aime", { show(Screen.HISTORY) }),
+            Triple<Glyph, String, () -> Unit>(Glyph.HISTORY, "Historique", { openHistory(0) }),
             Triple<Glyph, String, () -> Unit>(Glyph.STUDIO, "Atelier", { show(Screen.STUDIO) }),
             Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Lien", { openLink(false) }),
             Triple<Glyph, String, () -> Unit>(Glyph.SETTINGS, "Réglages", { openSettings() })
@@ -809,17 +899,17 @@ class MainActivity : Activity() {
         gap(body)
         val channels = library.likedChannels()
         if (channels.isNotEmpty()) {
-            sectionHeader(body, "Chaînes que j’aime", "${channels.size}") { show(Screen.HISTORY) }
+            sectionHeader(body, "Chaînes que j’aime", "${channels.size}") { openHistory(1) }
             favouriteStrip(body)
         }
         val liked = library.liked()
-        sectionHeader(body, "Vidéos que j’aime", if (liked.isEmpty()) null else "${liked.size}") { show(Screen.HISTORY) }
+        sectionHeader(body, "Vidéos que j’aime", if (liked.isEmpty()) null else "${liked.size}") { openHistory(1) }
         if (liked.isEmpty()) empty(body, Glyph.HEART, "Touche ♥ sur une vidéo pour la retrouver ici et affiner tes recommandations.")
         liked.take(12).forEach {
             val video = knownVideos.get(it.id) ?: it
             compactRow(body, video, Screen.LIBRARY, showChannel = true)
         }
-        if (liked.size > 12) body.addView(button("Voir l’historique", glyph = Glyph.HISTORY) { show(Screen.HISTORY) })
+        if (liked.size > 12) body.addView(button("Tous mes J’aime", glyph = Glyph.HEART) { openHistory(1) })
     }
 
     /** Carte profil : bandeau dégradé, avatar, statut de connexion, chiffres clés et actions. */
@@ -832,10 +922,13 @@ class MainActivity : Activity() {
         }
         val profile = account.profile
         val main = profile?.channels?.firstOrNull()
-        panel.addView(View(this).apply {
+        // En-tête : bandeau aux quatre coins arrondis, avatar posé à cheval dessus (dessiné après le bandeau).
+        val header = FrameLayout(this)
+        header.addView(View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(accent, accentEnd, (accentEnd and 0xFFFFFF) or 0x99000000.toInt()))
-        }, LinearLayout.LayoutParams(-1, dp(72)))
+                intArrayOf(accent, accentEnd, (accentEnd and 0xFFFFFF) or 0x99000000.toInt())).apply { cornerRadius = dp(18).toFloat() }
+        }, FrameLayout.LayoutParams(-1, dp(76)).apply { setMargins(dp(6), dp(6), dp(6), 0) })
+        panel.addView(header, LinearLayout.LayoutParams(-1, dp(6 + 76 + 40)))
         val content = column().apply { setPadding(dp(18), 0, dp(18), dp(16)) }
         panel.addView(content)
 
@@ -850,7 +943,8 @@ class MainActivity : Activity() {
                     addView(icon(Glyph.LIBRARY, muted), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
                 }, FrameLayout.LayoutParams(-1, -1))
         }
-        content.addView(ring, LinearLayout.LayoutParams(dp(76), dp(76)).apply { topMargin = -dp(38) })
+        ring.elevation = dp(3).toFloat()
+        header.addView(ring, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(16) })
 
         val name = when {
             profile != null -> profile.channels.joinToString(" · ", transform = Channel::name).ifBlank { "Compte YouTube" }
@@ -860,7 +954,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         })
         val status = row().apply { setPadding(0, dp(4), 0, 0) }
         val (dot, statusText) = when {
@@ -885,8 +979,10 @@ class MainActivity : Activity() {
         ).forEachIndexed { index, (count, caption) ->
             if (index > 0) stats.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(dp(1), dp(28)))
             val cell = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
-            cell.addView(gradientText(label("$count", 20, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
-            cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            cell.addView(gradientText(label("$count", 20, textColor, true)).apply {
+                typeface = Typeface.create("sans-serif", Typeface.BOLD); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
+            cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2))
             stats.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
         }
         content.addView(stats, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
@@ -1165,6 +1261,7 @@ class MainActivity : Activity() {
         }
         if (screen != Screen.WATCH && screen != Screen.SHORT_PLAYER) watchBackY = readingOrigin?.scrollY ?: 0
         watchBack = from
+        library.recordWatch(knownVideos.get(video.id)?.takeIf { video.title.isBlank() } ?: video, short || video.explicitShort)
         show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
         val web = createPlayer()
         if (short) {
@@ -1626,19 +1723,8 @@ class MainActivity : Activity() {
             null -> settingsMenu()
             SettingsPage.RECOMMENDATIONS -> settingsCard(Glyph.SPARK, "Mes recommandations", "Ton algorithme maison fonctionne " +
                 "uniquement sur ce téléphone. Règle l’importance de chaque critère.") { box -> tuningControls(box) }
-            SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "${library.liked().size} vidéos et " +
-                "${library.likedChannels().size} chaînes aimées. Une sauvegarde automatique est tenue à jour dans " +
-                "Téléchargements › DigTube › $BACKUP_NAME.") { box ->
-                box.addView(button("Voir l’historique", true, Glyph.HISTORY) { historyBack = Screen.SETTINGS; show(Screen.HISTORY) })
-                val exports = row()
-                exports.addView(button("Exporter en JSON", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
-                exports.addView(button("Exporter en CSV", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
-                box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(exports) })
-                box.addView(button("Importer une sauvegarde", glyph = Glyph.UPLOAD) { importData() })
-                box.addView(label("L’export contient tes J’aime (avec leur date), tes chaînes suivies, tes Shorts enregistrés et " +
-                    "tes réglages. La clé API n’est jamais exportée. Le JSON se réimporte, le CSV s’ouvre dans un tableur.", 12, muted)
-                    .apply { setPadding(dp(4), dp(6), dp(4), 0) })
-            }
+            SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "Tout est enregistré uniquement " +
+                "sur ce téléphone.") { box -> dataControls(box) }
             SettingsPage.APPEARANCE -> settingsCard(Glyph.SPARK, "Apparence", "Le thème sombre « nuit violette » : noir " +
                 "profond, cartes à liseré et dégradé violet → rose.") { box -> appearanceControls(box) }
             SettingsPage.UPDATES -> {
@@ -1969,8 +2055,322 @@ class MainActivity : Activity() {
     // ---------- Historique des J’aime
 
     private var historyFilter = 0
+    private var historyTab = 0
+    private var watchFilter = 0
+    private var watchSort = 0
+    private var watchFrom: java.time.LocalDate? = null
+    private var watchTo: java.time.LocalDate? = null
+    private var watchLimit = 60
+
+    /** Ouvre l’historique sur un onglet : 0 = visionnés, 1 = J’aime, 2 = activité. */
+    private fun openHistory(tab: Int, back: Screen = Screen.LIBRARY) {
+        historyTab = tab
+        historyBack = back
+        watchLimit = 60
+        show(Screen.HISTORY)
+    }
 
     private fun history() {
+        val watched = library.watched()
+        segmented(listOf("Visionnés · ${watched.size}", "J’aime · ${library.liked().size + library.likedChannels().size}",
+            "Activité"), historyTab) { historyTab = it; watchLimit = 60; show(Screen.HISTORY) }
+        when (historyTab) {
+            0 -> watchHistory(watched)
+            1 -> likesHistory()
+            else -> activityHistory()
+        }
+    }
+
+    /** Sélecteur en gélules de largeur égale, la gélule active en dégradé. */
+    private fun segmented(names: List<String>, selected: Int, choose: (Int) -> Unit) {
+        val bar = row().apply { background = rounded(surface, 26); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        names.forEachIndexed { index, name ->
+            val active = index == selected
+            bar.addView(label(name, 13, if (active) onAccent else textColor, true).apply {
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                minHeight = dp(40)
+                setPadding(dp(6), 0, dp(6), 0)
+                background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
+                    .apply { cornerRadius = dp(22).toFloat() } else ripple(Color.TRANSPARENT, 22)
+                isFocusable = true
+                isSelected = active
+                setOnClickListener { if (!active) choose(index) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        body.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(8)) })
+    }
+
+    private fun chipRow(vararg chips: View): View {
+        val line = row().apply { setPadding(0, dp(2), 0, dp(2)) }
+        chips.forEach { line.addView(it) }
+        return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(line) }
+    }
+
+    private fun watchHistory(all: List<Watched>) {
+        if (all.isEmpty()) {
+            empty(body, Glyph.PLAY, "Les vidéos et Shorts que tu regardes apparaîtront ici, uniquement sur ce téléphone.")
+            return
+        }
+        val zone = java.time.ZoneId.systemDefault()
+        fun dayOf(at: Long) = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+        val shortCount = all.count(Watched::short)
+        body.addView(chipRow(
+            chip("Tout · ${all.size}", watchFilter == 0) { watchFilter = 0; watchLimit = 60; show(Screen.HISTORY) },
+            chip("Vidéos · ${all.size - shortCount}", watchFilter == 1) { watchFilter = 1; watchLimit = 60; show(Screen.HISTORY) },
+            chip("Shorts · $shortCount", watchFilter == 2) { watchFilter = 2; watchLimit = 60; show(Screen.HISTORY) }
+        ))
+        body.addView(chipRow(
+            chip("Plus récents", watchSort == 0) { watchSort = 0; show(Screen.HISTORY) },
+            chip("Plus anciens", watchSort == 1) { watchSort = 1; show(Screen.HISTORY) },
+            chip("Plus regardés", watchSort == 2) { watchSort = 2; show(Screen.HISTORY) }
+        ))
+        // Plage de dates du dernier visionnage : début et fin facultatifs.
+        val format = java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy", Locale.FRENCH)
+        fun pick(current: java.time.LocalDate?, done: (java.time.LocalDate) -> Unit) {
+            val base = current ?: java.time.LocalDate.now(zone)
+            android.app.DatePickerDialog(this, { _, year, month, day -> done(java.time.LocalDate.of(year, month + 1, day)) },
+                base.year, base.monthValue - 1, base.dayOfMonth).apply {
+                datePicker.maxDate = System.currentTimeMillis()
+            }.show()
+        }
+        val range = row().apply { setPadding(0, dp(2), 0, dp(4)) }
+        fun rangeButton(text: String, set: Boolean, action: () -> Unit) = label(text, 14, if (set) accent else textColor, true).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(42)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), 0, dp(12), 0)
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                GradientDrawable().apply { setColor(if (set) accentSurface else surface); cornerRadius = dp(21).toFloat()
+                    setStroke(dp(1), if (set) accent else line) }, null)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.HISTORY, if (set) accent else muted, dp(16)), null, null, null)
+            compoundDrawablePadding = dp(6)
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+        range.addView(rangeButton(watchFrom?.let { "Du ${it.format(format)}" } ?: "Date de début", watchFrom != null) {
+            pick(watchFrom) { date -> watchFrom = date; if (watchTo?.isBefore(date) == true) watchTo = date; show(Screen.HISTORY) }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        range.addView(rangeButton(watchTo?.let { "Au ${it.format(format)}" } ?: "Date de fin", watchTo != null) {
+            pick(watchTo ?: watchFrom) { date -> watchTo = date; if (watchFrom?.isAfter(date) == true) watchFrom = date; show(Screen.HISTORY) }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (watchFrom != null || watchTo != null) {
+            range.addView(iconButton(Glyph.CLOSE, "Effacer les dates", muted) { watchFrom = null; watchTo = null; show(Screen.HISTORY) },
+                LinearLayout.LayoutParams(dp(42), dp(42)))
+        }
+        body.addView(range)
+
+        val filtered = all.filter { entry ->
+            val day = dayOf(entry.at)
+            (watchFilter == 0 || (watchFilter == 2) == entry.short) &&
+                (watchFrom == null || !day.isBefore(watchFrom)) && (watchTo == null || !day.isAfter(watchTo))
+        }.let { list ->
+            when (watchSort) {
+                1 -> list.sortedBy(Watched::at)
+                2 -> list.sortedWith(compareByDescending<Watched> { it.count }.thenByDescending { it.at })
+                else -> list.sortedByDescending(Watched::at)
+            }
+        }
+        val plays = filtered.sumOf(Watched::count)
+        body.addView(label(when (filtered.size) {
+            0 -> "Aucun visionnage pour ces filtres."
+            1 -> "1 vidéo · $plays lecture${if (plays > 1) "s" else ""}"
+            else -> "${filtered.size} vidéos · $plays lectures"
+        }, 13, muted).apply { setPadding(dp(4), dp(6), 0, dp(2)) })
+
+        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH)
+        var group = ""
+        filtered.take(watchLimit).forEach { entry ->
+            if (watchSort != 2) {
+                val title = historyDay(entry.at)
+                if (title != group) {
+                    group = title
+                    body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+                }
+            }
+            val video = (knownVideos.get(entry.video.id) ?: entry.video).let { if (entry.short) it.copy(explicitShort = true) else it }
+            val note = buildString {
+                append(if (entry.short) "Short · " else "")
+                append(if (watchSort == 2) historyDay(entry.at).lowercase(Locale.FRENCH) + " à " else "Vu à ")
+                append(time.format(java.util.Date(entry.at)))
+                if (entry.count > 1) append(" · ${entry.count} fois")
+            }
+            compactRow(body, video, Screen.HISTORY, showChannel = true, note = note)
+            body.getChildAt(body.childCount - 1).setOnLongClickListener {
+                AlertDialog.Builder(this).setTitle("Retirer de l’historique ?")
+                    .setMessage(video.title.ifBlank { "Cette vidéo" })
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton("Retirer") { _, _ -> library.removeWatch(entry.video.id); show(Screen.HISTORY, readingOrigin?.scrollY ?: 0) }
+                    .show()
+                true
+            }
+        }
+        if (filtered.size > watchLimit) {
+            body.addView(button("Afficher plus (${filtered.size - watchLimit})", glyph = Glyph.PLUS) {
+                watchLimit += 60
+                show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
+            })
+        }
+        gap(body)
+        body.addView(label("Astuce : appui long sur une vidéo pour la retirer de l’historique.", 12, muted).apply { setPadding(dp(4), 0, 0, dp(4)) })
+        body.addView(button("Effacer l’historique de visionnage", glyph = Glyph.TRASH) {
+            AlertDialog.Builder(this).setTitle("Effacer tout l’historique de visionnage ?")
+                .setMessage("Tes J’aime et tes abonnements ne sont pas touchés. Cette action ne peut pas être annulée.")
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Effacer") { _, _ -> library.clearWatched(); show(Screen.HISTORY) }.show()
+        })
+    }
+
+    /** Jour lisible : Aujourd’hui, Hier, sinon la date complète. */
+    private fun historyDay(at: Long): String {
+        val zone = java.time.ZoneId.systemDefault()
+        val day = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+        val today = java.time.LocalDate.now(zone)
+        return when (day) {
+            today -> "Aujourd’hui"
+            today.minusDays(1) -> "Hier"
+            else -> day.format(java.time.format.DateTimeFormatter.ofPattern(
+                if (day.year == today.year) "EEEE d MMMM" else "EEEE d MMMM yyyy", Locale.FRENCH))
+                .replaceFirstChar { it.titlecase(Locale.FRENCH) }
+        }
+    }
+
+    private fun activityHistory() {
+        val entries = library.activity()
+        if (entries.isEmpty()) {
+            empty(body, Glyph.HISTORY, "Tes prochaines actions (J’aime, abonnements, lectures, exports) apparaîtront ici.")
+            return
+        }
+        var group = ""
+        entries.forEach { entry ->
+            val title = historyDay(entry.at)
+            if (title != group) {
+                group = title
+                body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+            }
+            activityRow(body, entry)
+        }
+    }
+
+    private fun activityText(kind: String): Pair<Glyph, String> = when (kind) {
+        "like" -> Glyph.HEART_FILLED to "Vidéo aimée"
+        "unlike" -> Glyph.HEART to "J’aime retiré"
+        "like_channel" -> Glyph.HEART_FILLED to "Chaîne aimée"
+        "unlike_channel" -> Glyph.HEART to "Chaîne retirée des J’aime"
+        "follow" -> Glyph.PLUS to "Chaîne suivie"
+        "unfollow" -> Glyph.CLOSE to "Chaîne plus suivie"
+        "watch" -> Glyph.PLAY to "Vidéo regardée"
+        "watch_short" -> Glyph.SHORTS to "Short regardé"
+        "save_short" -> Glyph.CHECK to "Short enregistré"
+        "export_json", "export_csv" -> Glyph.DOWNLOAD to "Données exportées"
+        "import" -> Glyph.UPLOAD to "Sauvegarde importée"
+        "clear_watched", "clear_likes" -> Glyph.TRASH to "Historique effacé"
+        else -> Glyph.HISTORY to "Action"
+    }
+
+    private fun activityRow(parent: LinearLayout, entry: ActivityEntry) {
+        val (glyph, action) = activityText(entry.kind)
+        val video = YouTubeLinks.isVideoId(entry.target)
+        val channel = YouTubeLinks.isChannelId(entry.target)
+        val line = row().apply {
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            background = ripple(Color.TRANSPARENT, 14)
+            if (video || channel) {
+                isFocusable = true
+                setOnClickListener {
+                    if (video) watch(knownVideos.get(entry.target) ?: Video(entry.target, title = entry.title,
+                        explicitShort = entry.kind == "watch_short" || entry.kind == "save_short"), Screen.HISTORY)
+                    else openChannel(Channel(entry.target, entry.title.ifBlank { entry.target }))
+                }
+            }
+        }
+        val love = entry.kind == "like" || entry.kind == "like_channel"
+        line.addView(FrameLayout(this).apply {
+            background = rounded(if (love) 0x1ff0306b else accentSurface, 12)
+            addView(icon(glyph, if (love) heart else accent), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
+        copy.addView(label(action, 14, textColor, true))
+        if (entry.title.isNotBlank()) copy.addView(label(entry.title, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        line.addView(label(java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH)
+            .format(java.util.Date(entry.at)), 12, muted))
+        parent.addView(line)
+    }
+
+    /** Page Réglages › Historique et données : chiffres, boutons alignés, dernières actions. */
+    private fun dataControls(box: LinearLayout) {
+        val watched = library.watched()
+        val shortsSeen = watched.count(Watched::short)
+        val stats = listOf(
+            watched.size - shortsSeen to "Vidéos vues", shortsSeen to "Shorts vus", library.liked().size to "Vidéos aimées",
+            library.likedChannels().size to "Chaînes aimées", library.channels().size to "Chaînes suivies",
+            library.shorts().size to "Shorts gardés")
+        stats.chunked(3).forEach { chunk ->
+            val line = row().apply { setPadding(0, dp(4), 0, dp(4)) }
+            chunk.forEachIndexed { index, (count, caption) ->
+                val cell = column().apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    background = rounded(surface, 16)
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                }
+                cell.addView(gradientText(label("$count", 21, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
+                cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) marginStart = dp(8) })
+            }
+            box.addView(line)
+        }
+        fun pair(first: android.widget.Button, second: android.widget.Button) {
+            val line = row()
+            line.addView(first, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), dp(4), dp(4)) })
+            line.addView(second, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), 0, dp(4)) })
+            box.addView(line)
+        }
+        box.addView(button("Historique de visionnage", true, Glyph.PLAY) { openHistory(0, Screen.SETTINGS) },
+            LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(4)) })
+        pair(button("Mes J’aime", glyph = Glyph.HEART) { openHistory(1, Screen.SETTINGS) },
+            button("Activité", glyph = Glyph.HISTORY) { openHistory(2, Screen.SETTINGS) })
+        pair(button("Export JSON", glyph = Glyph.DOWNLOAD) { exportData(json = true) },
+            button("Export CSV", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
+        box.addView(button("Importer une sauvegarde", glyph = Glyph.UPLOAD) { importData() },
+            LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(4)) })
+
+        val recent = library.activity().take(5)
+        val head = row().apply { setPadding(dp(2), dp(14), 0, dp(2)) }
+        head.addView(label("Dernières actions", 16, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+        if (recent.isNotEmpty()) head.addView(label("Tout voir", 14, accent, true).apply {
+            setPadding(dp(10), dp(8), dp(4), dp(8))
+            isFocusable = true
+            setOnClickListener { openHistory(2, Screen.SETTINGS) }
+        })
+        box.addView(head)
+        if (recent.isEmpty()) box.addView(label("Aucune action enregistrée pour l’instant.", 13, muted).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
+        recent.forEach { entry ->
+            activityRow(box, entry)
+            (box.getChildAt(box.childCount - 1) as LinearLayout).let { line ->
+                // Dans ce résumé, l’heure est remplacée par le jour quand l’action n’est pas d’aujourd’hui.
+                val day = historyDay(entry.at)
+                if (day != "Aujourd’hui") (line.getChildAt(line.childCount - 1) as TextView).text = day.substringBefore(' ').let {
+                    if (day == "Hier") "Hier" else java.time.Instant.ofEpochMilli(entry.at).atZone(java.time.ZoneId.systemDefault())
+                        .toLocalDate().format(java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.FRENCH))
+                }
+            }
+        }
+
+        val saved = row().apply { setPadding(dp(12), dp(10), dp(12), dp(10)); background = rounded(accentSurface, 14) }
+        saved.addView(icon(Glyph.CHECK, accent), LinearLayout.LayoutParams(dp(18), dp(18)))
+        saved.addView(label("Sauvegarde automatique : Téléchargements › DigTube › $BACKUP_NAME", 12, textColor).apply {
+            setPadding(dp(10), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(saved, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        box.addView(label("L’export contient tes J’aime (avec leur date), ton historique de visionnage, tes chaînes suivies, " +
+            "tes Shorts enregistrés et tes réglages. La clé API n’est jamais exportée. Le JSON se réimporte, le CSV s’ouvre dans un tableur.",
+            12, muted).apply { setPadding(dp(4), dp(8), dp(4), 0) })
+    }
+
+    private fun likesHistory() {
         val chips = row().apply { setPadding(0, dp(6), 0, dp(6)) }
         listOf("Tout", "Vidéos", "Chaînes").forEachIndexed { index, name ->
             chips.addView(chip(name, historyFilter == index) { historyFilter = index; show(Screen.HISTORY) })
@@ -2001,11 +2401,6 @@ class MainActivity : Activity() {
                 channelRow(body, Channel(entry.channel.id, entry.channel.name), time?.let { "Aimée à $it" })
             }
         }
-        gap(body)
-        val exports = row()
-        exports.addView(button("Exporter en JSON", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
-        exports.addView(button("Exporter en CSV", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
-        body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(exports) })
     }
 
     private fun historyGroup(at: Long): String {
@@ -2088,7 +2483,8 @@ class MainActivity : Activity() {
         val content = if (json) library.export() else "\uFEFF" + library.exportCsv()
         runCatching {
             contentResolver.openOutputStream(uri, "wt")!!.use { it.write(content.toByteArray(Charsets.UTF_8)) }
-        }.onSuccess { notice("Données exportées.") }.onFailure { notice("L’export a échoué.") }
+        }.onSuccess { library.note(if (json) "export_json" else "export_csv", "Export ${if (json) "JSON" else "CSV"}"); notice("Données exportées.") }
+            .onFailure { notice("L’export a échoué.") }
     }
 
     private fun readImport(uri: Uri) {

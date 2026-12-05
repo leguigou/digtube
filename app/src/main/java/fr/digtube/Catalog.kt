@@ -57,6 +57,12 @@ data class Playlist(val id: String, val title: String, val thumbnail: String, va
 enum class ChannelSort(val label: String) { RECENT("Les plus récentes"), POPULAR("Populaires"), OLDEST("Les plus anciennes") }
 
 data class LikedChannel(val id: String, val name: String, val avatar: String, val at: Long)
+
+/** Une vidéo vue : dernier visionnage, premier visionnage et nombre de lectures. */
+data class Watched(val video: Video, val short: Boolean, val at: Long, val first: Long, val count: Int)
+
+/** Une action récente (J’aime, abonnement, lecture, export…) et ce sur quoi elle porte. */
+data class ActivityEntry(val at: Long, val kind: String, val title: String, val target: String)
 data class PublicComment(val author: String, val text: String)
 data class Page<T>(val items: List<T>, val next: String? = null)
 
@@ -146,7 +152,61 @@ class Library(context: Context) {
         val next = if (add) listOf(LikedChannel(channel.id, channel.name, avatar, System.currentTimeMillis())) + old
             else old.filterNot { it.id == channel.id }
         save("liked_channels", next.map(::encodeChannel))
+        note(if (add) "like_channel" else "unlike_channel", channel.name, channel.id)
         return add
+    }
+
+    /** Historique de visionnage, le plus récent d’abord. */
+    fun watched(): List<Watched> = objects("watched").map {
+        Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")), it.optInt("count", 1))
+    }
+
+    fun recordWatch(video: Video, short: Boolean) {
+        if (!YouTubeLinks.isVideoId(video.id)) return
+        val now = System.currentTimeMillis()
+        val entries = objects("watched")
+        val old = entries.firstOrNull { it.optString("id") == video.id }
+        // On garde les métadonnées déjà connues si la vidéo arrive sans titre (lien collé, par exemple).
+        val known = old?.let(::decode)
+        val best = video.copy(
+            title = video.title.ifBlank { known?.title.orEmpty() },
+            channel = video.channel.ifBlank { known?.channel.orEmpty() },
+            channelId = video.channelId.ifBlank { known?.channelId.orEmpty() },
+            thumbnail = video.thumbnail.ifBlank { known?.thumbnail.orEmpty() },
+            explicitShort = short || video.explicitShort || known?.explicitShort == true)
+        val entry = encode(best).put("at", now).put("first", old?.optLong("first", now) ?: now)
+            .put("count", (old?.optInt("count", 1) ?: 0) + 1)
+        save("watched", (listOf(entry) + entries.filterNot { it.optString("id") == video.id }).take(1000))
+        // Une relecture dans la même demi-heure n’encombre pas le journal d’activité.
+        if (old == null || now - old.optLong("at") > 30 * 60_000L) note(if (best.explicitShort) "watch_short" else "watch", best.title, best.id)
+    }
+
+    /** Complète une entrée de l’historique quand le titre et la chaîne sont connus après coup. */
+    fun enrichWatch(video: Video) {
+        if (video.title.isBlank()) return
+        val entries = objects("watched")
+        val target = entries.firstOrNull { it.optString("id") == video.id } ?: return
+        if (target.optString("title").isNotBlank()) return
+        target.put("title", video.title).put("channel", video.channel).put("channelId", video.channelId)
+            .put("thumbnail", video.thumbnail)
+        save("watched", entries)
+    }
+
+    fun removeWatch(id: String) = save("watched", objects("watched").filterNot { it.optString("id") == id })
+
+    fun clearWatched() {
+        prefs.edit().remove("watched").apply()
+        note("clear_watched", "Historique de visionnage", "")
+    }
+
+    /** Journal des dernières actions, la plus récente d’abord. */
+    fun activity(): List<ActivityEntry> = objects("activity").map {
+        ActivityEntry(it.optLong("at"), it.optString("kind"), it.optString("title"), it.optString("target"))
+    }
+
+    fun note(kind: String, title: String, target: String = "") {
+        val entry = JSONObject().put("at", System.currentTimeMillis()).put("kind", kind).put("title", title).put("target", target)
+        save("activity", (listOf(entry) + objects("activity")).take(300))
     }
 
     fun removeChannelLike(id: String) = save("liked_channels", likedChannels().filterNot { it.id == id }.map(::encodeChannel))
@@ -154,7 +214,7 @@ class Library(context: Context) {
 
     /** Vrai tant qu’aucune donnée personnelle n’est enregistrée (première installation ou réinstallation). */
     fun isEmpty() = objects("liked").isEmpty() && objects("liked_channels").isEmpty() &&
-        objects("channels").isEmpty() && objects("shorts").isEmpty() && !prefs.contains("tuning")
+        objects("channels").isEmpty() && objects("shorts").isEmpty() && objects("watched").isEmpty() && !prefs.contains("tuning")
 
     var restoreOffered: Boolean
         get() = prefs.getBoolean("restore_offered", false)
@@ -165,11 +225,12 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("backup_hash", value).apply() }
 
     /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
-    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning")
+    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning", "watched")
         .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode()
 
     fun clearHistory() {
         prefs.edit().remove("liked").remove("liked_channels").apply()
+        note("clear_likes", "Tous les J’aime", "")
     }
 
     var tuning: Tuning
@@ -189,6 +250,9 @@ class Library(context: Context) {
         }))
         .put("followedChannels", JSONArray(objects("channels")))
         .put("savedShorts", JSONArray(objects("shorts")))
+        .put("watchHistory", JSONArray(objects("watched").map { item ->
+            JSONObject(item.toString()).put("watchedAt", java.time.Instant.ofEpochMilli(item.optLong("at")).toString())
+        }))
         .put("recommendationSettings", tuning.encode())
         .toString(2)
 
@@ -208,6 +272,12 @@ class Library(context: Context) {
             lines += listOf("chaine", date(it.at), it.name, it.name, "https://www.youtube.com/channel/${it.id}")
                 .joinToString(";", transform = ::cell)
         }
+        objects("watched").forEach {
+            val short = it.optBoolean("short")
+            val link = if (short) "https://www.youtube.com/shorts/${it.optString("id")}" else "https://www.youtube.com/watch?v=${it.optString("id")}"
+            lines += listOf(if (short) "short vu" else "video vue", date(it.optLong("at")), it.optString("title"),
+                it.optString("channel"), link).joinToString(";", transform = ::cell)
+        }
         return lines.joinToString("\r\n")
     }
 
@@ -221,23 +291,29 @@ class Library(context: Context) {
             val current = objects(key)
             val known = current.map { it.optString("id") }.toMutableSet()
             val extra = incoming.filter { valid(it.optString("id")) && known.add(it.optString("id")) }
-                .map { JSONObject(it.toString()).apply { remove("likedAt") } }
+                .map { JSONObject(it.toString()).apply { remove("likedAt"); remove("watchedAt") } }
             added += extra.size
-            save(key, current + extra)
+            save(key, if (key == "watched") (current + extra).sortedByDescending { it.optLong("at") }.take(1000) else current + extra)
         }
         merge("liked", list("likedVideos"), YouTubeLinks::isVideoId)
         merge("liked_channels", list("likedChannels"), YouTubeLinks::isChannelId)
         merge("channels", list("followedChannels"), YouTubeLinks::isChannelId)
         merge("shorts", list("savedShorts"), YouTubeLinks::isVideoId)
+        merge("watched", list("watchHistory"), YouTubeLinks::isVideoId)
         data.optJSONObject("recommendationSettings")?.let { tuning = Tuning.decode(it.toString()) }
+        note("import", "$added éléments", "")
         return added
     }
 
     fun follow(channel: Channel) {
+        if (channels().none { it.id == channel.id }) note("follow", channel.name, channel.id)
         saveChannels((channels() + channel).distinctBy(Channel::id))
     }
 
-    fun unfollow(id: String) = saveChannels(channels().filterNot { it.id == id })
+    fun unfollow(id: String) {
+        channels().firstOrNull { it.id == id }?.let { note("unfollow", it.name, it.id) }
+        saveChannels(channels().filterNot { it.id == id })
+    }
 
     private fun saveChannels(channels: List<Channel>) {
         save("channels", channels.map { JSONObject().put("id", it.id).put("name", it.name) })
@@ -249,6 +325,7 @@ class Library(context: Context) {
         val entries = objects("liked")
         save("liked", if (add) listOf(encode(video).put("at", System.currentTimeMillis())) + entries
             else entries.filterNot { it.optString("id") == video.id })
+        note(if (add) "like" else "unlike", video.title, video.id)
         return add
     }
 
@@ -261,6 +338,7 @@ class Library(context: Context) {
     }
 
     fun saveShort(video: Video) {
+        if (shorts().none { it.id == video.id }) note("save_short", video.title, video.id)
         save("shorts", (listOf(video) + shorts()).distinctBy(Video::id).map(::encode))
     }
 
@@ -534,6 +612,57 @@ class Catalog(private val key: String) {
     }
 
     /** Chaînes proches de tes centres d’intérêt (100 unités de quota). */
+    /**
+     * Chaînes qui correspondent à une recherche. Un @pseudo, un lien ou un identifiant est résolu exactement
+     * (1 unité de quota, ou la page publique sans clé). Avec une clé, une recherche de chaînes (100 unités)
+     * ajoute les chaînes au nom proche, avec leur nombre d’abonnés (1 unité).
+     */
+    fun findChannels(term: String): List<ChannelProfile> {
+        val clean = term.trim()
+        if (clean.isEmpty()) return emptyList()
+        val exact = mutableListOf<ChannelProfile>()
+        val direct = YouTubeLinks.channel(clean)
+            // Un seul mot sans @ peut aussi être un pseudo : on tente « @mot ».
+            ?: clean.takeIf { it.matches(Regex("[\\p{L}\\p{N}._-]{3,30}")) }?.let { "forHandle" to "@$it" }
+        if (direct != null) runCatching {
+            val (filter, value) = direct
+            if (key.isNotBlank()) {
+                items(api("channels", "part" to "snippet,statistics", filter to value)).firstOrNull()?.let { exact += channelProfile(it) }
+            } else {
+                val id = if (filter == "id") value else {
+                    val page = publicPage("https://www.youtube.com/" + Uri.encode(value, "@"), 600_000)
+                    Regex("\"(?:externalId|channelId)\":\"(UC[A-Za-z0-9_-]{22})\"").find(page)?.groupValues?.get(1)
+                        ?: Regex("youtube\\.com/channel/(UC[A-Za-z0-9_-]{22})").find(page)?.groupValues?.get(1)
+                }
+                if (id != null) exact += profile(id).let { if (it.handle.isBlank() && filter == "forHandle") it.copy(handle = value) else it }
+            }
+        }
+        if (key.isBlank() || (direct != null && direct.first == "id")) return exact
+        val query = clean.removePrefix("@").substringAfterLast("/@")
+        val ids = runCatching {
+            items(api("search", "part" to "id", "type" to "channel", "q" to query, "maxResults" to "6"))
+                .mapNotNull { it.optJSONObject("id")?.optString("channelId")?.takeIf(YouTubeLinks::isChannelId) }
+        }.getOrDefault(emptyList()).filterNot { id -> exact.any { it.id == id } }
+        val similar = if (ids.isEmpty()) emptyList() else runCatching {
+            val byId = items(api("channels", "part" to "snippet,statistics", "id" to ids.joinToString(","))).map(::channelProfile).associateBy { it.id }
+            ids.mapNotNull(byId::get)
+        }.getOrDefault(emptyList())
+        return exact + similar
+    }
+
+    private fun channelProfile(item: JSONObject): ChannelProfile {
+        val snippet = item.getJSONObject("snippet")
+        val stats = item.optJSONObject("statistics")
+        return ChannelProfile(
+            id = item.getString("id"),
+            name = decodeEntities(snippet.optString("title")),
+            handle = snippet.optString("customUrl").let { if (it.isNotBlank() && !it.startsWith("@")) "@$it" else it },
+            description = snippet.optString("description"),
+            avatar = avatarOf(snippet),
+            subscribers = stats?.takeUnless { it.optBoolean("hiddenSubscriberCount") }?.optString("subscriberCount")?.toLongOrNull(),
+            videoCount = stats?.optString("videoCount")?.toLongOrNull())
+    }
+
     fun discoverChannels(interests: List<String>): List<ChannelProfile> {
         check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour découvrir des chaînes." }
         if (interests.isEmpty()) return emptyList()
