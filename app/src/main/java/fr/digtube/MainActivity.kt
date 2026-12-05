@@ -68,7 +68,7 @@ class MainActivity : Activity() {
     internal val accentEnd get() = getColor(R.color.accent_end)
     internal val card get() = getColor(R.color.card)
     internal val heart get() = getColor(R.color.heart)
-    private val onAccent get() = getColor(R.color.on_accent)
+    internal val onAccent get() = getColor(R.color.on_accent)
     internal val accentSurface get() = getColor(R.color.accent_surface)
     internal val line get() = getColor(R.color.line)
 
@@ -80,6 +80,7 @@ class MainActivity : Activity() {
     private val knownVideos = android.util.LruCache<String, Video>(70)
     internal lateinit var library: Library
     private lateinit var channelPage: ChannelPage
+    private val aiPanel by lazy { AiPanel(this) }
     private var channelBack = Screen.CHANNELS
     private var channelBackY = 0
     private var discoveryCache: List<Video>? = null
@@ -207,6 +208,17 @@ class MainActivity : Activity() {
                 title.letterSpacing = -.03f
                 title.setPadding(dp(10), 0, 0, 0)
                 header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+                // Bouton rond de l’assistant IA, en dégradé.
+                header.addView(FrameLayout(this).apply {
+                    background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
+                        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }, null)
+                    elevation = dp(3).toFloat()
+                    contentDescription = "Assistant IA"
+                    tooltipText = "Assistant IA"
+                    isFocusable = true
+                    addView(icon(Glyph.SPARK, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+                    setOnClickListener { aiPanel.open() }
+                }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(6) })
                 header.addView(iconButton(Glyph.SEARCH, "Rechercher") { show(Screen.SEARCH) })
                 header.addView(iconButton(Glyph.SETTINGS, "Réglages") { openSettings() })
             } else {
@@ -593,7 +605,7 @@ class MainActivity : Activity() {
     private val channelPreviews = HashMap<String, List<Video>>()
     private val expandedChannels = HashSet<String>()
 
-    private fun find(raw: String, short: Boolean, more: Boolean) {
+    internal fun find(raw: String, short: Boolean, more: Boolean) {
         val term = raw.trim()
         if (term.isBlank()) return
         if (!short) YouTubeLinks.video(term)?.let { watch(it, Screen.SEARCH); return }
@@ -1346,7 +1358,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun watch(video: Video, from: Screen, short: Boolean = false) {
+    internal fun watch(video: Video, from: Screen, short: Boolean = false) {
         if (!short && video.explicitShort) {
             val playlist = (listOf(video) + savedShorts(feedCache.orEmpty())).distinctBy(Video::id)
             openShorts(playlist, 0, from)
@@ -1795,6 +1807,7 @@ class MainActivity : Activity() {
     /** Rubriques des réglages, chacune sur sa propre page pour tout retrouver sans faire défiler. */
     internal enum class SettingsPage(val title: String, val glyph: Glyph) {
         RECOMMENDATIONS("Mes recommandations", Glyph.SPARK),
+        AI("Assistant IA", Glyph.STUDIO),
         DATA("Historique et données", Glyph.HISTORY),
         APPEARANCE("Apparence", Glyph.SPARK),
         UPDATES("Mises à jour", Glyph.DOWNLOAD),
@@ -1818,6 +1831,9 @@ class MainActivity : Activity() {
                 "uniquement sur ce téléphone. Règle l’importance de chaque critère.") { box -> tuningControls(box) }
             SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "Tout est enregistré uniquement " +
                 "sur ce téléphone.") { box -> dataControls(box) }
+            SettingsPage.AI -> settingsCard(Glyph.STUDIO, "Assistant IA", "Une IA de ton choix analyse tes goûts et te " +
+                "recommande des chaînes et des vidéos, vérifiées ensuite sur YouTube. Tout fournisseur compatible OpenAI fonctionne, " +
+                "y compris LM Studio ou Ollama sur ton ordinateur.") { box -> aiControls(box) }
             SettingsPage.APPEARANCE -> settingsCard(Glyph.SPARK, "Apparence", "Le thème sombre « nuit violette » : noir " +
                 "profond, cartes à liseré et dégradé violet → rose.") { box -> appearanceControls(box) }
             SettingsPage.UPDATES -> {
@@ -1962,6 +1978,7 @@ class MainActivity : Activity() {
         val summaries = mapOf(
             SettingsPage.RECOMMENDATIONS to "Découverte ${tuning.discovery} · mémoire $memory",
             SettingsPage.DATA to "${library.liked().size} vidéos · ${library.likedChannels().size} chaînes · export et import",
+            SettingsPage.AI to library.ai.let { if (it.ready) "${it.providerName} · ${it.model}${if (it.vision) " · vision" else ""}" else "Désactivé" },
             SettingsPage.APPEARANCE to when (library.appearance) { 1 -> "Clair"; 2 -> "Sombre · nuit violette"; else -> "Comme le téléphone" },
             SettingsPage.UPDATES to "Version installée $version",
             SettingsPage.API to if (library.apiKey.isBlank()) "Aucune clé · fonctions limitées" else "Clé enregistrée",
@@ -2013,6 +2030,127 @@ class MainActivity : Activity() {
         if (detail != null) box.addView(label(detail, 14, muted).apply { setPadding(0, dp(8), 0, dp(4)) })
         content(box)
         body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(8)) })
+    }
+
+    private fun aiControls(box: LinearLayout) {
+        var config = library.ai
+        fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(textColor)
+            isChecked = value
+            minHeight = dp(48)
+            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(accent, muted))
+            setOnCheckedChangeListener { _, checked -> change(checked) }
+        }
+        box.addView(switch("Activer l’assistant IA", config.enabled) { config = config.copy(enabled = it); library.ai = config },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        box.addView(label("Fournisseur", 13, muted, true).apply { setPadding(dp(2), dp(10), 0, dp(2)) })
+        val url = input("URL de base (…/v1)", config.url).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
+        val model = input("Modèle (ex. deepseek-chat)", config.model)
+        val key = input("Clé API", config.key).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val tip = label("", 12, muted).apply { setPadding(dp(4), dp(2), dp(4), dp(4)) }
+        val providers = row()
+        fun renderTip() {
+            tip.text = when (config.provider) {
+                "lmstudio" -> "LM Studio : onglet Developer › Start Server, active « Serve on Local Network », charge un modèle, " +
+                    "puis remplace l’IP par celle de ton PC (même Wi-Fi). Aucune clé n’est nécessaire et rien ne sort de chez toi."
+                "ollama" -> "Ollama : lance-le avec OLLAMA_HOST=0.0.0.0 pour qu’il soit joignable depuis le téléphone, puis mets l’IP de ton PC."
+                "deepseek" -> "DeepSeek : clé sur platform.deepseek.com. À ma connaissance, son API n’accepte pas les images."
+                "claude" -> "Claude : clé sur console.anthropic.com (point d’accès compatible OpenAI)."
+                "custom" -> "Tout service compatible OpenAI : indique l’URL qui se termine par /v1."
+                else -> "Les noms de modèles évoluent : « Charger les modèles » liste ceux que ton fournisseur propose."
+            }
+        }
+        fun renderProviders() {
+            providers.removeAllViews()
+            AI_PROVIDERS.forEach { provider ->
+                providers.addView(chip(provider.name, config.provider == provider.id) {
+                    config = config.copy(provider = provider.id, url = provider.url.ifBlank { url.text.toString() },
+                        model = provider.model.ifBlank { model.text.toString().takeIf { config.provider == "custom" }.orEmpty() })
+                    url.setText(config.url)
+                    model.setText(config.model)
+                    renderProviders()
+                    renderTip()
+                })
+            }
+        }
+        renderProviders()
+        renderTip()
+        box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(providers) })
+        box.addView(tip)
+        box.addView(url)
+        box.addView(model)
+        val models = row()
+        box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(models) })
+        box.addView(key)
+        box.addView(label("Facultative pour LM Studio et Ollama.", 12, muted).apply { setPadding(dp(4), 0, 0, dp(4)) })
+
+        fun current() = config.copy(url = url.text.toString().trim(), model = model.text.toString().trim(), key = key.text.toString().trim())
+        box.addView(switch("Vision : joindre une photo ou une image à analyser", config.vision) {
+            config = current().copy(vision = it); library.ai = config
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        box.addView(label("Le modèle doit accepter les images (ex. gpt-4o-mini, Gemini, Claude, Pixtral, ou Gemma 3 / Qwen2.5-VL dans LM Studio).",
+            12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
+        box.addView(switch("Envoyer aussi l’historique de visionnage", config.history) {
+            config = current().copy(history = it); library.ai = config
+        })
+
+        val result = column()
+        val actions = row()
+        fun pair(first: View, second: View) {
+            actions.addView(first, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), dp(4), dp(4)) })
+            actions.addView(second, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), 0, dp(4)) })
+        }
+        lateinit var test: android.widget.Button
+        val save = button("Enregistrer", true, Glyph.CHECK) {
+            config = current(); library.ai = config
+            notice(if (config.ready) "Assistant enregistré." else "Réglages enregistrés. Active l’assistant pour l’utiliser.")
+            test.performClick()
+        }
+        test = button("Tester", glyph = Glyph.SPARK) {
+            val probe = current()
+            if (!probe.url.startsWith("http") || probe.model.isBlank()) {
+                showKeyResult(result, KeyResult(false, "Indique l’URL et le modèle.", null)); return@button
+            }
+            showKeyResult(result, KeyResult(true, "Test en cours…", "${probe.url} · ${probe.model}"))
+            Thread {
+                val started = System.currentTimeMillis()
+                val outcome = runCatching { AiClient(probe).chat("Tu réponds en un mot.", "Réponds simplement : OK", maxTokens = 20) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    showKeyResult(result, outcome.fold(
+                        { KeyResult(true, "Le modèle répond (${(System.currentTimeMillis() - started) / 100 / 10.0} s).", it.trim().take(120)) },
+                        { KeyResult(false, (it as? AiFailure)?.message ?: "Échec du test.",
+                            (it as? AiFailure)?.detail ?: "${it.javaClass.simpleName}: ${it.message}") }))
+                }
+            }.start()
+        }
+        pair(save, test)
+        box.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        box.addView(button("Charger les modèles", glyph = Glyph.LIST) {
+            val probe = current()
+            models.removeAllViews()
+            models.addView(label("Chargement…", 13, muted).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
+            Thread {
+                val outcome = runCatching { AiClient(probe).models() }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    models.removeAllViews()
+                    outcome.onSuccess { list ->
+                        if (list.isEmpty()) models.addView(label("Aucun modèle renvoyé.", 13, muted))
+                        list.take(40).forEach { id -> models.addView(chip(id, id == model.text.toString()) { model.setText(id) }) }
+                    }.onFailure { showKeyResult(result, KeyResult(false, (it as? AiFailure)?.message ?: "Liste indisponible.", (it as? AiFailure)?.detail)) }
+                }
+            }.start()
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(2), 0, dp(4)) })
+        box.addView(result)
+        box.addView(label("Confidentialité : à chaque analyse, et seulement quand tu appuies sur Analyser, les titres et chaînes de tes " +
+            "J’aime, tes abonnements et (si activé) ton historique sont envoyés au fournisseur choisi. Ton nom et ton compte ne sont pas " +
+            "envoyés. La clé reste sur ce téléphone et n’est jamais exportée. Avec LM Studio ou Ollama, tout reste sur ton réseau. " +
+            "Les adresses http:// sont autorisées pour joindre un serveur local.", 12, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) })
     }
 
     private fun appearanceControls(box: LinearLayout) {
@@ -3159,7 +3297,7 @@ class MainActivity : Activity() {
         parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(6)) })
     }
 
-    private fun gradientText(view: TextView): TextView = view.apply {
+    internal fun gradientText(view: TextView): TextView = view.apply {
         addOnLayoutChangeListener { v, left, _, right, _, _, _, _, _ ->
             (v as TextView).paint.shader = android.graphics.LinearGradient(0f, 0f, (right - left).toFloat(), 0f,
                 accent, accentEnd, android.graphics.Shader.TileMode.CLAMP)
@@ -3360,6 +3498,7 @@ class MainActivity : Activity() {
                 EXPORT_JSON -> writeExport(uri, json = true)
                 EXPORT_CSV -> writeExport(uri, json = false)
                 IMPORT_DATA -> readImport(uri)
+                AiPanel.PICK_IMAGE -> aiPanel.receiveImage(uri)
             }
         }
     }

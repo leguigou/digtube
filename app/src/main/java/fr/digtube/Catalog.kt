@@ -128,6 +128,11 @@ class Library(context: Context) {
         recentSearches = listOf(term) + recentSearches.filterNot { it.equals(term, ignoreCase = true) }
     }
 
+    /** Assistant IA (fournisseur, modèle, clé) : jamais exporté. */
+    var ai: AiConfig
+        get() = AiConfig.decode(prefs.getString("ai", null))
+        set(value) { prefs.edit().putString("ai", value.encode().toString()).apply() }
+
     var apiKey: String
         get() = prefs.getString("youtube_key", "").orEmpty()
         set(value) { prefs.edit().putString("youtube_key", value.trim()).apply() }
@@ -617,7 +622,7 @@ class Catalog(private val key: String) {
      * (1 unité de quota, ou la page publique sans clé). Avec une clé, une recherche de chaînes (100 unités)
      * ajoute les chaînes au nom proche, avec leur nombre d’abonnés (1 unité).
      */
-    fun findChannels(term: String): List<ChannelProfile> {
+    fun findChannels(term: String, similar: Boolean = true): List<ChannelProfile> {
         val clean = term.trim()
         if (clean.isEmpty()) return emptyList()
         val exact = mutableListOf<ChannelProfile>()
@@ -637,7 +642,7 @@ class Catalog(private val key: String) {
                 if (id != null) exact += profile(id).let { if (it.handle.isBlank() && filter == "forHandle") it.copy(handle = value) else it }
             }
         }
-        if (key.isBlank() || (direct != null && direct.first == "id")) return exact
+        if (key.isBlank() || !similar || (direct != null && direct.first == "id")) return exact
         val query = clean.removePrefix("@").substringAfterLast("/@")
         val ids = runCatching {
             items(api("search", "part" to "id", "type" to "channel", "q" to query, "maxResults" to "6"))

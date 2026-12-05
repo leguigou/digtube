@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:allowBackup="false" android:label="DigTube" android:icon="@mipmap/ic_launcher"
-        android:theme="@style/AppTheme" android:usesCleartextTraffic="false">
+        android:theme="@style/AppTheme" android:usesCleartextTraffic="true">
         <provider android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false"
