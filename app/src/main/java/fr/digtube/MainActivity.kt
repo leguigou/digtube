@@ -38,6 +38,9 @@ import kotlin.math.abs
 
 class MainActivity : Activity() {
     private companion object {
+        private const val FEED_PAGE = 20
+        private const val FEED_SOURCES = 10
+        private const val FEED_END = "\u0000fin"
         const val EXPORT_JSON = 61
         const val EXPORT_CSV = 62
         const val IMPORT_DATA = 63
@@ -95,6 +98,15 @@ class MainActivity : Activity() {
     private var screen = Screen.HOME
     private var generation = 0
     private var feedCache: List<Video>? = null
+    // Défilement infini du fil : vidéos déjà affichées, vidéos chargées en plus et sources restantes.
+    private var feedShown = FEED_PAGE
+    private val feedExtra = ArrayList<Video>()
+    private var feedSourceOffset = FEED_SOURCES
+    private val feedOlder = HashMap<String, String>()
+    private var feedSearches = 0
+    private var feedExhausted = false
+    private val impressedThisSession = HashSet<String>()
+    private var onNearBottom: (() -> Unit)? = null
     private var searchResults = Page<Video>(emptyList())
     private var query = ""
     private var shortResults = Page<Video>(emptyList())
@@ -166,6 +178,7 @@ class MainActivity : Activity() {
 
     private fun show(next: Screen, scrollY: Int = 0) {
         generation++
+        onNearBottom = null
         restoreScrollY = scrollY
         screen = next
         leavePlayer()
@@ -285,6 +298,7 @@ class MainActivity : Activity() {
         Recommender.shuffleSeed = System.nanoTime()
         feedCache = null
         discoveryCache = null
+        resetFeedStream()
         if (target == Screen.CHANNEL) channelPage.refresh()
         show(target)
         notice(if (target == Screen.CHANNEL) "Chaîne actualisée." else "Nouvelles recommandations en cours de chargement…")
@@ -357,6 +371,7 @@ class MainActivity : Activity() {
         }
         scroll.setOnScrollChangeListener { _, _, y, _, oldY ->
             val dy = y - oldY
+            if (dy > 0) checkNearBottom()
             bar.elevation = if (y > dp(4)) dp(3).toFloat() else 0f
             when {
                 y < dp(HEADER_HEIGHT) -> place(false)
@@ -364,6 +379,24 @@ class MainActivity : Activity() {
                 dy < -dp(3) -> place(false)
             }
         }
+    }
+
+    /** Près du bas de la page (moins d’environ deux écrans), on demande la suite du fil. */
+    private fun checkNearBottom() {
+        val scroll = readingOrigin ?: return
+        val action = onNearBottom ?: return
+        val content = scroll.getChildAt(0) ?: return
+        if (content.height - (scroll.scrollY + scroll.height) < scroll.height * 2) action()
+    }
+
+    private fun resetFeedStream() {
+        feedShown = FEED_PAGE
+        feedExtra.clear()
+        feedSourceOffset = FEED_SOURCES
+        feedOlder.clear()
+        feedSearches = 0
+        feedExhausted = false
+        impressedThisSession.clear()
     }
 
     private fun restorePosition() {
@@ -453,7 +486,7 @@ class MainActivity : Activity() {
         val catalog = Catalog(library.apiKey)
         val ids = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
         task({
-            ids.take(10).map { runCatching { catalog.uploads(it) } }
+            ids.take(FEED_SOURCES).map { runCatching { catalog.uploads(it) } }
         }, reportError = false) { results ->
             val videos = results.flatMap { it.getOrDefault(emptyList()) }
             if (results.any { it.isSuccess }) {
@@ -564,22 +597,130 @@ class MainActivity : Activity() {
         return library.rank(videos.filter(Video::explicitShort) + saved)
     }
 
+    /**
+     * Fil infini : d’abord les vidéos jamais vues ni déjà proposées trois fois, puis, en approchant du bas,
+     * d’autres chaînes suivies, des vidéos plus anciennes de tes chaînes et des recherches sur tes sujets
+     * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
+     */
     private fun renderFeed(list: LinearLayout, videos: List<Video>) {
         list.removeAllViews()
         val recommender = library.recommender()
-        val pool = videos + discoveryCache.orEmpty()
-        val ranked = recommender.rank(pool.sortedByDescending(Video::published)).filterNot(Video::explicitShort)
-        ranked.firstOrNull()?.let { card(list, it, Screen.HOME, recommender.reason(it)) }
+        val watchedIds = library.watched().map { it.video.id }.toHashSet()
+        val seen = library.impressions()
+        val pool = (videos + discoveryCache.orEmpty()).filterNot(Video::explicitShort)
+        val ranked = recommender.rank(pool.sortedByDescending(Video::published))
+        fun isFresh(video: Video) = video.id !in watchedIds && (seen[video.id] ?: 0) < 3
+        val (fresh, stale) = ranked.partition(::isFresh)
+        // Pas assez de nouveautés : on garde les vidéos déjà proposées (pas celles déjà vues) dans le fil principal.
+        val (keep, later) = if (fresh.size >= 8) fresh to stale else
+            (fresh + stale.filterNot { it.id in watchedIds }) to stale.filter { it.id in watchedIds }
+        val known = keep.map(Video::id).toHashSet()
+        val stream = ArrayList(keep)
+        feedExtra.forEach { if (known.add(it.id)) stream += it }
         val clips = savedShorts(videos)
-        if (clips.isNotEmpty() && recommender.tuning.shortsInHome) {
-            shortGrid(list, clips, "Shorts", Screen.HOME, limit = 4) { show(Screen.SHORTS) }
-        }
-        ranked.drop(1).take(29).forEach { card(list, it, Screen.HOME, recommender.reason(it)) }
-        if (ranked.isEmpty() && clips.isEmpty()) {
+        if (stream.isEmpty() && clips.isEmpty() && later.isEmpty()) {
             section(list, "Ton fil", "Tu peux ajouter une chaîne ou ouvrir une vidéo YouTube directement.")
             list.addView(button("Ajouter une chaîne", true) { addChannel() })
             list.addView(button("Ouvrir un lien") { openLink(false) })
+            return
         }
+        fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
+
+        stream.firstOrNull()?.let { card(list, it, Screen.HOME, recommender.reason(it)) }
+        if (clips.isNotEmpty() && recommender.tuning.shortsInHome) {
+            shortGrid(list, clips, "Shorts", Screen.HOME, limit = 4) { show(Screen.SHORTS) }
+        }
+        val cards = column()
+        list.addView(cards)
+        val footer = column()
+        list.addView(footer)
+        var rendered = minOf(feedShown, stream.size)
+        stream.drop(1).take(rendered - 1).forEach { card(cards, it, Screen.HOME, recommender.reason(it)) }
+        impress(stream.take(rendered))
+        var loading = false
+        var laterShown = false
+
+        fun end() {
+            footer.removeAllViews()
+            if (!laterShown && later.isNotEmpty()) {
+                laterShown = true
+                sectionHeader(cards, "Déjà vues", "${later.size}", null)
+                later.take(20).forEach { card(cards, it, Screen.HOME, "Déjà vue") }
+            }
+            footer.addView(column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = rounded(surface, 20)
+                setPadding(dp(16), dp(18), dp(16), dp(16))
+                addView(label("Tu as fait le tour 🎉", 17, textColor, true))
+                addView(label(if (library.apiKey.isBlank())
+                    "Toutes les nouveautés de tes chaînes sont passées. Suis d’autres chaînes, ou ajoute une clé YouTube pour remonter " +
+                        "plus loin dans leurs vidéos et découvrir de nouveaux sujets."
+                    else "Tire la page vers le bas pour de nouvelles recommandations, ou suis d’autres chaînes.", 13, muted).apply {
+                    gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(10))
+                })
+                addView(button("Nouvelles recommandations", true, Glyph.REFRESH) { refresh(Screen.HOME) }, LinearLayout.LayoutParams(-1, -2))
+                addView(button("Ajouter une chaîne", glyph = Glyph.CHANNELS) { addChannel() }, LinearLayout.LayoutParams(-1, -2))
+            }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, dp(8)) })
+        }
+
+        fun more() {
+            if (loading || !list.isAttachedToWindow) return
+            if (rendered < stream.size) {
+                val next = stream.subList(rendered, minOf(rendered + FEED_PAGE, stream.size)).toList()
+                next.forEach { card(cards, it, Screen.HOME, recommender.reason(it)) }
+                rendered += next.size
+                feedShown = maxOf(feedShown, rendered)
+                impress(next)
+                return
+            }
+            if (feedExhausted) { end(); return }
+            // Ce qu’on va chercher cette fois : d’autres chaînes, sinon (avec une clé) plus loin dans tes chaînes et tes sujets.
+            val apiKey = library.apiKey
+            val all = sources()
+            val rss = all.drop(feedSourceOffset).take(6)
+            feedSourceOffset += rss.size
+            val older = if (rss.isEmpty() && apiKey.isNotBlank()) all.filter { feedOlder[it] != FEED_END }.take(3) else emptyList()
+            val cursors = older.associateWith { feedOlder[it] }
+            val topic = if (rss.isEmpty() && apiKey.isNotBlank() && feedSearches < 4 && (older.isEmpty() || feedOlder.size % 2 == 0))
+                recommender.topInterests(8).let { list -> list.getOrNull(feedSearches % maxOf(list.size, 1)) } else null
+            if (topic != null) feedSearches++
+            if (rss.isEmpty() && older.isEmpty() && topic == null) { feedExhausted = true; end(); return }
+            loading = true
+            footer.removeAllViews()
+            footer.addView(funLoader(listOf("On cherche des vidéos que tu n’as pas vues…", "On creuse plus loin dans tes chaînes…",
+                "On déniche d’autres pépites…"), compact = true))
+            Thread {
+                val catalog = Catalog(apiKey)
+                val found = ArrayList<Video>()
+                rss.forEach { id -> runCatching { catalog.uploads(id) }.onSuccess(found::addAll) }
+                val nextCursors = HashMap<String, String>()
+                older.forEach { id ->
+                    runCatching {
+                        // La première page reprend les nouveautés déjà dans le fil : on passe directement à la suivante.
+                        var page = catalog.channelVideos(id, ChannelSort.RECENT, cursors[id])
+                        if (cursors[id] == null) { found += page.items; page.next?.let { page = catalog.channelVideos(id, ChannelSort.RECENT, it) } }
+                        found += page.items
+                        nextCursors[id] = page.next ?: FEED_END
+                    }.onFailure { nextCursors[id] = FEED_END }
+                }
+                topic?.let { term -> runCatching { catalog.search(term, false, null).items }.onSuccess(found::addAll) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    feedOlder.putAll(nextCursors)
+                    val batch = recommender.rank(found.distinctBy(Video::id).filter { video ->
+                        !video.explicitShort && video.id !in watchedIds && video.id !in known
+                    })
+                    batch.forEach { knownVideos.put(it.id, it); known += it.id }
+                    feedExtra += batch
+                    stream += batch
+                    loading = false
+                    footer.removeAllViews()
+                    more()
+                }
+            }.start()
+        }
+        onNearBottom = { more() }
+        list.post { checkNearBottom() }
     }
 
     private fun search(short: Boolean) {
