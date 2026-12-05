@@ -3509,6 +3509,7 @@ class MainActivity : Activity() {
         cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
         item.addView(cover, LinearLayout.LayoutParams(-1, -2))
+        if (previews) previewControls(item, cover, video)
         val info = row().apply {
             gravity = Gravity.TOP
             setPadding(0, dp(10), 0, dp(2))
@@ -3523,20 +3524,32 @@ class MainActivity : Activity() {
             if (reason != null) addView(badge(reason), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         }
         info.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        val sound = if (previews) iconButton(Glyph.MUTED, "Activer le son de l’aperçu") { feedPreview.toggleSound(cover) }
-            .apply { visibility = View.GONE } else null
-        sound?.let(info::addView)
         info.addView(videoHeart(video))
         info.addView(videoMenu(video))
         item.addView(info)
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
-        if (sound != null) {
-            feedPreview.register(cover, video) { muted ->
-                sound.visibility = if (muted == null) View.GONE else View.VISIBLE
-                if (muted != null) {
-                    sound.contentDescription = if (muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
-                    (sound.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (muted) Glyph.MUTED else Glyph.SOUND, textColor))
-                }
+    }
+
+    private fun previewControls(item: LinearLayout, cover: FrameLayout, video: Video) {
+        val controls = row().apply {
+            gravity = Gravity.END
+            visibility = View.GONE
+        }
+        val sound = iconButton(Glyph.MUTED, "Activer le son de l’aperçu") { feedPreview.toggleSound(cover) }
+        val captions = iconButton(Glyph.CAPTIONS, "Activer les sous-titres de l’aperçu") {
+            feedPreview.toggleCaptions(cover) { notice("Sous-titres indisponibles pour cet aperçu.", short = true) }
+        }
+        controls.addView(sound)
+        controls.addView(captions)
+        item.addView(controls, LinearLayout.LayoutParams(-1, -2))
+        feedPreview.register(cover, video) { state ->
+            controls.visibility = if (state == null) View.GONE else View.VISIBLE
+            if (state != null) {
+                sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
+                (sound.getChildAt(0) as ImageView)
+                    .setImageDrawable(GlyphDrawable(if (state.muted) Glyph.MUTED else Glyph.SOUND, textColor))
+                captions.contentDescription = if (state.captions) "Désactiver les sous-titres de l’aperçu" else "Activer les sous-titres de l’aperçu"
+                (captions.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.CAPTIONS, if (state.captions) accent else textColor))
             }
         }
     }

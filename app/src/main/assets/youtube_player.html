@@ -26,6 +26,7 @@
     document.body.appendChild(frame);
 
     var player;
+    var previewStarted = false;
     var requestedTime = null;
     var lastSeek = 0;
     window.digtubePreviewTime = function () {
@@ -37,6 +38,20 @@
       if (!preview || !player || typeof player.mute !== "function") return false;
       if (muted) player.mute();
       else player.unMute();
+      return true;
+    };
+    window.digtubePreviewCaptions = function (enabled) {
+      if (!preview || !player || typeof player.loadModule !== "function" ||
+          typeof player.unloadModule !== "function") return false;
+      if (enabled) {
+        if (typeof player.getOption === "function") {
+          var tracks = player.getOption("captions", "tracklist");
+          if (Array.isArray(tracks) && tracks.length === 0) return false;
+        }
+        player.loadModule("captions");
+      } else {
+        player.unloadModule("captions");
+      }
       return true;
     };
     window.digtubeSeek = function (seconds) {
@@ -68,7 +83,13 @@
         },
         onStateChange: function (event) {
           if (preview) {
-            if (event.data === YT.PlayerState.PLAYING) console.info("DigTubePlayback:previewStarted");
+            if (event.data === YT.PlayerState.PLAYING) {
+              if (!previewStarted) {
+                previewStarted = true;
+                window.digtubePreviewCaptions(false);
+              }
+              console.info("DigTubePlayback:previewStarted");
+            }
             else if (event.data === YT.PlayerState.ENDED) console.info("DigTubePlayback:previewEnded");
           }
           if (event.data === YT.PlayerState.PAUSED) {
