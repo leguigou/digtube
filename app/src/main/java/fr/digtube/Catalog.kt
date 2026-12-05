@@ -612,6 +612,57 @@ class Catalog(private val key: String) {
     }
 
     /** Chaînes proches de tes centres d’intérêt (100 unités de quota). */
+    /**
+     * Chaînes qui correspondent à une recherche. Un @pseudo, un lien ou un identifiant est résolu exactement
+     * (1 unité de quota, ou la page publique sans clé). Avec une clé, une recherche de chaînes (100 unités)
+     * ajoute les chaînes au nom proche, avec leur nombre d’abonnés (1 unité).
+     */
+    fun findChannels(term: String): List<ChannelProfile> {
+        val clean = term.trim()
+        if (clean.isEmpty()) return emptyList()
+        val exact = mutableListOf<ChannelProfile>()
+        val direct = YouTubeLinks.channel(clean)
+            // Un seul mot sans @ peut aussi être un pseudo : on tente « @mot ».
+            ?: clean.takeIf { it.matches(Regex("[\\p{L}\\p{N}._-]{3,30}")) }?.let { "forHandle" to "@$it" }
+        if (direct != null) runCatching {
+            val (filter, value) = direct
+            if (key.isNotBlank()) {
+                items(api("channels", "part" to "snippet,statistics", filter to value)).firstOrNull()?.let { exact += channelProfile(it) }
+            } else {
+                val id = if (filter == "id") value else {
+                    val page = publicPage("https://www.youtube.com/" + Uri.encode(value, "@"), 600_000)
+                    Regex("\"(?:externalId|channelId)\":\"(UC[A-Za-z0-9_-]{22})\"").find(page)?.groupValues?.get(1)
+                        ?: Regex("youtube\\.com/channel/(UC[A-Za-z0-9_-]{22})").find(page)?.groupValues?.get(1)
+                }
+                if (id != null) exact += profile(id).let { if (it.handle.isBlank() && filter == "forHandle") it.copy(handle = value) else it }
+            }
+        }
+        if (key.isBlank() || (direct != null && direct.first == "id")) return exact
+        val query = clean.removePrefix("@").substringAfterLast("/@")
+        val ids = runCatching {
+            items(api("search", "part" to "id", "type" to "channel", "q" to query, "maxResults" to "6"))
+                .mapNotNull { it.optJSONObject("id")?.optString("channelId")?.takeIf(YouTubeLinks::isChannelId) }
+        }.getOrDefault(emptyList()).filterNot { id -> exact.any { it.id == id } }
+        val similar = if (ids.isEmpty()) emptyList() else runCatching {
+            val byId = items(api("channels", "part" to "snippet,statistics", "id" to ids.joinToString(","))).map(::channelProfile).associateBy { it.id }
+            ids.mapNotNull(byId::get)
+        }.getOrDefault(emptyList())
+        return exact + similar
+    }
+
+    private fun channelProfile(item: JSONObject): ChannelProfile {
+        val snippet = item.getJSONObject("snippet")
+        val stats = item.optJSONObject("statistics")
+        return ChannelProfile(
+            id = item.getString("id"),
+            name = decodeEntities(snippet.optString("title")),
+            handle = snippet.optString("customUrl").let { if (it.isNotBlank() && !it.startsWith("@")) "@$it" else it },
+            description = snippet.optString("description"),
+            avatar = avatarOf(snippet),
+            subscribers = stats?.takeUnless { it.optBoolean("hiddenSubscriberCount") }?.optString("subscriberCount")?.toLongOrNull(),
+            videoCount = stats?.optString("videoCount")?.toLongOrNull())
+    }
+
     fun discoverChannels(interests: List<String>): List<ChannelProfile> {
         check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour découvrir des chaînes." }
         if (interests.isEmpty()) return emptyList()

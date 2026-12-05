@@ -572,8 +572,10 @@ class MainActivity : Activity() {
         val field = searchBar(body, if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery,
             autofocus = !short && currentQuery.isBlank()) { term -> find(term, short, false) }
         if (!short && currentQuery.isBlank()) searchIdeas(field)
+        if (!short && currentQuery.isNotBlank() && channelQuery == currentQuery && channelResults.isNotEmpty()) channelMatches(currentQuery)
         if (library.apiKey.isBlank()) {
-            section(body, "Recherche YouTube", "Une clé YouTube Data API est requise pour la recherche. Les liens directs fonctionnent sans clé.")
+            section(body, "Recherche YouTube", "La recherche de vidéos par mots-clés demande une clé YouTube Data API. " +
+                "Les @pseudos de chaînes et les liens directs fonctionnent sans clé.")
             body.addView(button("Configurer la clé", true, Glyph.SETTINGS) { openSettings(SettingsPage.API) })
             return
         }
@@ -586,18 +588,79 @@ class MainActivity : Activity() {
         if (currentResults.next != null) body.addView(button("Charger la suite") { find(currentQuery, short, true) })
     }
 
+    private var channelResults: List<ChannelProfile> = emptyList()
+    private var channelQuery = ""
+
     private fun find(raw: String, short: Boolean, more: Boolean) {
         val term = raw.trim()
         if (term.isBlank()) return
         if (!short) YouTubeLinks.video(term)?.let { watch(it, Screen.SEARCH); return }
         val old = if (short) shortResults else searchResults
         val catalog = Catalog(library.apiKey)
+        if (!short && !more) {
+            // Recherche principale : chaînes correspondantes (avec bouton S’abonner) puis vidéos.
+            val handleOnly = YouTubeLinks.channel(term) != null
+            task({
+                val channels = runCatching { catalog.findChannels(term) }.getOrDefault(emptyList())
+                val videos = if (library.apiKey.isBlank() || handleOnly) Page(emptyList())
+                    else catalog.search(term, false, null)
+                channels to videos
+            }) { (channels, page) ->
+                channels.forEach { if (it.avatar.isNotBlank()) rememberAvatar(it.id, it.avatar) }
+                library.rememberSearch(term)
+                channelResults = channels
+                channelQuery = term
+                query = term
+                searchResults = Page(page.items.distinctBy(Video::id), page.next)
+                if (channels.isEmpty() && library.apiKey.isBlank()) notice("Aucune chaîne trouvée pour « $term ».")
+                show(Screen.SEARCH)
+            }
+            return
+        }
         task({ catalog.search(term, short, if (more) old.next else null) }) { page ->
             val result = Page((if (more) old.items + page.items else page.items).distinctBy(Video::id), page.next)
             if (!more) library.rememberSearch(term)
             if (short) { shortQuery = term; shortResults = result } else { query = term; searchResults = result }
             show(if (short) Screen.SHORTS else Screen.SEARCH)
         }
+    }
+
+    /** Chaînes trouvées par la recherche, avec un bouton S’abonner direct. */
+    private fun channelMatches(term: String) {
+        val wanted = term.trim().removePrefix("@").substringAfterLast("/@").lowercase(Locale.FRENCH)
+        sectionHeader(body, if (channelResults.size == 1) "Chaîne" else "Chaînes", "${channelResults.size}", null)
+        channelResults.forEach { profile ->
+            val channel = profile.channel
+            val exact = profile.handle.removePrefix("@").lowercase(Locale.FRENCH) == wanted ||
+                profile.name.lowercase(Locale.FRENCH) == wanted || profile.id == term.trim()
+            val tile = row().apply {
+                background = rounded(card, 20)
+                elevation = dp(1).toFloat()
+                setPadding(dp(12), dp(12), dp(10), dp(12))
+                isFocusable = true
+                setOnClickListener { openChannel(channel) }
+            }
+            tile.addView(avatar(profile.id, profile.name, 52, clickable = false), LinearLayout.LayoutParams(dp(52), dp(52)))
+            val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
+            copy.addView(label(profile.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            val details = listOfNotNull(profile.handle.ifBlank { null },
+                profile.subscribers?.let { countLabel(it, "abonné", "abonnés") }).joinToString(" · ")
+            if (details.isNotBlank()) copy.addView(label(details, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            if (exact) copy.addView(label("✓ Correspondance exacte", 12, accent, true).apply { setPadding(0, dp(2), 0, 0) })
+            else if (profile.description.isNotBlank()) copy.addView(label(profile.description.replace('\n', ' '), 12, muted).apply {
+                maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            tile.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            val followed = library.channels().any { it.id == channel.id }
+            tile.addView(button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
+                if (followed) library.unfollow(channel.id) else library.follow(channel)
+                feedCache = null
+                notice(if (followed) "Abonnement retiré : ${channel.name}" else "Abonné à ${channel.name}")
+                show(Screen.SEARCH, readingOrigin?.scrollY ?: 0)
+            }.apply { minHeight = dp(40); minimumHeight = dp(40); setPadding(dp(12), 0, dp(14), 0) },
+                LinearLayout.LayoutParams(-2, -2))
+            body.addView(tile, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(5), dp(1), dp(5)) })
+        }
+        gap(body)
     }
 
     private fun searchHero() {
