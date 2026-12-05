@@ -13,11 +13,11 @@ import kotlin.math.abs
 
 internal class FeedPreview(
     private val minimumSize: Int,
-    private val createPlayer: (Video, () -> Unit) -> WebView,
+    private val createPlayer: (Video, (Boolean) -> Unit) -> WebView,
     private val loadPlayer: (WebView, Video) -> Unit
 ) {
-    private data class Candidate(val video: Video, val cover: FrameLayout)
-    private data class Playback(val candidate: Candidate, val web: WebView, val foreground: Drawable?)
+    private data class Candidate(val video: Video, val cover: FrameLayout, val renderSound: (Boolean?) -> Unit)
+    private data class Playback(val candidate: Candidate, val web: WebView, val foreground: Drawable?, var muted: Boolean = true)
 
     private val handler = Handler(Looper.getMainLooper())
     private val candidates = linkedMapOf<FrameLayout, Candidate>()
@@ -47,9 +47,9 @@ internal class FeedPreview(
         scroll.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
     }
 
-    fun register(cover: FrameLayout, video: Video) {
+    fun register(cover: FrameLayout, video: Video, renderSound: (Boolean?) -> Unit) {
         if (feed == null) return
-        candidates[cover] = Candidate(video, cover)
+        candidates[cover] = Candidate(video, cover, renderSound)
         cover.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) = Unit
 
@@ -107,6 +107,17 @@ internal class FeedPreview(
         }
     }
 
+    fun toggleSound(cover: FrameLayout) {
+        val current = playing?.takeIf { it.candidate.cover === cover } ?: return
+        val muted = !current.muted
+        current.web.evaluateJavascript("window.digtubePreviewMute && window.digtubePreviewMute($muted)") { value ->
+            if (playing === current && value == "true") {
+                current.muted = muted
+                current.candidate.renderSound(muted)
+            }
+        }
+    }
+
     private fun update() {
         if (opening != null) {
             if (resumed && focused) return
@@ -152,8 +163,13 @@ internal class FeedPreview(
     @Suppress("ClickableViewAccessibility")
     private fun play(candidate: Candidate) {
         val cover = candidate.cover
-        val web = createPlayer(candidate.video) {
-            handler.post { if (playing?.candidate == candidate && opening == null) stop() }
+        lateinit var web: WebView
+        web = createPlayer(candidate.video) { active ->
+            handler.post {
+                val current = playing?.takeIf { it.web === web } ?: return@post
+                if (active) candidate.renderSound(current.muted)
+                else if (opening == null) stop()
+            }
         }
         playing = Playback(candidate, web, cover.foreground)
         web.isFocusable = false
@@ -168,6 +184,7 @@ internal class FeedPreview(
     private fun stop() {
         val current = playing ?: return
         playing = null
+        current.candidate.renderSound(null)
         current.candidate.cover.removeView(current.web)
         current.candidate.cover.foreground = current.foreground
         current.web.destroy()
