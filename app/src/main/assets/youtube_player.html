@@ -8,22 +8,31 @@
 <body>
 <script>
   (function () {
-    var id = new URLSearchParams(window.location.search).get("video");
+    var params = new URLSearchParams(window.location.search);
+    var id = params.get("video");
     if (!/^[\w-]{11}$/.test(id || "")) return;
+    var preview = params.get("preview") === "1";
+    var startAt = Math.max(0, Number(params.get("start")) || 0);
     var origin = window.location.origin;
     var frame = document.createElement("iframe");
     frame.id = "player";
     frame.title = "Lecteur YouTube";
     frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-    frame.allowFullscreen = true;
+    frame.allowFullscreen = !preview;
     frame.referrerPolicy = "strict-origin-when-cross-origin";
     frame.src = "https://www.youtube.com/embed/" + id +
-      "?enablejsapi=1&playsinline=1&rel=0&autoplay=1&origin=" + encodeURIComponent(origin);
+      "?enablejsapi=1&playsinline=1&rel=0&autoplay=" + (preview || startAt > 0 ? "0" : "1") +
+      (preview ? "&controls=0&fs=0" : "") + "&origin=" + encodeURIComponent(origin);
     document.body.appendChild(frame);
 
     var player;
     var requestedTime = null;
     var lastSeek = 0;
+    window.digtubePreviewTime = function () {
+      if (!preview || !player || typeof player.getCurrentTime !== "function") return 0;
+      var time = player.getCurrentTime();
+      return isFinite(time) ? time : 0;
+    };
     window.digtubeSeek = function (seconds) {
       if (!player || typeof player.getPlayerState !== "function" || player.getPlayerState() !== YT.PlayerState.PAUSED) return;
       var currentTime = player.getCurrentTime();
@@ -43,7 +52,19 @@
     };
     window.onYouTubeIframeAPIReady = function () {
       player = new YT.Player("player", { events: {
+        onReady: function (event) {
+          if (preview) {
+            event.target.mute();
+            event.target.playVideo();
+          } else if (startAt > 0) {
+            event.target.loadVideoById({videoId: id, startSeconds: startAt});
+          }
+        },
         onStateChange: function (event) {
+          if (preview && event.data === YT.PlayerState.ENDED) {
+            console.info("DigTubePlayback:previewEnded");
+            return;
+          }
           if (event.data === YT.PlayerState.PAUSED) {
             console.info("DigTubePlayback:paused");
           } else if (event.data !== YT.PlayerState.BUFFERING) {
@@ -51,11 +72,13 @@
             console.info("DigTubePlayback:other");
           }
         },
-        onError: function () { console.info("DigTubePlayback:unavailable"); }
+        onError: function () { console.info("DigTubePlayback:unavailable"); },
+        onAutoplayBlocked: function () { if (preview) console.info("DigTubePlayback:unavailable"); }
       }});
     };
     var api = document.createElement("script");
     api.src = "https://www.youtube.com/iframe_api";
+    api.onerror = function () { console.info("DigTubePlayback:unavailable"); };
     document.head.appendChild(api);
   }());
 </script>

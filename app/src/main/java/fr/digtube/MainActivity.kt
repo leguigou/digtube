@@ -134,7 +134,16 @@ class MainActivity : Activity() {
     private var shortFallback: View? = null
     private val playerPage by lazy { assets.open("youtube_player.html").bufferedReader().use { it.readText() } }
 
-    private fun playerUrl(videoId: String) = "https://$packageName/player.html?video=$videoId"
+    private fun playerUrl(videoId: String, preview: Boolean = false, startAt: Double = 0.0): String =
+        "https://$packageName/player.html?video=$videoId" +
+            (if (preview) "&preview=1" else if (startAt > 0) "&start=$startAt" else "")
+
+    private val feedPreview by lazy {
+        FeedPreview(dp(200),
+            createPlayer = { video, finished -> createPlayer(playerUrl(video.id, preview = true), finished) },
+            loadPlayer = { web, video -> loadPlayer(web, playerUrl(video.id, preview = true)) }
+        )
+    }
 
     internal enum class Screen(val title: String) {
         HOME("Accueil"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
@@ -192,6 +201,7 @@ class MainActivity : Activity() {
 
     private fun show(next: Screen, scrollY: Int = 0) {
         generation++
+        feedPreview.detach()
         onNearBottom = null
         restoreScrollY = scrollY
         screen = next
@@ -292,7 +302,10 @@ class MainActivity : Activity() {
             updatePanel.attachBanner(column().also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) })
         }
         when (next) {
-            Screen.HOME -> home()
+            Screen.HOME -> {
+                if (library.tuning.inlinePreviews) feedPreview.attach(scroll, topBar)
+                home()
+            }
             Screen.SEARCH -> search(false)
             Screen.SHORTS -> shorts()
             Screen.CHANNELS -> channels()
@@ -1619,9 +1632,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun createPlayer(video: Video): WebView {
+    private fun createPlayer(pageUrl: String, onPreviewEnd: (() -> Unit)? = null): WebView {
         val web = WebView(this)
-        player = web
         web.setBackgroundColor(Color.BLACK)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -1633,13 +1645,17 @@ class MainActivity : Activity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (!request.isForMainFrame) return false
                 val uri = request.url
-                if (request.hasGesture() && uri.scheme == "https") openExternal(uri)
+                if (onPreviewEnd == null && request.hasGesture() && uri.scheme == "https") openExternal(uri)
                 return true
             }
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                if (player == web && message.sourceId() == playerUrl(video.id)) {
+                if (message.sourceId() == pageUrl && onPreviewEnd != null) {
+                    if (message.message() in listOf("DigTubePlayback:unavailable", "DigTubePlayback:previewEnded")) onPreviewEnd()
+                    if (message.message().startsWith("DigTubePlayback:")) return true
+                }
+                if (player == web && message.sourceId() == pageUrl) {
                     val paused = when (message.message()) {
                         "DigTubePlayback:paused" -> true
                         "DigTubePlayback:other", "DigTubePlayback:unavailable" -> false
@@ -1655,7 +1671,7 @@ class MainActivity : Activity() {
             }
 
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-                if (fullscreen != null) { callback.onCustomViewHidden(); return }
+                if (onPreviewEnd != null || fullscreen != null) { callback.onCustomViewHidden(); return }
                 frame.getChildAt(0).visibility = View.GONE
                 fullscreen = view
                 chromeCallback = callback
@@ -1663,20 +1679,23 @@ class MainActivity : Activity() {
                 applyPlayerSystemBars()
             }
 
-            override fun onHideCustomView() = exitFullscreen()
+            override fun onHideCustomView() {
+                if (player == web) exitFullscreen()
+            }
         }
         return web
     }
 
-    private fun startPlayback(web: WebView, video: Video) {
+    private fun loadPlayer(web: WebView, pageUrl: String) =
+        web.loadDataWithBaseURL(pageUrl, playerPage, "text/html", "UTF-8", null)
+
+    private fun startPlayback(web: WebView, pageUrl: String) {
         web.post {
-            if (player == web) {
-                web.loadDataWithBaseURL(playerUrl(video.id), playerPage, "text/html", "UTF-8", null)
-            }
+            if (player == web) loadPlayer(web, pageUrl)
         }
     }
 
-    internal fun watch(video: Video, from: Screen, short: Boolean = false) {
+    internal fun watch(video: Video, from: Screen, short: Boolean = false, startAt: Double = 0.0) {
         if (!short && video.explicitShort) {
             val playlist = (listOf(video) + savedShorts(feedCache.orEmpty())).distinctBy(Video::id)
             openShorts(playlist, 0, from)
@@ -1686,10 +1705,12 @@ class MainActivity : Activity() {
         watchBack = from
         library.recordWatch(knownVideos.get(video.id)?.takeIf { video.title.isBlank() } ?: video, short || video.explicitShort)
         show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
-        val web = createPlayer(video)
+        val pageUrl = playerUrl(video.id, startAt = startAt)
+        val web = createPlayer(pageUrl)
+        player = web
         if (short) {
             showShortPlayer(web, video)
-            startPlayback(web, video)
+            startPlayback(web, pageUrl)
             return
         }
 
@@ -1697,7 +1718,7 @@ class MainActivity : Activity() {
         viewport.setBackgroundColor(Color.BLACK)
         viewport.addView(web, FrameLayout.LayoutParams(-1, -1))
         body.addView(viewport, LinearLayout.LayoutParams(-1, -2))
-        startPlayback(web, video)
+        startPlayback(web, pageUrl)
 
         val panel = column().apply { setPadding(dp(16), dp(14), dp(16), dp(20)) }
         body.addView(panel)
@@ -2247,6 +2268,7 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        feedPreview.focus(hasFocus)
         if (hasFocus && (screen == Screen.SHORT_PLAYER || fullscreen != null)) applyPlayerSystemBars()
     }
 
@@ -2962,6 +2984,7 @@ class MainActivity : Activity() {
         }
         toggle("Masquer les vidéos déjà aimées", tuning.hideLiked) { tuning.copy(hideLiked = it) }
         toggle("Afficher les Shorts dans l’accueil", tuning.shortsInHome) { tuning.copy(shortsInHome = it) }
+        toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
         val interests = library.recommender().topInterests(6)
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
@@ -3464,13 +3487,18 @@ class MainActivity : Activity() {
 
     internal fun card(list: LinearLayout, video: Video, from: Screen, reason: String? = null) {
         val item = column()
-        val cover = MediaFrame(16f / 9f, maxHeight = dp(360)).apply {
+        val previews = from == Screen.HOME && feedPreview.attached && !video.explicitShort
+        fun openVideo() {
+            if (previews) feedPreview.open(video) { seconds -> watch(video, from, startAt = seconds) }
+            else watch(video, from)
+        }
+        val cover = MediaFrame(16f / 9f, minHeight = if (previews) dp(200) else 0, maxHeight = dp(360)).apply {
             background = rounded(surface, 20)
             clipToOutline = true
             isFocusable = true
             contentDescription = video.label
             foreground = ripple(Color.TRANSPARENT, 20)
-            setOnClickListener { watch(video, from) }
+            setOnClickListener { openVideo() }
         }
         cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
@@ -3483,7 +3511,7 @@ class MainActivity : Activity() {
             marginEnd = dp(12); topMargin = dp(2)
         })
         val copy = column().apply {
-            setOnClickListener { watch(video, from) }
+            setOnClickListener { openVideo() }
             addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             addView(label(metadata(video), 13, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0) })
             if (reason != null) addView(badge(reason), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
@@ -3493,6 +3521,7 @@ class MainActivity : Activity() {
         info.addView(videoMenu(video))
         item.addView(info)
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
+        if (previews) feedPreview.register(cover, video)
     }
 
     /** Vignette à gauche, texte à droite : liste compacte des vidéos d’une chaîne, de l’historique, etc. */
@@ -4397,6 +4426,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        feedPreview.resume(false)
         backupIfChanged()
         player?.evaluateJavascript("window.digtubePause && window.digtubePause()", null)
         player?.onPause()
@@ -4405,11 +4435,13 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        feedPreview.resume(true)
         player?.onResume()
         if (screen == Screen.SETTINGS) updatePanel.consumePermissionReturn()
     }
 
     override fun onDestroy() {
+        feedPreview.detach()
         leavePlayer()
         studio.close()
         account.close()
