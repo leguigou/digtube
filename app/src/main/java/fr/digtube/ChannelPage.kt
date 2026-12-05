@@ -62,6 +62,19 @@ internal class ChannelPage(private val a: MainActivity) {
         openedPosts.clear()
     }
 
+    /** Tirer pour actualiser : recharge le profil et les onglets en gardant l’onglet ouvert. */
+    fun refresh() {
+        profile = null
+        profileFailed = false
+        pages.clear()
+        errors.clear()
+        loading.clear()
+        playlists = null
+        playlist = null
+        live = null
+        posts = null
+    }
+
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
 
     fun render(body: LinearLayout) {

@@ -83,6 +83,7 @@ class MainActivity : Activity() {
     private var channelBack = Screen.CHANNELS
     private var channelBackY = 0
     private var discoveryCache: List<Video>? = null
+    private var refreshRound = 0
     private var suggestedChannels: List<ChannelProfile> = emptyList()
     private lateinit var account: YouTubeAccount
     private lateinit var updatePanel: UpdatePanel
@@ -245,6 +246,7 @@ class MainActivity : Activity() {
             stack.addView(bar, FrameLayout.LayoutParams(-1, dp(HEADER_HEIGHT), Gravity.TOP))
             hideOnScroll(scroll, bar)
         }
+        if (next in listOf(Screen.HOME, Screen.SHORTS, Screen.CHANNELS, Screen.CHANNEL)) pullToRefresh(scroll, stack) { refresh(next) }
         page.addView(stack, LinearLayout.LayoutParams(-1, 0, 1f))
         if (next in listOf(Screen.HOME, Screen.SHORTS, Screen.CHANNELS, Screen.LIBRARY)) {
             updatePanel.attachBanner(column().also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) })
@@ -262,6 +264,72 @@ class MainActivity : Activity() {
             Screen.WATCH, Screen.SHORT_PLAYER -> Unit
         }
         restorePosition()
+    }
+
+    /** Recharge les données de l’écran et renouvelle les recommandations. */
+    private fun refresh(target: Screen) {
+        refreshRound++
+        Recommender.shuffleSeed = System.nanoTime()
+        feedCache = null
+        discoveryCache = null
+        if (target == Screen.CHANNEL) channelPage.refresh()
+        show(target)
+        notice(if (target == Screen.CHANNEL) "Chaîne actualisée." else "Nouvelles recommandations en cours de chargement…")
+    }
+
+    /**
+     * Tirer vers le bas quand on est déjà tout en haut : une pastille ronde descend avec le doigt,
+     * sa flèche tourne, et au-delà du seuil le relâchement actualise la page.
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun pullToRefresh(scroll: ScrollView, stack: FrameLayout, action: () -> Unit) {
+        val size = dp(44)
+        val threshold = dp(90).toFloat()
+        val rest = dp(HEADER_HEIGHT).toFloat() - size
+        val arrow = icon(Glyph.REFRESH, accent)
+        val bubble = FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(card); if (night) setStroke(dp(1), line) }
+            elevation = dp(6).toFloat()
+            addView(arrow, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            translationY = rest
+            alpha = 0f
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        stack.addView(bubble, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        var startY = 0f
+        var pulling = false
+        var distance = 0f
+        scroll.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { startY = event.rawY; pulling = false; distance = 0f; false }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dy = event.rawY - startY
+                    if (!pulling && scroll.scrollY == 0 && dy > dp(8)) { pulling = true; startY = event.rawY }
+                    if (!pulling) return@setOnTouchListener false
+                    // Résistance : la pastille descend de moins en moins vite.
+                    distance = ((event.rawY - startY) * .5f).coerceIn(0f, threshold * 1.4f)
+                    if (distance <= 0f && event.rawY < startY) { pulling = false; bubble.alpha = 0f; return@setOnTouchListener false }
+                    bubble.translationY = rest + distance + dp(8)
+                    bubble.alpha = (distance / threshold).coerceAtMost(1f)
+                    arrow.rotation = distance / threshold * 300f
+                    arrow.alpha = if (distance >= threshold) 1f else .55f
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    if (!pulling) return@setOnTouchListener false
+                    pulling = false
+                    if (distance >= threshold && event.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                        scroll.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                        bubble.animate().translationY(rest + threshold * .7f).setDuration(150).start()
+                        arrow.animate().rotationBy(360f).setDuration(380).withEndAction(action).start()
+                    } else {
+                        bubble.animate().translationY(rest).alpha(0f).setDuration(180).start()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     /** Cache la barre du haut quand on descend, la fait réapparaître dès qu’on remonte. */
@@ -434,7 +502,9 @@ class MainActivity : Activity() {
     private fun loadDiscovery(shelf: LinearLayout) {
         if (discoveryCache != null || library.apiKey.isBlank()) return
         val recommender = library.recommender()
-        val interests = recommender.topInterests()
+        // Après un « tirer pour actualiser », on pioche d’autres sujets parmi tes centres d’intérêt.
+        val interests = if (refreshRound == 0) recommender.topInterests()
+            else recommender.topInterests(8).shuffled(java.util.Random(refreshRound.toLong())).take(3)
         if (recommender.tuning.discovery == 0 || interests.isEmpty()) return
         discoveryCache = emptyList()
         val catalog = Catalog(library.apiKey)
