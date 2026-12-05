@@ -822,30 +822,102 @@ class MainActivity : Activity() {
         if (liked.size > 12) body.addView(button("Voir l’historique", glyph = Glyph.HISTORY) { show(Screen.HISTORY) })
     }
 
+    /** Carte profil : bandeau dégradé, avatar, statut de connexion, chiffres clés et actions. */
     private fun youtubeAccountPanel() {
         val panel = column().apply {
-            background = rounded(card, 22)
-            elevation = dp(1).toFloat()
-            setPadding(dp(18), dp(16), dp(18), dp(14))
+            background = rounded(card, 24)
+            elevation = dp(2).toFloat()
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
         }
         val profile = account.profile
-        val title = profile?.channels?.joinToString(" · ", transform = Channel::name).orEmpty()
-        section(panel, "Compte YouTube", when {
-            profile != null -> title.ifBlank { "Connecté à YouTube" }
-            account.loading -> "Connexion à Google en cours…"
-            else -> "Retrouve ta chaîne et tes abonnements YouTube."
+        val main = profile?.channels?.firstOrNull()
+        panel.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(accent, accentEnd, (accentEnd and 0xFFFFFF) or 0x99000000.toInt()))
+        }, LinearLayout.LayoutParams(-1, dp(72)))
+        val content = column().apply { setPadding(dp(18), 0, dp(18), dp(16)) }
+        panel.addView(content)
+
+        // Avatar à cheval sur le bandeau, cerclé de la couleur de la carte.
+        val ring = FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(card) }
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(if (main != null) avatar(main.id, main.name, 68)
+                else FrameLayout(context).apply {
+                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(surface, accentSurface))
+                        .apply { shape = GradientDrawable.OVAL }
+                    addView(icon(Glyph.LIBRARY, muted), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+                }, FrameLayout.LayoutParams(-1, -1))
+        }
+        content.addView(ring, LinearLayout.LayoutParams(dp(76), dp(76)).apply { topMargin = -dp(38) })
+
+        val name = when {
+            profile != null -> profile.channels.joinToString(" · ", transform = Channel::name).ifBlank { "Compte YouTube" }
+            else -> "Compte YouTube"
+        }
+        content.addView(label(name, 21, textColor, true).apply {
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(8), 0, 0)
         })
+        val status = row().apply { setPadding(0, dp(4), 0, 0) }
+        val (dot, statusText) = when {
+            profile != null -> 0xFF22C55E.toInt() to "Connecté avec Google · lecture seule"
+            account.loading -> 0xFFF5B400.toInt() to "Connexion à Google en cours…"
+            else -> muted to "Non connecté · tes J’aime restent sur ce téléphone"
+        }
+        status.addView(View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(dot) } },
+            LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+        status.addView(label(statusText, 14, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        content.addView(status)
+
+        // Chiffres clés, tous stockés sur le téléphone.
+        val stats = row().apply {
+            background = rounded(surface, 16)
+            setPadding(dp(4), dp(10), dp(4), dp(10))
+        }
+        listOf(
+            library.liked().size to "J’aime",
+            library.likedChannels().size to "Chaînes aimées",
+            library.channels().size to "Suivies"
+        ).forEachIndexed { index, (count, caption) ->
+            if (index > 0) stats.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(dp(1), dp(28)))
+            val cell = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+            cell.addView(gradientText(label("$count", 20, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
+            cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            stats.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        content.addView(stats, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+        val actions = row().apply { setPadding(0, dp(10), 0, 0) }
         if (profile == null) {
-            panel.addView(button("Se connecter avec Google", true, Glyph.PLAY) { account.connect() }.apply {
-                isEnabled = !account.loading
-            })
-            account.message?.let { panel.addView(label(it, 14, muted)) }
-            accountDetail(panel)
+            actions.addView(button(if (account.loading) "Connexion…" else "Se connecter avec Google", true, Glyph.PLAY) {
+                account.connect()
+            }.apply { isEnabled = !account.loading }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), 0, dp(4)) })
+            content.addView(actions)
+            account.message?.let { content.addView(label(it, 14, muted).apply { setPadding(0, dp(6), 0, 0) }) }
+            accountDetail(content)
         } else {
-            val actions = row()
-            actions.addView(button("Mes abonnements", true, Glyph.CHANNELS) { show(Screen.CHANNELS) })
-            actions.addView(button("Se déconnecter") { account.disconnect() })
-            panel.addView(actions)
+            actions.addView(button("Mes abonnements", true, Glyph.CHANNELS) { show(Screen.CHANNELS) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), dp(10), dp(4)) })
+            // Déconnexion : bouton rond compact avec confirmation, pour ne pas casser la mise en page.
+            actions.addView(FrameLayout(this).apply {
+                background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                    GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface); setStroke(dp(1), line) }, null)
+                contentDescription = "Se déconnecter"
+                tooltipText = "Se déconnecter"
+                isFocusable = true
+                addView(icon(Glyph.LOGOUT, heart), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity).setTitle("Se déconnecter de YouTube ?")
+                        .setMessage("Tes J’aime, chaînes suivies et réglages restent sur ce téléphone.")
+                        .setNegativeButton("Annuler", null)
+                        .setPositiveButton("Se déconnecter") { _, _ -> account.disconnect() }.show()
+                }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            content.addView(actions)
         }
         body.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(2)) })
         gap(body)
@@ -2682,6 +2754,9 @@ class MainActivity : Activity() {
             letterSpacing = 0f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
+            // Un libellé de bouton tient toujours sur une ligne (évite « Se déconne / cter »).
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             minHeight = dp(46)
             minimumHeight = dp(46)
             minWidth = dp(48)

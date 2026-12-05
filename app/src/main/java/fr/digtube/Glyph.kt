@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable
 
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
-    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH
+    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -98,6 +98,11 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             Glyph.LINK -> {
                 canvas.drawRoundRect(2.5f, 8f, 13.5f, 16f, 4f, 4f, paint)
                 canvas.drawRoundRect(10.5f, 8f, 21.5f, 16f, 4f, 4f, paint)
+            }
+            Glyph.LOGOUT -> {
+                path(10f, 4f, 5f, 4f, 5f, 20f, 10f, 20f)
+                canvas.drawLine(9.5f, 12f, 20f, 12f, paint)
+                path(16f, 8f, 20f, 12f, 16f, 16f)
             }
             Glyph.EXTERNAL -> {
                 path(13f, 4f, 20f, 4f, 20f, 11f)
