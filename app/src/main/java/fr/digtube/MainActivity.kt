@@ -859,10 +859,13 @@ class MainActivity : Activity() {
         }
         val profile = account.profile
         val main = profile?.channels?.firstOrNull()
-        panel.addView(View(this).apply {
+        // En-tête : bandeau aux quatre coins arrondis, avatar posé à cheval dessus (dessiné après le bandeau).
+        val header = FrameLayout(this)
+        header.addView(View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(accent, accentEnd, (accentEnd and 0xFFFFFF) or 0x99000000.toInt()))
-        }, LinearLayout.LayoutParams(-1, dp(72)))
+                intArrayOf(accent, accentEnd, (accentEnd and 0xFFFFFF) or 0x99000000.toInt())).apply { cornerRadius = dp(18).toFloat() }
+        }, FrameLayout.LayoutParams(-1, dp(76)).apply { setMargins(dp(6), dp(6), dp(6), 0) })
+        panel.addView(header, LinearLayout.LayoutParams(-1, dp(6 + 76 + 40)))
         val content = column().apply { setPadding(dp(18), 0, dp(18), dp(16)) }
         panel.addView(content)
 
@@ -877,7 +880,8 @@ class MainActivity : Activity() {
                     addView(icon(Glyph.LIBRARY, muted), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
                 }, FrameLayout.LayoutParams(-1, -1))
         }
-        content.addView(ring, LinearLayout.LayoutParams(dp(76), dp(76)).apply { topMargin = -dp(38) })
+        ring.elevation = dp(3).toFloat()
+        header.addView(ring, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(16) })
 
         val name = when {
             profile != null -> profile.channels.joinToString(" · ", transform = Channel::name).ifBlank { "Compte YouTube" }
@@ -887,7 +891,7 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         })
         val status = row().apply { setPadding(0, dp(4), 0, 0) }
         val (dot, statusText) = when {
@@ -912,8 +916,10 @@ class MainActivity : Activity() {
         ).forEachIndexed { index, (count, caption) ->
             if (index > 0) stats.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(dp(1), dp(28)))
             val cell = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
-            cell.addView(gradientText(label("$count", 20, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
-            cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            cell.addView(gradientText(label("$count", 20, textColor, true)).apply {
+                typeface = Typeface.create("sans-serif", Typeface.BOLD); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
+            cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2))
             stats.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
         }
         content.addView(stats, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
