@@ -62,7 +62,7 @@ data class LikedChannel(val id: String, val name: String, val avatar: String, va
 data class Watched(val video: Video, val short: Boolean, val at: Long, val first: Long, val count: Int)
 
 /** Une action récente (J’aime, abonnement, lecture, export…) et ce sur quoi elle porte. */
-data class Activity(val at: Long, val kind: String, val title: String, val target: String)
+data class ActivityEntry(val at: Long, val kind: String, val title: String, val target: String)
 data class PublicComment(val author: String, val text: String)
 data class Page<T>(val items: List<T>, val next: String? = null)
 
@@ -200,8 +200,8 @@ class Library(context: Context) {
     }
 
     /** Journal des dernières actions, la plus récente d’abord. */
-    fun activity(): List<Activity> = objects("activity").map {
-        Activity(it.optLong("at"), it.optString("kind"), it.optString("title"), it.optString("target"))
+    fun activity(): List<ActivityEntry> = objects("activity").map {
+        ActivityEntry(it.optLong("at"), it.optString("kind"), it.optString("title"), it.optString("target"))
     }
 
     fun note(kind: String, title: String, target: String = "") {

@@ -2207,7 +2207,7 @@ class MainActivity : Activity() {
         else -> Glyph.HISTORY to "Action"
     }
 
-    private fun activityRow(parent: LinearLayout, entry: Activity) {
+    private fun activityRow(parent: LinearLayout, entry: ActivityEntry) {
         val (glyph, action) = activityText(entry.kind)
         val video = YouTubeLinks.isVideoId(entry.target)
         val channel = YouTubeLinks.isChannelId(entry.target)
