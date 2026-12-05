@@ -148,6 +148,9 @@ internal object AiRecommendations {
         Tu es l’assistant de recommandation de DigTube, un client YouTube personnel.
         À partir des goûts de l’utilisateur, propose des chaînes et des recherches YouTube pour découvrir du contenu proche mais nouveau.
         Règles :
+        - Si l’utilisateur fait une demande, elle prime TOUJOURS sur ses goûts : réponds à sa demande, même si elle s’éloigne
+          de ses habitudes. Ses goûts servent seulement quand il n’y a pas de demande, ou pour éviter de reproposer ce qu’il suit.
+          Dans ce cas, le profil décrit ce qu’il cherche maintenant, sans résumer son historique.
         - Propose uniquement des chaînes YouTube réelles que tu connais. Donne leur @pseudo exact seulement si tu en es sûr, sinon laisse "".
         - N’invente rien. Ne propose pas les chaînes déjà suivies ou aimées.
         - 6 chaînes au plus, 5 recherches au plus. Les recherches sont courtes (2 à 5 mots-clés), dans la langue des contenus aimés.
@@ -162,7 +165,8 @@ internal object AiRecommendations {
         val liked = library.liked()
         val followed = library.channels()
         val lovedChannels = library.likedChannels()
-        if (request.isNotBlank()) appendLine("Demande de l’utilisateur : ${request.trim()}").appendLine()
+        if (request.isNotBlank()) appendLine("Demande de l’utilisateur (prioritaire) : ${request.trim()}").appendLine()
+            .appendLine("Ses goûts, à titre secondaire :")
         val interests = library.recommender().topInterests(10)
         if (interests.isNotEmpty()) appendLine("Mots fréquents dans ses J’aime : ${interests.joinToString(", ")}")
         if (lovedChannels.isNotEmpty()) appendLine("Chaînes aimées : ${lovedChannels.take(40).joinToString(", ") { it.name }}")
