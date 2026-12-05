@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /apk/
+
+Sitemap: https://digtube.deloffre.fr/sitemap.xml

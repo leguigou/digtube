@@ -39,6 +39,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk out/DigTube-debug.apk
       - name: Compiler et signer l’APK de publication
         if: github.ref_type == 'tag'
+        id: release
         env:
           KEYSTORE_BASE64: ${{ secrets.DIGTUBE_RELEASE_KEYSTORE_BASE64 }}
           DIGTUBE_RELEASE_STORE_PASSWORD: ${{ secrets.DIGTUBE_RELEASE_STORE_PASSWORD }}
@@ -53,13 +54,18 @@ jobs:
           ./gradlew --no-daemon :app:lintDebug :app:assembleRelease
           apk=app/build/outputs/apk/release/app-release.apk
           package=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n '1p')
-          version=$(sed -nE "s/.*versionName='([0-9]+\.[0-9]+\.[0-9]+)'.*/\1/p" <<< "$package")
+          version=$(sed -nE "s/.*versionName='([0-9]+\.[0-9]+(\.[0-9]+)*)'.*/\1/p" <<< "$package")
+          code=$(sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" <<< "$package")
           if [[ -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Le tag doit correspondre à la version de l’APK (v$version)."
             exit 1
           fi
           mkdir -p out
           cp "$apk" "out/DigTube-$version.apk"
+          {
+            echo "version=$version"
+            echo "versioncode=$code"
+          } >> "$GITHUB_OUTPUT"
       - name: Vérifier la signature de l’APK
         run: |
           for apk in out/*.apk; do
@@ -98,3 +104,28 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" "out/$asset" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "DigTube $version" --generate-notes
+      - name: Déposer l’APK dans le dépôt
+        env:
+          HUB: ${{ vars.APK_HUB_URL }}
+          TOKEN: ${{ secrets.APK_HUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CODE: ${{ needs.build.outputs.versioncode }}
+        run: |
+          set -euo pipefail
+          test -n "$HUB" || { echo "::error::Variable APK_HUB_URL absente."; exit 1; }
+          test -n "$TOKEN" || { echo "::error::Secret APK_HUB_TOKEN absent."; exit 1; }
+          test -n "$VERSION" && test -n "$CODE" || { echo "::error::Version absente de la compilation."; exit 1; }
+          asset="DigTube-$VERSION.apk"
+          test -f "out/$asset"
+          name="digtube-$VERSION.apk"
+          cp "out/$asset" "$name"
+          sha=$(sha256sum "$name" | cut -d' ' -f1)
+          curl -fsS --max-time 20 "$HUB/health" | jq -e '.status == "ok"'
+          curl -fsS --connect-timeout 15 --max-time 300 --retry 2 -X POST --data-binary @"$name" \
+            -H "X-Admin-Token: $TOKEN" -H "X-Filename: $name" \
+            -H "X-Version: $VERSION ($CODE)" -H "X-Note: $GITHUB_REF_NAME · GitHub Actions" \
+            "$HUB/apk/upload"
+          curl -fsS --max-time 30 "$HUB/apk/latest.json" \
+            | jq -e --argjson code "$CODE" --arg hash "$sha" '.versionCode == $code and .sha256 == $hash'
+          curl -fsS --max-time 300 "$HUB/apk/latest.apk" -o depot.apk
+          echo "$sha  depot.apk" | sha256sum --check

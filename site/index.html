@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigTube — YouTube en plus simple, sur Android</title>
+<meta name="description" content="DigTube : les publications de tes chaînes, tes Shorts et tes J’aime dans une appli Android légère. Lecteur YouTube intégré, atelier image par image, connexion Google optionnelle.">
+<meta name="theme-color" content="#FAF8F5">
+<meta property="og:title" content="DigTube">
+<meta property="og:description" content="Tes chaînes YouTube, tes Shorts et tes J’aime dans une appli Android légère.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://digtube.deloffre.fr/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='11' fill='%233446A3'/%3E%3Cpath d='M19 13L34 24L19 35Z M13 13H16V35H13Z' fill='%23fff'/%3E%3C/svg%3E">
+<style>
+  /* Tokens repris de res/values/colors.xml (thème clair de l'appli). */
+  :root{
+    --ground:#FAF8F5;
+    --surface:#F0EDE7;
+    --ink:#1D2333;
+    --muted:#545969;
+    --accent:#3446A3;
+    --on-accent:#FFFFFF;
+    --accent-surface:#E5E9FF;
+    --line:#DCD9D3;
+    --thumb:#D8D5CE;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%; scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--ground); color:var(--ink);
+    font:400 16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+    -webkit-font-smoothing:antialiased; overflow-x:hidden;
+    font-variant-numeric:tabular-nums;
+  }
+  ::selection{background:var(--accent); color:#fff}
+  :focus-visible{outline:2px solid var(--accent); outline-offset:3px; border-radius:10px}
+  a{color:inherit}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.92em;
+    background:var(--surface); border:1px solid var(--line); border-radius:5px; padding:0 4px}
+  .wrap{width:100%; max-width:960px; margin:0 auto; padding:0 20px}
+
+  header{display:flex; align-items:center; justify-content:space-between; gap:16px; padding:14px 0}
+  .logo{display:flex; align-items:center; gap:11px; text-decoration:none; padding:8px 0;
+    font-weight:700; font-size:18px; letter-spacing:-.035em}
+  .logo svg{width:32px; height:32px; border-radius:8px; display:block}
+  header nav{display:flex; gap:8px}
+  header nav a{display:inline-flex; align-items:center; min-height:44px; padding:0 12px;
+    border-radius:10px; font-size:14px; color:var(--muted); text-decoration:none;
+    transition:color .18s ease, background-color .18s ease}
+  header nav a:hover{color:var(--ink); background:var(--surface)}
+
+  @keyframes rise{from{opacity:0; transform:translateY(10px)} to{opacity:1; transform:none}}
+  .hero-copy > *{animation:rise .5s cubic-bezier(.16,1,.3,1) both}
+  .hero-copy > *:nth-child(2){animation-delay:.07s}
+  .hero-copy > *:nth-child(3){animation-delay:.14s}
+  .hero-copy > *:nth-child(4){animation-delay:.21s}
+  .hero-app{animation:rise .55s cubic-bezier(.16,1,.3,1) .18s both}
+  @media (prefers-reduced-motion:reduce){.hero-copy > *,.hero-app{animation:none}}
+
+  .hero{padding:28px 0 8px; text-align:center}
+  h1{font-weight:700; font-size:clamp(32px,8.2vw,56px); line-height:1.07;
+    letter-spacing:-.035em; margin:0 0 18px; text-wrap:balance}
+  h1 .accent{color:var(--accent)}
+  .lead{color:var(--muted); font-size:clamp(16px,4.2vw,18px); max-width:50ch;
+    margin:0 auto 30px; text-wrap:pretty}
+  .cta{display:flex; justify-content:center}
+  .btn{display:inline-flex; align-items:center; justify-content:center; gap:10px;
+    width:100%; max-width:320px; padding:17px 26px; border-radius:16px;
+    background:var(--accent); color:var(--on-accent);
+    font-weight:600; font-size:16px; line-height:1; text-decoration:none;
+    transition:filter .18s ease}
+  .btn:hover{filter:brightness(1.08)} .btn:active{filter:brightness(.94)}
+  .btn svg{width:18px; height:18px; flex:none}
+  .under{margin:14px 0 0; font-size:14px; color:var(--muted); text-wrap:balance}
+
+  .sec{display:grid; gap:22px; padding:56px 0 0}
+  h2{font-weight:700; font-size:clamp(20px,5vw,26px); line-height:1.2;
+    letter-spacing:-.02em; margin:0 0 8px; text-wrap:balance}
+  .sub{color:var(--muted); font-size:15px; max-width:48ch; margin:0; text-wrap:pretty}
+
+  .rows{list-style:none; margin:0; padding:0; display:grid; gap:26px}
+  .rows li{display:flex; gap:18px}
+  .rows h3{margin:0 0 3px; font-weight:600; font-size:16px; line-height:1.4; letter-spacing:-.01em}
+  .rows p{margin:0; color:var(--muted); font-size:14.5px}
+  .ic{flex:none; width:24px; height:24px; margin-top:3px; color:var(--accent)}
+  .ic svg{width:24px; height:24px; display:block; fill:none; stroke:currentColor;
+    stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+
+  .panel{background:var(--surface); border:1px solid var(--line); border-radius:24px; padding:26px 24px}
+  .panel-foot{margin:24px 0 0; padding-top:20px; border-top:1px solid var(--line);
+    font-size:13px; color:var(--muted)}
+  .panel-foot strong{color:var(--ink); font-weight:600}
+
+  .steps{list-style:none; margin:0; padding:0; counter-reset:s; display:grid; gap:22px}
+  .steps li{counter-increment:s; display:flex; gap:18px}
+  .steps li::before{content:counter(s); flex:none; width:30px; height:30px; border-radius:10px;
+    display:grid; place-items:center; font-weight:600; font-size:14px; line-height:1;
+    color:var(--accent); background:var(--accent-surface); border:1px solid var(--line)}
+  .steps b{display:block; font-weight:600; font-size:16px; line-height:1.4; margin-bottom:3px}
+  .steps span{color:var(--muted); font-size:14.5px}
+
+  .note{background:var(--surface); border:1px solid var(--line); border-radius:16px;
+    padding:18px 20px; font-size:13px; color:var(--muted); margin-top:28px}
+  .note strong{color:var(--ink); font-weight:600}
+
+  footer{margin-top:60px; border-top:1px solid var(--line); padding:24px 0 40px;
+    display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between;
+    font-size:13px; color:var(--muted)}
+  footer a{color:var(--muted); text-decoration:none}
+  footer a:hover{color:var(--ink); text-decoration:underline; text-underline-offset:3px}
+
+  /* Aperçu : reproduit l'accueil réel (MainActivity.home()), thème clair.
+     L'écran est plus haut que son contenu : l'appli défile, l'aperçu s'arrête net. */
+  .hero-app{margin:34px auto 0; width:100%; max-width:300px}
+  .hero-app figcaption{margin:14px 0 0; font-size:12.5px; color:var(--muted); text-align:center}
+  .phone{background:#FFFFFF; border:1px solid #C9C5BD; border-radius:28px; padding:7px;
+    box-shadow:0 18px 40px rgba(29,35,51,.10)}
+  .screen{background:var(--ground); border-radius:21px; overflow:hidden; aspect-ratio:272/566;
+    display:flex; flex-direction:column; font-size:13px; line-height:1.35}
+  .app-head{display:flex; align-items:center; gap:7px; padding:10px 10px 9px}
+  .app-head svg{width:27px; height:27px; border-radius:7px; flex:none}
+  .app-head b{flex:1; font-weight:700; font-size:19px; letter-spacing:-.035em}
+  .app-ic{width:26px; height:26px; display:grid; place-items:center; color:var(--ink); flex:none}
+  .app-ic svg{width:16px; height:16px; display:block; fill:none; stroke:currentColor;
+    stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round}
+  .app-rule{height:1px; background:var(--line)}
+  .app-body{flex:1; overflow:hidden; display:flex; flex-direction:column; gap:9px; padding:11px 11px 0}
+  .app-body > *{flex:none}
+  .app-heading{display:flex; align-items:center; gap:6px}
+  .app-heading b{flex:1; font-weight:700; font-size:19px; letter-spacing:-.02em}
+  .app-sub{font-size:9.5px; color:var(--muted); margin-top:-5px}
+  .app-card{background:var(--surface); border-radius:12px; overflow:hidden}
+  .app-thumb{height:88px; background:var(--thumb); position:relative}
+  .app-thumb::after{content:""; position:absolute; inset:0; margin:auto; width:0; height:0;
+    border-left:13px solid rgba(29,35,51,.55); border-top:8px solid transparent;
+    border-bottom:8px solid transparent; left:58px}
+  .app-info{padding:7px 9px 8px; background:var(--ground)}
+  .app-info b{display:block; font-size:10.5px; font-weight:600; line-height:1.3}
+  .app-info span{display:block; margin-top:1px; font-size:9.5px; color:var(--muted)}
+  .app-sect{font-size:12px; font-weight:600; letter-spacing:-.01em; margin-top:1px}
+  .app-grid{display:grid; grid-template-columns:1fr 1fr; gap:6px}
+  .app-shorts{display:flex; align-items:center; gap:5px; font-size:14px; font-weight:700; letter-spacing:-.02em}
+  .app-shorts svg{width:14px; height:14px; flex:none; fill:none; stroke:var(--accent);
+    stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round}
+  .app-shorts small{margin-left:auto; font-size:9px; font-weight:600; color:var(--ink);
+    background:var(--surface); padding:5px 7px; border-radius:8px}
+  .app-tile{position:relative; display:flex; align-items:flex-end; aspect-ratio:2/3;
+    background:#30384f; border-radius:10px; overflow:hidden}
+  .app-tile::after{content:""; position:absolute; inset:auto 0 0; height:60%;
+    background:linear-gradient(transparent, rgba(24,27,38,.86))}
+  .app-tile span{position:relative; z-index:1; padding:6px; font-size:8.5px; line-height:1.25;
+    font-weight:600; color:#fff}
+  .app-nav{display:flex; gap:2px; background:var(--ground); border-top:1px solid var(--line);
+    padding:5px 4px; margin-top:auto}
+  .app-tab{flex:1; display:grid; justify-items:center; gap:2px; padding:2px 0;
+    color:var(--muted); font-size:8.5px}
+  .app-tab i{display:grid; place-items:center; width:40px; height:22px; border-radius:9px;
+    font-style:normal}
+  .app-tab i svg{width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:1.9;
+    stroke-linecap:round; stroke-linejoin:round}
+  .app-tab.on{color:var(--accent); font-weight:600}
+  .app-tab.on i{background:var(--accent-surface)}
+
+  @media (min-width:720px){
+    .hero{padding:54px 0 8px}
+    .sec{padding:72px 0 0}
+  }
+  @media (min-width:900px){
+    .hero{display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:56px;
+      align-items:center; text-align:left; padding:60px 0 24px}
+    .hero-app{margin:0; max-width:none}
+    .lead{margin:0 0 30px}
+    .cta{justify-content:flex-start}
+    .btn{width:auto}
+    .sec{grid-template-columns:300px 1fr; gap:56px; align-items:start}
+    .sec-head{position:sticky; top:28px}
+  }
+  @media (max-width:359px){
+    .wrap{padding:0 14px}
+    .logo{font-size:16px}
+    header nav a{padding:0 8px; font-size:13px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <a class="logo" href="/">
+      <svg viewBox="0 0 48 48" aria-hidden="true">
+        <rect width="48" height="48" rx="11" fill="#3446A3"/>
+        <path d="M19 13L34 24L19 35Z M13 13H16V35H13Z" fill="#fff"/>
+      </svg>
+      DigTube
+    </a>
+    <nav><a href="#donnees">Données</a><a href="#installer">Installer</a></nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="hero-copy">
+        <h1>YouTube en plus simple, <span class="accent">dans une appli Android.</span></h1>
+        <p class="lead">
+          Les publications de tes chaînes, tes Shorts et tes J’aime, réunis dans
+          une interface légère. Le lecteur YouTube reste le lecteur officiel, et
+          la connexion Google n'est là que si tu veux retrouver tes abonnements.
+        </p>
+        <div class="cta">
+          <a class="btn" href="/apk/">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12"/><path d="m7 12 5 5 5-5"/><path d="M5 21h14"/>
+            </svg>
+            Télécharger l'application
+          </a>
+        </div>
+        <p class="under">APK pour Android 11 ou plus · installation directe, hors Play Store</p>
+      </div>
+
+      <figure class="hero-app">
+        <div class="phone" aria-hidden="true">
+          <div class="screen">
+            <div class="app-head">
+              <svg viewBox="0 0 48 48">
+                <rect width="48" height="48" rx="11" fill="#3446A3"/>
+                <path d="M19 13L34 24L19 35Z M13 13H16V35H13Z" fill="#fff"/>
+              </svg>
+              <b>DigTube</b>
+              <span class="app-ic"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg></span>
+              <span class="app-ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg></span>
+            </div>
+            <div class="app-rule"></div>
+            <div class="app-body">
+              <div class="app-heading">
+                <b>À découvrir</b>
+                <span class="app-ic"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg></span>
+              </div>
+              <div class="app-sub">Vidéos et Shorts · Source YouTube</div>
+              <div class="app-card">
+                <div class="app-thumb"></div>
+                <div class="app-info"><b>Une nouvelle publication de la NASA</b><span>NASA</span></div>
+              </div>
+              <div class="app-sect app-shorts">
+                <svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="m11 9 4 3-4 3z"/></svg>
+                Shorts
+                <small>Voir tout</small>
+              </div>
+              <div class="app-grid">
+                <div class="app-tile"><span>Une vidéo courte</span></div>
+                <div class="app-tile"><span>Une autre</span></div>
+              </div>
+              <div class="app-card">
+                <div class="app-thumb"></div>
+                <div class="app-info"><b>Une publication de Google for Developers</b><span>Google for Developers</span></div>
+              </div>
+            </div>
+            <div class="app-nav">
+              <span class="app-tab on"><i><svg viewBox="0 0 24 24"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/></svg></i>Accueil</span>
+              <span class="app-tab"><i><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="m11 9 4 3-4 3z"/></svg></i>Shorts</span>
+              <span class="app-tab"><i><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5"/><path d="M16 5.5a3 3 0 0 1 0 5.5"/></svg></i>Abonnements</span>
+              <span class="app-tab"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg></i>Vous</span>
+            </div>
+          </div>
+        </div>
+        <figcaption>Aperçu de l'écran d'accueil</figcaption>
+      </figure>
+    </div>
+
+    <section class="sec">
+      <div class="sec-head">
+        <h2>Ce qu'on y fait</h2>
+        <p class="sub">Quatre onglets, un atelier, et le lecteur YouTube qu'on connaît.</p>
+      </div>
+      <ul class="rows">
+        <li>
+          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/></svg></span>
+          <div>
+            <h3>Accueil</h3>
+            <p>Les vidéos et les Shorts publiés par tes chaînes, dans un seul fil. Sans aucune chaîne suivie, l'onglet s'appelle <b>À découvrir</b> et montre NASA et Google for Developers.</p>
+          </div>
+        </li>
+        <li>
+          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5"/>
+            <path d="M16 5.5a3 3 0 0 1 0 5.5"/><path d="M17 14c2.4.4 4 2.1 4 4.3"/></svg></span>
+          <div>
+            <h3>Chaînes et abonnements</h3>
+            <p>Un identifiant <code>UC…</code> ou un lien de chaîne suffit : le flux public se lit sans clé. Les liens <code>@nom</code> et la recherche demandent une clé YouTube Data API, à saisir dans Réglages.</p>
+          </div>
+        </li>
+        <li>
+          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="7" y="3" width="10" height="18" rx="2"/><path d="m11 9 4 3-4 3z"/></svg></span>
+          <div>
+            <h3>Shorts</h3>
+            <p>Les Shorts des chaînes suivies, plus ceux que tu ajoutes à la main. Balaye verticalement, ou utilise Précédent et Suivant.</p>
+          </div>
+        </li>
+        <li>
+          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg></span>
+          <div>
+            <h3>Lecture</h3>
+            <p>La vidéo démarre dans le lecteur intégré de YouTube, avec ses propres commandes. Un aperçu des commentaires publics s'affiche quand la clé API est configurée.</p>
+          </div>
+        </li>
+        <li>
+          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v14"/><path d="M12 5v14"/></svg></span>
+          <div>
+            <h3>Atelier image par image</h3>
+            <p>Un fichier vidéo local, image par image : −1, +1, lecture et pause. L'image choisie s'exporte en PNG dans <code>Pictures/DigTube</code>.</p>
+          </div>
+        </li>
+        <li>
+          <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg></span>
+          <div>
+            <h3>Compte YouTube, si tu veux</h3>
+            <p>Une connexion Google en lecture seule affiche ta chaîne et tes abonnements, et permet de suivre une chaîne depuis DigTube. Sans connexion, tout le reste fonctionne.</p>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <section class="sec" id="donnees">
+      <div class="sec-head">
+        <h2>Ce qui reste sur le téléphone</h2>
+        <p class="sub">Pas de compte DigTube, pas de serveur à nous entre toi et YouTube.</p>
+      </div>
+      <div class="panel">
+        <ul class="rows">
+          <li>
+            <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5"/></svg></span>
+            <div>
+              <h3>Chaînes, J’aime et Shorts en local</h3>
+              <p>Ces listes sont écrites dans le stockage privé de l'appli. Les J’aime restent privés : ils servent seulement à remonter les vidéos des chaînes concernées dans ton fil.</p>
+            </div>
+          </li>
+          <li>
+            <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+            <div>
+              <h3>Un jeton Google en mémoire</h3>
+              <p>La connexion demande le périmètre <code>youtube.readonly</code> et garde le jeton en mémoire, pas sur le disque. Se déconnecter efface le profil local.</p>
+            </div>
+          </li>
+          <li>
+            <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></span>
+            <div>
+              <h3>Pas de traqueur</h3>
+              <p>Pas de mesure d'audience, pas de rapport de plantage, pas de sauvegarde automatique vers le cloud. Le trafic non chiffré est refusé par l'appli.</p>
+            </div>
+          </li>
+          <li>
+            <span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 3 2.5 15 0 18"/></svg></span>
+            <div>
+              <h3>Les destinations réseau</h3>
+              <p><code>youtube.com</code> pour les flux et le lecteur, <code>i.ytimg.com</code> pour les vignettes, <code>googleapis.com</code> pour l'API YouTube. La connexion Google passe par Google Play Services.</p>
+            </div>
+          </li>
+        </ul>
+        <p class="panel-foot">
+          Cette page ne charge aucun script ni ressource externe.
+          <strong>L'APK se télécharge depuis ce site</strong>, pas depuis un magasin d'applications.
+        </p>
+      </div>
+    </section>
+
+    <section class="sec" id="installer">
+      <div class="sec-head">
+        <h2>Installation</h2>
+        <p class="sub">Trois étapes, deux minutes, aucun compte à créer.</p>
+      </div>
+      <div>
+      <ol class="steps">
+        <li><div><b>Télécharge l'application</b><span>Le fichier se récupère depuis le dépôt, en un tap.</span></div></li>
+        <li><div><b>Autorise l'installation</b><span>Android demande de confirmer : c'est normal hors Play Store.</span></div></li>
+        <li><div><b>Ouvre l'appli</b><span>Ajoute une chaîne par son identifiant ou son lien, ou laisse-toi guider par À découvrir.</span></div></li>
+      </ol>
+      <p class="note">
+        <strong>Application indépendante.</strong> DigTube n'est ni éditée ni
+        approuvée par YouTube ou Google. Elle s'appuie sur les flux publics, le
+        lecteur intégré et l'API YouTube ; YouTube est une marque de Google LLC.
+      </p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>© <span id="y">2026</span> DigTube</span>
+    <span><a href="/apk/">Dépôt d'APK</a> · <a href="mailto:contact@deloffre.fr">Contact</a></span>
+  </footer>
+</div>
+<script>document.getElementById('y').textContent=new Date().getFullYear()</script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+services:
+  digtube:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: digtube:1.0
+    pull_policy: build
+    restart: unless-stopped
+    environment:
+      - APP_NAME=DigTube
+      - BASE_URL=https://digtube.deloffre.fr
+      - DATA_DIR=/data
+      - PORT=8080
+      - SITE_DIR=/site
+      - ADMIN_TOKEN=${ADMIN_TOKEN}
+      - APK_PUBLIC=1
+      - APK_KEEP=4
+      - APK_COOKIE=digtube
+      - TZ=Europe/Paris
+    volumes:
+      - digtube_data:/data
+    expose:
+      - "8080"
+    mem_limit: 128m
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.http.routers.digtube-web.rule=Host(`digtube.deloffre.fr`)
+      - traefik.http.routers.digtube-web.entrypoints=web
+      - traefik.http.routers.digtube-web.middlewares=redirect-to-https@file
+      - traefik.http.routers.digtube-web.service=digtube-web
+      - traefik.http.services.digtube-web.loadbalancer.server.port=8080
+      - traefik.http.routers.digtube-websecure.rule=Host(`digtube.deloffre.fr`)
+      - traefik.http.routers.digtube-websecure.entrypoints=websecure
+      - traefik.http.routers.digtube-websecure.service=digtube-websecure
+      - traefik.http.routers.digtube-websecure.tls.certresolver=letsencrypt
+      - traefik.http.services.digtube-websecure.loadbalancer.server.port=8080
+    networks:
+      - dokploy-network
+      - default
+
+volumes:
+  digtube_data:
+    name: digtube_data
+
+networks:
+  dokploy-network:
+    external: true
