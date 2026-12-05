@@ -16,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -121,8 +122,16 @@ class MainActivity : Activity() {
     private lateinit var studio: Studio
     private var touchX = 0f
     private var touchY = 0f
-    private var shortGesture = false
-    private var shortDragging = false
+    private enum class PlayerDrag { SEEK, CHANGE_SHORT }
+    private var playerGesture = false
+    private var seekGesture = false
+    private var playerDrag: PlayerDrag? = null
+    private var playerPaused = false
+    private var shortActions: View? = null
+    private var shortFallback: View? = null
+    private val playerPage by lazy { assets.open("youtube_player.html").bufferedReader().use { it.readText() } }
+
+    private fun playerUrl(videoId: String) = "https://$packageName/player.html?video=$videoId"
 
     internal enum class Screen(val title: String) {
         HOME("Accueil"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
@@ -620,7 +629,8 @@ class MainActivity : Activity() {
 
     private fun savedShorts(videos: List<Video>): List<Video> {
         val saved = library.shorts().map { knownVideos.get(it.id)?.copy(explicitShort = true) ?: it }
-        return library.rank(videos.filter(Video::explicitShort) + saved)
+        val savedIds = saved.mapTo(HashSet(), Video::id)
+        return library.recommender().rank(videos.filter(Video::explicitShort) + saved) { it.id !in savedIds }
     }
 
     /**
@@ -642,7 +652,7 @@ class MainActivity : Activity() {
             (fresh + stale.filterNot { it.id in watchedIds }) to stale.filter { it.id in watchedIds }
         val known = keep.map(Video::id).toHashSet()
         val stream = ArrayList(keep)
-        feedExtra.forEach { if (known.add(it.id)) stream += it }
+        recommender.rank(feedExtra).forEach { if (known.add(it.id)) stream += it }
         val clips = savedShorts(videos)
         if (stream.isEmpty() && clips.isEmpty() && later.isEmpty()) {
             section(list, "Ton fil", "Tu peux ajouter une chaîne ou ouvrir une vidéo YouTube directement.")
@@ -788,7 +798,7 @@ class MainActivity : Activity() {
         if (currentQuery.isBlank()) return
         section(body, if (short) "Vidéos courtes" else "Résultats", "Source · YouTube")
         if (currentResults.items.isEmpty()) body.addView(label("Aucun résultat sur cette page.", 15, muted))
-        val ranked = library.rank(currentResults.items)
+        val ranked = library.recommender().rank(currentResults.items) { false }
         if (short) shortGrid(body, ranked, null, Screen.SHORTS)
         else ranked.forEach { card(body, it, Screen.SEARCH) }
         if (currentResults.next != null) body.addView(button("Charger la suite") { find(currentQuery, short, true) })
@@ -1350,48 +1360,68 @@ class MainActivity : Activity() {
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val web = player
-        if (screen != Screen.SHORT_PLAYER || fullscreen != null || web == null) {
-            return super.dispatchTouchEvent(event)
-        }
+        if (fullscreen != null || web == null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val position = IntArray(2)
                 web.getLocationOnScreen(position)
                 touchX = event.rawX
                 touchY = event.rawY
-                shortGesture = touchX >= position[0] && touchX < position[0] + web.width &&
-                    touchY >= position[1] && touchY < position[1] + web.height
-                shortDragging = false
+                val x = touchX - position[0]
+                val y = touchY - position[1]
+                playerGesture = x >= 0 && x < web.width && y >= 0 && y < web.height
+                seekGesture = playerGesture && playerPaused && x >= dp(24) &&
+                    x <= web.width - dp(24) && y < web.height - dp(56)
+                playerDrag = null
             }
-            MotionEvent.ACTION_MOVE -> if (shortGesture) {
-                val dy = event.rawY - touchY
-                if (!shortDragging && abs(dy) >= dp(24) && abs(dy) > abs(event.rawX - touchX) * 2) {
-                    val cancel = MotionEvent.obtain(event)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
-                    shortDragging = true
+            MotionEvent.ACTION_MOVE -> if (playerGesture) {
+                val dx = abs(event.rawX - touchX)
+                val dy = abs(event.rawY - touchY)
+                if (playerDrag == null) {
+                    playerDrag = when {
+                        seekGesture && dx >= dp(24) && dx > 2 * dy -> PlayerDrag.SEEK
+                        screen == Screen.SHORT_PLAYER && dy >= dp(24) && dy > 2 * dx -> PlayerDrag.CHANGE_SHORT
+                        else -> null
+                    }
+                    if (playerDrag != null) {
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                    }
                 }
-                if (shortDragging) return true
+                if (playerDrag != null) return true
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
-                val consumed = shortDragging
-                shortGesture = false
-                shortDragging = false
+                val consumed = playerDrag != null
+                playerGesture = false
+                playerDrag = null
                 if (consumed) return true
             }
             MotionEvent.ACTION_UP -> {
-                val wasDragging = shortDragging
-                val dy = event.rawY - touchY
-                shortGesture = false
-                shortDragging = false
-                if (wasDragging) {
-                    if (abs(dy) >= dp(76)) moveShort(if (dy < 0) 1 else -1)
-                    return true
+                val drag = playerDrag
+                playerGesture = false
+                playerDrag = null
+                when (drag) {
+                    PlayerDrag.SEEK -> {
+                        val dx = event.rawX - touchX
+                        if (playerPaused && abs(dx) >= dp(38)) seekPausedVideo(if (dx < 0) .25 else -.25)
+                        return true
+                    }
+                    PlayerDrag.CHANGE_SHORT -> {
+                        val dy = event.rawY - touchY
+                        if (abs(dy) >= dp(76)) moveShort(if (dy < 0) 1 else -1)
+                        return true
+                    }
+                    null -> Unit
                 }
             }
         }
         return super.dispatchTouchEvent(event)
+    }
+
+    private fun seekPausedVideo(seconds: Double) {
+        if (playerPaused) player?.evaluateJavascript("window.digtubeSeek && window.digtubeSeek($seconds)", null)
     }
 
     private var channelsTab = 0
@@ -1580,7 +1610,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun createPlayer(): WebView {
+    private fun createPlayer(video: Video): WebView {
         val web = WebView(this)
         player = web
         web.setBackgroundColor(Color.BLACK)
@@ -1599,6 +1629,21 @@ class MainActivity : Activity() {
             }
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (player == web && message.sourceId() == playerUrl(video.id)) {
+                    val paused = when (message.message()) {
+                        "DigTubePlayback:paused" -> true
+                        "DigTubePlayback:other", "DigTubePlayback:unavailable" -> false
+                        else -> return super.onConsoleMessage(message)
+                    }
+                    playerPaused = paused
+                    shortActions?.visibility = if (paused) View.VISIBLE else View.GONE
+                    shortFallback?.visibility = if (message.message() == "DigTubePlayback:unavailable") View.VISIBLE else View.GONE
+                    return true
+                }
+                return super.onConsoleMessage(message)
+            }
+
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
                 if (fullscreen != null) { callback.onCustomViewHidden(); return }
                 frame.getChildAt(0).visibility = View.GONE
@@ -1616,8 +1661,7 @@ class MainActivity : Activity() {
     private fun startPlayback(web: WebView, video: Video) {
         web.post {
             if (player == web) {
-                web.loadUrl("https://www.youtube.com/embed/${video.id}?playsinline=1&rel=0&autoplay=1",
-                    mapOf("Referer" to "https://$packageName"))
+                web.loadDataWithBaseURL(playerUrl(video.id), playerPage, "text/html", "UTF-8", null)
             }
         }
     }
@@ -1632,7 +1676,7 @@ class MainActivity : Activity() {
         watchBack = from
         library.recordWatch(knownVideos.get(video.id)?.takeIf { video.title.isBlank() } ?: video, short || video.explicitShort)
         show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
-        val web = createPlayer()
+        val web = createPlayer(video)
         if (short) {
             showShortPlayer(web, video)
             startPlayback(web, video)
@@ -1716,32 +1760,39 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Lecteur Shorts plein écran : vidéo en fond, actions à droite, chaîne et titre en bas à gauche. */
+    /** Le Short conserve la largeur disponible pendant la lecture. */
     private fun showShortPlayer(web: WebView, video: Video) {
         val white = Color.WHITE
-        val stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val stage = column().apply { setBackgroundColor(Color.BLACK) }
         frame.addView(stage, FrameLayout.LayoutParams(-1, -1))
-        stage.addView(web, FrameLayout.LayoutParams(-1, -1))
-        // Calque d’interface : masqué pendant une capture pour n’enregistrer que l’image de la vidéo.
-        val overlay = FrameLayout(this)
-        stage.addView(overlay, FrameLayout.LayoutParams(-1, -1))
-        fun shade(top: Boolean) = View(this).apply {
-            background = GradientDrawable(if (top) GradientDrawable.Orientation.TOP_BOTTOM else GradientDrawable.Orientation.BOTTOM_TOP,
-                intArrayOf(0x99000000.toInt(), Color.TRANSPARENT))
-            isClickable = false
-        }
-        overlay.addView(shade(true), FrameLayout.LayoutParams(-1, dp(96), Gravity.TOP))
 
         var current = video
         val header = row().apply { setPadding(dp(6), dp(4), dp(6), 0) }
         header.addView(iconButton(Glyph.BACK, "Retour", white) { onBackPressed() })
         header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val fallback = iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube", white) { openExternal(videoUri(current)) }
+        fallback.visibility = View.GONE
+        shortFallback = fallback
+        header.addView(fallback)
+        stage.addView(header)
         val options = iconButton(Glyph.MORE, "Options du Short", white)
-        header.addView(options)
-        overlay.addView(header, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // Colonne d’actions à droite.
-        val rail = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val playback = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        playback.addView(web, LinearLayout.LayoutParams(0, -1, 1f))
+        stage.addView(playback, LinearLayout.LayoutParams(-1, 0, 1f))
+        val rail = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, 0, dp(36))
+        }
+        val controls = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(rail, FrameLayout.LayoutParams(-1, -2))
+        }
+        shortActions = controls
+        playback.addView(controls, LinearLayout.LayoutParams(dp(72), -2))
+        rail.addView(options, LinearLayout.LayoutParams(dp(48), dp(48)))
+
         fun railAction(glyph: Glyph, text: String, ink: Int = white, action: (FrameLayout, TextView) -> Unit): Pair<FrameLayout, TextView> {
             val button = FrameLayout(this).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40000000) }
@@ -1790,22 +1841,14 @@ class MainActivity : Activity() {
         }
         paintDislike(dislikeButton, dislikeCaption)
         railAction(Glyph.SHARE, "Partager") { _, _ -> share(current) }
-        railAction(Glyph.DOWNLOAD, "Enregistrer") { button, _ -> captureShort(web, overlay, current); pop(button) }
+        railAction(Glyph.DOWNLOAD, "Enregistrer") { button, _ -> captureShort(web, current); pop(button) }
         val channelSlot = FrameLayout(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(white) }
             setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         rail.addView(channelSlot, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(18) })
-        overlay.addView(rail, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            setMargins(0, 0, dp(6), dp(76))
-        })
-
-        // Chaîne et titre en bas à gauche, au-dessus de la barre de lecture de YouTube.
-        overlay.addView(shade(false), FrameLayout.LayoutParams(-1, dp(220), Gravity.BOTTOM))
-        val info = column()
+        val info = column().apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
         val creator = row()
-        val avatarSlot = FrameLayout(this)
-        creator.addView(avatarSlot, LinearLayout.LayoutParams(dp(36), dp(36)))
         val handle = label("", 15, white, true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1831,16 +1874,12 @@ class MainActivity : Activity() {
             setShadowLayer(dp(3).toFloat(), 0f, 0f, 0x99000000.toInt())
         }
         info.addView(title)
-        overlay.addView(info, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            setMargins(dp(16), 0, dp(92), dp(76))
-        })
+        stage.addView(info)
 
         fun paintChannel() {
             val id = current.channelId
             val valid = YouTubeLinks.isChannelId(id)
             handle.text = current.channel.ifBlank { "YouTube" }.let { if (it.startsWith("@")) it else "@" + it.replace(" ", "") }
-            avatarSlot.removeAllViews()
-            avatarSlot.addView(avatar(id, current.channel, 36), FrameLayout.LayoutParams(dp(36), dp(36)))
             channelSlot.removeAllViews()
             channelSlot.addView(avatar(id, current.channel, 44), FrameLayout.LayoutParams(-1, -1))
             val followed = library.channels().any { it.id == id }
@@ -1864,7 +1903,9 @@ class MainActivity : Activity() {
                 if (YouTubeLinks.isChannelId(current.channelId)) {
                     add("Voir la chaîne" to { openChannel(Channel(current.channelId, current.channel)) })
                 }
-                add("Enregistrer une capture" to { captureShort(web, overlay, current) })
+                add("Reculer de 0,25 s" to { seekPausedVideo(-.25) })
+                add("Avancer de 0,25 s" to { seekPausedVideo(.25) })
+                add("Enregistrer une capture" to { captureShort(web, current) })
                 add("Ouvrir sur YouTube" to { openExternal(videoUri(current)) })
             }
             popup(options, actions)
@@ -1878,41 +1919,35 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * Capture l’image affichée par le lecteur, sans l’interface DigTube, dans Images/DigTube.
-     * Les commandes du lecteur YouTube restent visibles si elles sont affichées à ce moment-là.
-     */
-    private fun captureShort(web: WebView, overlay: View, video: Video) {
+    /** Capture la zone du lecteur dans Images/DigTube. */
+    private fun captureShort(web: WebView, video: Video) {
         if (web.width == 0 || web.height == 0) return
-        overlay.visibility = View.INVISIBLE
-        web.postDelayed({
-            val position = IntArray(2)
-            web.getLocationInWindow(position)
-            val area = android.graphics.Rect(position[0], position[1], position[0] + web.width, position[1] + web.height)
-            val bitmap = android.graphics.Bitmap.createBitmap(web.width, web.height, android.graphics.Bitmap.Config.ARGB_8888)
-            runCatching {
-                android.view.PixelCopy.request(window, area, bitmap, { result ->
-                    overlay.visibility = View.VISIBLE
-                    if (result != android.view.PixelCopy.SUCCESS) {
-                        notice("La capture a échoué (code $result).")
-                        return@request
-                    }
-                    if (isBlank(bitmap)) {
-                        notice("Image noire : ce téléphone ne permet pas de capturer la vidéo depuis l’appli.")
-                        return@request
-                    }
+        val position = IntArray(2)
+        web.getLocationInWindow(position)
+        val area = android.graphics.Rect(position[0], position[1], position[0] + web.width, position[1] + web.height)
+        val bitmap = android.graphics.Bitmap.createBitmap(web.width, web.height, android.graphics.Bitmap.Config.ARGB_8888)
+        runCatching {
+            android.view.PixelCopy.request(window, area, bitmap, { result ->
+                if (result != android.view.PixelCopy.SUCCESS) {
+                    bitmap.recycle()
+                    notice("La capture a échoué (code $result).")
+                } else if (isBlank(bitmap)) {
+                    bitmap.recycle()
+                    notice("Image noire : ce téléphone ne permet pas de capturer la vidéo depuis l’appli.")
+                } else {
                     images.execute {
                         val saved = runCatching { savePicture(bitmap, "DigTube-short-${video.id}-${System.currentTimeMillis()}.png") }
+                        bitmap.recycle()
                         runOnUiThread {
                             notice(if (saved.isSuccess) "Capture enregistrée dans Images/DigTube." else "La capture n’a pas pu être enregistrée.")
                         }
                     }
-                }, android.os.Handler(mainLooper))
-            }.onFailure {
-                overlay.visibility = View.VISIBLE
-                notice("La capture n’est pas disponible sur cet appareil.")
-            }
-        }, 180)
+                }
+            }, android.os.Handler(mainLooper))
+        }.onFailure {
+            bitmap.recycle()
+            notice("La capture n’est pas disponible sur cet appareil.")
+        }
     }
 
     private fun isBlank(bitmap: android.graphics.Bitmap): Boolean {
@@ -2088,6 +2123,11 @@ class MainActivity : Activity() {
             it.destroy()
         }
         player = null
+        playerPaused = false
+        shortActions = null
+        shortFallback = null
+        playerGesture = false
+        playerDrag = null
     }
 
     /** Rubriques des réglages, chacune sur sa propre page pour tout retrouver sans faire défiler. */
@@ -2755,7 +2795,7 @@ class MainActivity : Activity() {
         slider("Nouveauté", "Fait remonter les vidéos récentes.", tuning.freshness) { tuning.copy(freshness = it) }
         slider("Historique de visionnage", "Favorise les chaînes que tu regardes souvent et les sujets des vidéos vues ; " +
             "les vidéos déjà vues laissent un peu la place aux nouveautés.", tuning.history) { tuning.copy(history = it) }
-        slider("Pas pour moi 👎", "Fait baisser les chaînes et les sujets des vidéos que tu as écartées.", tuning.dislikes) { tuning.copy(dislikes = it) }
+        slider("Pas pour moi 👎", "Réduit les recommandations de vidéos aux titres proches de celles que tu as écartées.", tuning.dislikes) { tuning.copy(dislikes = it) }
         slider("Découverte", "Part de chaînes que tu ne connais pas encore (recherche avec la clé API).", tuning.discovery) {
             discoveryCache = null
             tuning.copy(discovery = it)
@@ -4222,6 +4262,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         backupIfChanged()
+        player?.evaluateJavascript("window.digtubePause && window.digtubePause()", null)
         player?.onPause()
         studio.pause()
     }
