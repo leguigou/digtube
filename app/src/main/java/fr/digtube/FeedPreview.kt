@@ -23,6 +23,7 @@ internal class FeedPreview(
         val candidate: Candidate,
         val web: WebView,
         val foreground: Drawable?,
+        var started: Boolean = false,
         var controls: Controls = Controls()
     )
 
@@ -97,6 +98,11 @@ internal class FeedPreview(
         if (opening != null) return
         val current = playing?.takeIf { it.candidate.video.id == video.id }
         if (current == null) {
+            done(0.0)
+            return
+        }
+        if (!current.started) {
+            stop()
             done(0.0)
             return
         }
@@ -188,16 +194,23 @@ internal class FeedPreview(
         web = createPlayer(candidate.video) { active ->
             handler.post {
                 val current = playing?.takeIf { it.web === web } ?: return@post
-                if (active) candidate.renderControls(current.controls)
-                else if (opening == null) stop()
+                if (active && !current.started) {
+                    current.started = true
+                    cover.foreground = null
+                    web.alpha = 1f
+                    candidate.renderControls(current.controls)
+                } else if (!active && opening == null) {
+                    stop()
+                }
             }
         }
         playing = Playback(candidate, web, cover.foreground)
+        // The thumbnail stays visible while the YouTube player loads underneath.
+        web.alpha = 0f
         web.isFocusable = false
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         // La vignette reste le point d’ouverture et le ScrollView peut encore intercepter le défilement.
         web.setOnTouchListener { _, event -> cover.onTouchEvent(event) }
-        cover.foreground = null
         cover.addView(web, FrameLayout.LayoutParams(-1, -1))
         loadPlayer(web, candidate.video)
     }

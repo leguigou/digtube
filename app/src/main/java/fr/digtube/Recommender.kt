@@ -7,6 +7,18 @@ import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+/** Garde le classement des goûts à égalité et fait passer chaque créateur avant ses répétitions. */
+internal fun rotateShorts(ranked: List<Video>, watched: Set<String>, impressions: Map<String, Int>): List<Video> {
+    val appearances = HashMap<Pair<Boolean, String>, Int>()
+    return ranked.sortedBy { impressions[it.id] ?: 0 }.map { video ->
+        val seen = video.id in watched
+        val channel = video.channelId.ifBlank { video.channel.ifBlank { video.id } }
+        val round = appearances.merge(seen to channel, 1, Int::plus) ?: 1
+        Triple(video, seen, round)
+    }.sortedWith(compareBy<Triple<Video, Boolean, Int>> { it.second }.thenBy { it.third })
+        .map { it.first }
+}
+
 /**
  * Réglages de l’algorithme de recommandation, modifiables dans Réglages.
  * Les poids vont de 0 (ignoré) à 100 (très important).
