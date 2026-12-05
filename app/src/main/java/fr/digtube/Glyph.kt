@@ -7,12 +7,18 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
-internal enum class Glyph { HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE }
+internal enum class Glyph {
+    HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
+    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH
+}
 
-internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int) : Drawable() {
+internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
+    override fun getIntrinsicWidth() = size
+    override fun getIntrinsicHeight() = size
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink
-        strokeWidth = 1.65f
+        strokeWidth = 1.8f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         style = Paint.Style.STROKE
@@ -82,6 +88,55 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int) : D
                     lineTo(20f, 9.5f)
                 }
                 canvas.drawPath(arrow, paint)
+            }
+            Glyph.PLUS -> { canvas.drawLine(12f, 5f, 12f, 19f, paint); canvas.drawLine(5f, 12f, 19f, 12f, paint) }
+            Glyph.CHECK -> path(5f, 12.5f, 10f, 17.5f, 19f, 7f)
+            Glyph.CLOSE -> { canvas.drawLine(6f, 6f, 18f, 18f, paint); canvas.drawLine(18f, 6f, 6f, 18f, paint) }
+            Glyph.CHEVRON -> path(9f, 5f, 16f, 12f, 9f, 19f)
+            Glyph.PLAY -> path(8f, 5f, 19f, 12f, 8f, 19f, fill = true)
+            Glyph.LINK -> {
+                canvas.drawRoundRect(2.5f, 8f, 13.5f, 16f, 4f, 4f, paint)
+                canvas.drawRoundRect(10.5f, 8f, 21.5f, 16f, 4f, 4f, paint)
+            }
+            Glyph.EXTERNAL -> {
+                path(13f, 4f, 20f, 4f, 20f, 11f)
+                canvas.drawLine(20f, 4f, 11f, 13f, paint)
+                path(17f, 14f, 17f, 20f, 4f, 20f, 4f, 7f, 10f, 7f)
+            }
+            Glyph.HISTORY -> {
+                canvas.drawArc(3.5f, 3.5f, 20.5f, 20.5f, 200f, 300f, false, paint)
+                path(3f, 6f, 4.2f, 9.6f, 7.8f, 8.6f)
+                path(12f, 7.5f, 12f, 12f, 15f, 14f)
+            }
+            Glyph.DOWNLOAD -> { path(12f, 4f, 12f, 15f); path(7f, 10.5f, 12f, 15.5f, 17f, 10.5f); path(5f, 20f, 19f, 20f) }
+            Glyph.UPLOAD -> { path(12f, 16f, 12f, 4.5f); path(7f, 9f, 12f, 4f, 17f, 9f); path(5f, 20f, 19f, 20f) }
+            Glyph.SPARK -> path(12f, 2.5f, 14.2f, 9.8f, 21.5f, 12f, 14.2f, 14.2f, 12f, 21.5f, 9.8f, 14.2f, 2.5f, 12f, 9.8f, 9.8f, fill = true)
+            Glyph.STUDIO -> {
+                canvas.drawRoundRect(3f, 5f, 21f, 19f, 2.5f, 2.5f, paint)
+                canvas.drawLine(8f, 5f, 8f, 19f, paint)
+                canvas.drawLine(16f, 5f, 16f, 19f, paint)
+                canvas.drawLine(3f, 12f, 8f, 12f, paint)
+                canvas.drawLine(16f, 12f, 21f, 12f, paint)
+            }
+            Glyph.LIVE -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(12f, 12f, 2.4f, paint)
+                paint.style = Paint.Style.STROKE
+                canvas.drawArc(6.5f, 6.5f, 17.5f, 17.5f, 135f, 90f, false, paint)
+                canvas.drawArc(6.5f, 6.5f, 17.5f, 17.5f, -45f, 90f, false, paint)
+                canvas.drawArc(2.5f, 2.5f, 21.5f, 21.5f, 135f, 90f, false, paint)
+                canvas.drawArc(2.5f, 2.5f, 21.5f, 21.5f, -45f, 90f, false, paint)
+            }
+            Glyph.LIST -> {
+                for (y in listOf(6f, 12f, 18f)) canvas.drawLine(9f, y, 20f, y, paint)
+                paint.style = Paint.Style.FILL
+                for (y in listOf(6f, 12f, 18f)) canvas.drawCircle(4.5f, y, 1.3f, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            Glyph.TRASH -> {
+                path(4f, 6.5f, 20f, 6.5f)
+                path(9f, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15f, 6.5f)
+                path(6f, 6.5f, 7f, 20.5f, 17f, 20.5f, 18f, 6.5f)
             }
             Glyph.MORE -> {
                 paint.style = Paint.Style.FILL

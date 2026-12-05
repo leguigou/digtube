@@ -25,6 +25,38 @@ data class Video(
 }
 
 data class Channel(val id: String, val name: String)
+
+data class ChannelProfile(
+    val id: String,
+    val name: String,
+    val handle: String = "",
+    val description: String = "",
+    val avatar: String = "",
+    val banner: String = "",
+    val subscribers: Long? = null,
+    val videoCount: Long? = null
+) {
+    val channel get() = Channel(id, name.ifBlank { id })
+}
+
+/** Publication de l’onglet Posts d’une chaîne (texte, images numérotées, vidéo jointe). */
+data class Post(
+    val id: String,
+    val author: String,
+    val authorAvatar: String,
+    val text: String,
+    val published: String,
+    val likes: String,
+    val comments: String,
+    val images: List<String>,
+    val videoId: String?
+)
+
+data class Playlist(val id: String, val title: String, val thumbnail: String, val count: Long?)
+
+enum class ChannelSort(val label: String) { RECENT("Les plus récentes"), POPULAR("Populaires"), OLDEST("Les plus anciennes") }
+
+data class LikedChannel(val id: String, val name: String, val avatar: String, val at: Long)
 data class PublicComment(val author: String, val text: String)
 data class Page<T>(val items: List<T>, val next: String? = null)
 
@@ -82,7 +114,109 @@ class Library(context: Context) {
     fun channels(): List<Channel> = objects("channels").map { Channel(it.getString("id"), it.getString("name")) }
     fun liked(): List<Video> = objects("liked").map(::decode)
     fun shorts(): List<Video> = objects("shorts").map(::decode)
-    fun isLiked(id: String) = liked().any { it.id == id }
+    fun isLiked(id: String) = objects("liked").any { it.optString("id") == id }
+
+    /** Date du J’aime (millisecondes), 0 pour les J’aime enregistrés avant l’historique. */
+    fun likedAt(): Map<String, Long> = objects("liked").associate { it.optString("id") to it.optLong("at") }
+
+    fun likedChannels(): List<LikedChannel> = objects("liked_channels").map {
+        LikedChannel(it.getString("id"), it.optString("name"), it.optString("avatar"), it.optLong("at"))
+    }
+
+    fun isChannelLiked(id: String) = objects("liked_channels").any { it.optString("id") == id }
+
+    fun toggleChannelLike(channel: Channel, avatar: String = ""): Boolean {
+        val old = likedChannels()
+        val add = old.none { it.id == channel.id }
+        val next = if (add) listOf(LikedChannel(channel.id, channel.name, avatar, System.currentTimeMillis())) + old
+            else old.filterNot { it.id == channel.id }
+        save("liked_channels", next.map(::encodeChannel))
+        return add
+    }
+
+    fun removeChannelLike(id: String) = save("liked_channels", likedChannels().filterNot { it.id == id }.map(::encodeChannel))
+    fun removeLike(id: String) = save("liked", objects("liked").filterNot { it.optString("id") == id })
+
+    /** Vrai tant qu’aucune donnée personnelle n’est enregistrée (première installation ou réinstallation). */
+    fun isEmpty() = objects("liked").isEmpty() && objects("liked_channels").isEmpty() &&
+        objects("channels").isEmpty() && objects("shorts").isEmpty() && !prefs.contains("tuning")
+
+    var restoreOffered: Boolean
+        get() = prefs.getBoolean("restore_offered", false)
+        set(value) { prefs.edit().putBoolean("restore_offered", value).apply() }
+
+    var backupHash: Int
+        get() = prefs.getInt("backup_hash", 0)
+        set(value) { prefs.edit().putInt("backup_hash", value).apply() }
+
+    /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
+    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning")
+        .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode()
+
+    fun clearHistory() {
+        prefs.edit().remove("liked").remove("liked_channels").apply()
+    }
+
+    var tuning: Tuning
+        get() = Tuning.decode(prefs.getString("tuning", null))
+        set(value) { prefs.edit().putString("tuning", value.encode().toString()).apply() }
+
+    /** Export lisible des données locales. La clé API n’est jamais exportée. */
+    fun export(): String = JSONObject()
+        .put("format", "digtube-export")
+        .put("version", 1)
+        .put("exportedAt", java.time.Instant.now().toString())
+        .put("likedVideos", JSONArray(objects("liked").map { item ->
+            JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", java.time.Instant.ofEpochMilli(it.optLong("at")).toString()) }
+        }))
+        .put("likedChannels", JSONArray(objects("liked_channels").map { item ->
+            JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", java.time.Instant.ofEpochMilli(it.optLong("at")).toString()) }
+        }))
+        .put("followedChannels", JSONArray(objects("channels")))
+        .put("savedShorts", JSONArray(objects("shorts")))
+        .put("recommendationSettings", tuning.encode())
+        .toString(2)
+
+    /** Historique des J’aime au format CSV (séparateur point-virgule, lisible par Excel en français). */
+    fun exportCsv(): String {
+        fun cell(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
+        fun date(at: Long) = if (at > 0) java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+            .toLocalDateTime().withNano(0).toString().replace('T', ' ') else ""
+        val lines = mutableListOf("type;date;titre;chaine;lien")
+        objects("liked").forEach {
+            val short = it.optBoolean("short")
+            val link = if (short) "https://www.youtube.com/shorts/${it.optString("id")}" else "https://www.youtube.com/watch?v=${it.optString("id")}"
+            lines += listOf(if (short) "short" else "video", date(it.optLong("at")), it.optString("title"),
+                it.optString("channel"), link).joinToString(";", transform = ::cell)
+        }
+        likedChannels().forEach {
+            lines += listOf("chaine", date(it.at), it.name, it.name, "https://www.youtube.com/channel/${it.id}")
+                .joinToString(";", transform = ::cell)
+        }
+        return lines.joinToString("\r\n")
+    }
+
+    /** Fusionne un export DigTube : ajoute ce qui manque, ne supprime rien. Retourne le nombre d’éléments ajoutés. */
+    fun import(text: String): Int {
+        val data = JSONObject(text)
+        require(data.optString("format") == "digtube-export") { "Ce fichier n’est pas un export DigTube." }
+        fun list(name: String) = data.optJSONArray(name)?.let { array -> List(array.length()) { array.optJSONObject(it) }.filterNotNull() }.orEmpty()
+        var added = 0
+        fun merge(key: String, incoming: List<JSONObject>, valid: (String) -> Boolean) {
+            val current = objects(key)
+            val known = current.map { it.optString("id") }.toMutableSet()
+            val extra = incoming.filter { valid(it.optString("id")) && known.add(it.optString("id")) }
+                .map { JSONObject(it.toString()).apply { remove("likedAt") } }
+            added += extra.size
+            save(key, current + extra)
+        }
+        merge("liked", list("likedVideos"), YouTubeLinks::isVideoId)
+        merge("liked_channels", list("likedChannels"), YouTubeLinks::isChannelId)
+        merge("channels", list("followedChannels"), YouTubeLinks::isChannelId)
+        merge("shorts", list("savedShorts"), YouTubeLinks::isVideoId)
+        data.optJSONObject("recommendationSettings")?.let { tuning = Tuning.decode(it.toString()) }
+        return added
+    }
 
     fun follow(channel: Channel) {
         saveChannels((channels() + channel).distinctBy(Channel::id))
@@ -97,28 +231,27 @@ class Library(context: Context) {
     fun toggleLike(video: Video): Boolean {
         val old = liked()
         val add = old.none { it.id == video.id }
-        save("liked", (if (add) listOf(video) + old else old.filterNot { it.id == video.id }).map(::encode))
+        val entries = objects("liked")
+        save("liked", if (add) listOf(encode(video).put("at", System.currentTimeMillis())) + entries
+            else entries.filterNot { it.optString("id") == video.id })
         return add
     }
 
     fun enrichLike(video: Video) {
-        if (video.channelId.isBlank()) return
-        val old = liked()
-        if (old.any { it.id == video.id && it.channelId.isBlank() }) {
-            save("liked", old.map { encode(if (it.id == video.id) video else it) })
-        }
+        if (video.channelId.isBlank() && video.title.isBlank()) return
+        val entries = objects("liked")
+        val target = entries.firstOrNull { it.optString("id") == video.id } ?: return
+        if (target.optString("channelId").isNotBlank() && target.optString("title").isNotBlank()) return
+        save("liked", entries.map { if (it === target) encode(video).put("at", target.optLong("at")) else it })
     }
 
     fun saveShort(video: Video) {
         save("shorts", (listOf(video) + shorts()).distinctBy(Video::id).map(::encode))
     }
 
-    fun rank(videos: List<Video>): List<Video> {
-        val affinity = liked().filter { it.channelId.isNotBlank() }.groupingBy(Video::channelId).eachCount()
-        return videos.distinctBy(Video::id).sortedWith(
-            compareByDescending<Video> { affinity[it.channelId] ?: 0 }
-        )
-    }
+    fun recommender() = Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning)
+
+    fun rank(videos: List<Video>): List<Video> = recommender().rank(videos)
 
     private fun objects(key: String): List<JSONObject> {
         val array = JSONArray(prefs.getString(key, "[]"))
@@ -129,12 +262,17 @@ class Library(context: Context) {
         prefs.edit().putString(key, JSONArray(entries).toString()).apply()
     }
 
-    // Keep user selections and stable identifiers. Catalog metadata is fetched per session.
+    // Le titre et la chaîne sont gardés pour l’historique, l’export et les recommandations locales.
     private fun encode(video: Video) = JSONObject().put("id", video.id)
         .put("channelId", video.channelId).put("short", video.explicitShort)
+        .put("title", video.title).put("channel", video.channel).put("thumbnail", video.thumbnail)
 
-    private fun decode(json: JSONObject) = Video(json.getString("id"),
-        channelId = json.optString("channelId"), explicitShort = json.optBoolean("short"))
+    private fun decode(json: JSONObject) = Video(json.getString("id"), title = json.optString("title"),
+        channel = json.optString("channel"), channelId = json.optString("channelId"),
+        thumbnail = json.optString("thumbnail"), explicitShort = json.optBoolean("short"))
+
+    private fun encodeChannel(channel: LikedChannel) = JSONObject().put("id", channel.id).put("name", channel.name)
+        .put("avatar", channel.avatar).put("at", channel.at)
 }
 
 class Catalog(private val key: String) {
@@ -253,6 +391,256 @@ class Catalog(private val key: String) {
         return valid.mapNotNull(details::get)
     }
 
+    val hasKey get() = key.isNotBlank()
+
+    /** Profil complet avec la clé API ; sinon lecture des balises publiques de la page de la chaîne. */
+    fun profile(id: String): ChannelProfile {
+        require(YouTubeLinks.isChannelId(id))
+        if (key.isNotBlank()) {
+            val item = items(api("channels", "part" to "snippet,statistics,brandingSettings", "id" to id)).firstOrNull()
+                ?: error("Chaîne publique introuvable.")
+            val snippet = item.getJSONObject("snippet")
+            val stats = item.optJSONObject("statistics")
+            val banner = item.optJSONObject("brandingSettings")?.optJSONObject("image")?.optString("bannerExternalUrl").orEmpty()
+            return ChannelProfile(
+                id = id,
+                name = decodeEntities(snippet.optString("title")),
+                handle = snippet.optString("customUrl").let { if (it.isNotBlank() && !it.startsWith("@")) "@$it" else it },
+                description = snippet.optString("description"),
+                avatar = avatarOf(snippet),
+                banner = if (banner.startsWith("https://")) "$banner=w1280-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj" else "",
+                subscribers = stats?.takeUnless { it.optBoolean("hiddenSubscriberCount") }?.optString("subscriberCount")?.toLongOrNull(),
+                videoCount = stats?.optString("videoCount")?.toLongOrNull()
+            )
+        }
+        val page = runCatching { publicPage("https://www.youtube.com/channel/$id") }.getOrNull().orEmpty()
+        fun meta(name: String) = Regex("<meta (?:property|name)=\"$name\" content=\"([^\"]*)\"").find(page)
+            ?.groupValues?.get(1)?.let(::decodeEntities).orEmpty()
+        val name = meta("og:title").ifBlank { runCatching { feed(id).first }.getOrDefault("") }
+        val banner = Regex("https://yt3\\.googleusercontent\\.com/[A-Za-z0-9_\\-]+=w\\d+-fcrop64[^\"\\\\]*").find(page)?.value.orEmpty()
+        val handle = Regex("\"canonicalBaseUrl\":\"/(@[^\"]+)\"").find(page)?.groupValues?.get(1).orEmpty()
+        return ChannelProfile(id, name.ifBlank { id }, handle = Uri.decode(handle), description = meta("og:description"),
+            avatar = meta("og:image").takeIf { it.startsWith("https://") }.orEmpty(), banner = banner)
+    }
+
+    /** Images de profil par lots de 50 (1 unité de quota par lot). */
+    fun avatars(ids: List<String>): Map<String, String> {
+        val valid = ids.filter(YouTubeLinks::isChannelId).distinct()
+        if (key.isBlank()) return valid.associateWith { runCatching { profile(it).avatar }.getOrDefault("") }.filterValues(String::isNotBlank)
+        return valid.chunked(50).flatMap { batch ->
+            items(api("channels", "part" to "snippet", "id" to batch.joinToString(","), "maxResults" to "50"))
+                .map { it.getString("id") to avatarOf(it.getJSONObject("snippet")) }
+        }.toMap().filterValues(String::isNotBlank)
+    }
+
+    fun channelVideos(id: String, sort: ChannelSort, cursor: String?): Page<Video> {
+        require(YouTubeLinks.isChannelId(id))
+        if (key.isBlank()) {
+            check(sort == ChannelSort.RECENT) { "Ajoute une clé YouTube Data API dans Réglages pour trier les vidéos." }
+            return Page(feed(id).second.filterNot(Video::explicitShort))
+        }
+        return when (sort) {
+            // UULF = vidéos longues seulement (sans les Shorts) ; repli sur toutes les mises en ligne.
+            ChannelSort.RECENT -> runCatching { playlistVideos("UULF" + id.substring(2), cursor) }
+                .getOrElse { playlistVideos("UU" + id.substring(2), cursor) }
+            ChannelSort.POPULAR -> searchVideos(cursor, "channelId" to id, "order" to "viewCount")
+            ChannelSort.OLDEST -> {
+                val ids = oldest.getOrPut(id) { uploadIds("UU" + id.substring(2), pages = 10).reversed() }
+                val start = cursor?.toIntOrNull() ?: 0
+                val slice = ids.drop(start).take(25)
+                Page(videos(slice), (start + 25).takeIf { it < ids.size }?.toString())
+            }
+        }
+    }
+
+    /** Shorts de la chaîne : liste dédiée de YouTube si elle existe, sinon vidéos de trois minutes ou moins. */
+    fun channelShorts(id: String, popular: Boolean, cursor: String?): Page<Video> {
+        require(YouTubeLinks.isChannelId(id))
+        if (key.isBlank()) {
+            check(!popular) { "Ajoute une clé YouTube Data API dans Réglages pour trier les Shorts." }
+            return Page(feed(id).second.filter(Video::explicitShort))
+        }
+        val playlist = (if (popular) "UUPS" else "UUSH") + id.substring(2)
+        return runCatching { playlistVideos(playlist, cursor) }.map { page ->
+            page.copy(items = page.items.map { it.copy(explicitShort = true) })
+        }.getOrElse {
+            val page = searchVideos(cursor, "channelId" to id, "videoDuration" to "short",
+                "order" to if (popular) "viewCount" else "date")
+            page.copy(items = page.items.filter { it.seconds in 1L..180L }.map { it.copy(explicitShort = true) })
+        }
+    }
+
+    fun channelLive(id: String): Pair<List<Video>, List<Video>> {
+        require(YouTubeLinks.isChannelId(id))
+        check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour voir les directs." }
+        val now = runCatching { searchVideos(null, "channelId" to id, "eventType" to "live").items }.getOrDefault(emptyList())
+        val past = searchVideos(null, "channelId" to id, "eventType" to "completed", "order" to "date").items
+        return now to past
+    }
+
+    fun playlists(id: String, cursor: String?): Page<Playlist> {
+        check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour voir les playlists." }
+        val args = mutableListOf("part" to "snippet,contentDetails", "channelId" to id, "maxResults" to "25")
+        if (cursor != null) args += "pageToken" to cursor
+        val data = api("playlists", *args.toTypedArray())
+        val lists = items(data).map { item ->
+            val snippet = item.getJSONObject("snippet")
+            val thumbs = snippet.optJSONObject("thumbnails")
+            Playlist(item.getString("id"), decodeEntities(snippet.optString("title")),
+                (thumbs?.optJSONObject("high") ?: thumbs?.optJSONObject("medium"))?.optString("url").orEmpty(),
+                item.optJSONObject("contentDetails")?.optLong("itemCount"))
+        }
+        return Page(lists, data.optString("nextPageToken").ifBlank { null })
+    }
+
+    fun playlistVideos(playlist: String, cursor: String?): Page<Video> {
+        val args = mutableListOf("part" to "contentDetails", "playlistId" to playlist, "maxResults" to "25")
+        if (cursor != null) args += "pageToken" to cursor
+        val data = api("playlistItems", *args.toTypedArray())
+        val ids = items(data).mapNotNull { it.optJSONObject("contentDetails")?.optString("videoId") }
+        return Page(videos(ids), data.optString("nextPageToken").ifBlank { null })
+    }
+
+    fun searchInChannel(id: String, query: String, cursor: String?): Page<Video> {
+        check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour chercher dans la chaîne." }
+        return searchVideos(cursor, "channelId" to id, "q" to query)
+    }
+
+    /** Vidéos proches de tes centres d’intérêt (100 unités de quota). */
+    fun discover(interests: List<String>): List<Video> {
+        if (key.isBlank() || interests.isEmpty()) return emptyList()
+        return searchVideos(null, "q" to interests.joinToString("|"), "order" to "relevance").items
+    }
+
+    /** Chaînes proches de tes centres d’intérêt (100 unités de quota). */
+    fun discoverChannels(interests: List<String>): List<ChannelProfile> {
+        check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour découvrir des chaînes." }
+        if (interests.isEmpty()) return emptyList()
+        val data = api("search", "part" to "snippet", "type" to "channel", "q" to interests.joinToString("|"), "maxResults" to "15")
+        return items(data).mapNotNull { item ->
+            val id = item.optJSONObject("id")?.optString("channelId").orEmpty()
+            val snippet = item.optJSONObject("snippet") ?: return@mapNotNull null
+            if (!YouTubeLinks.isChannelId(id)) null
+            else ChannelProfile(id, decodeEntities(snippet.optString("title")), description = snippet.optString("description"),
+                avatar = avatarOf(snippet))
+        }
+    }
+
+    private fun searchVideos(cursor: String?, vararg filters: Pair<String, String>): Page<Video> {
+        val args = mutableListOf("part" to "id", "type" to "video", "maxResults" to "25", "videoEmbeddable" to "true")
+        args += filters
+        if (cursor != null) args += "pageToken" to cursor
+        val data = api("search", *args.toTypedArray())
+        val ids = items(data).mapNotNull { it.optJSONObject("id")?.optString("videoId") }
+        return Page(videos(ids), data.optString("nextPageToken").ifBlank { null })
+    }
+
+    private fun uploadIds(playlist: String, pages: Int): List<String> {
+        val ids = mutableListOf<String>()
+        var cursor: String? = null
+        repeat(pages) {
+            val args = mutableListOf("part" to "contentDetails", "playlistId" to playlist, "maxResults" to "50")
+            cursor?.let { args += "pageToken" to it }
+            val data = api("playlistItems", *args.toTypedArray())
+            ids += items(data).mapNotNull { it.optJSONObject("contentDetails")?.optString("videoId") }
+            cursor = data.optString("nextPageToken").ifBlank { null } ?: return ids
+        }
+        return ids
+    }
+
+    private fun avatarOf(snippet: JSONObject): String {
+        val thumbs = snippet.optJSONObject("thumbnails") ?: return ""
+        return (thumbs.optJSONObject("high") ?: thumbs.optJSONObject("medium") ?: thumbs.optJSONObject("default"))
+            ?.optString("url")?.takeIf { it.startsWith("https://") }.orEmpty()
+    }
+
+    /**
+     * Posts de la chaîne lus dans la page publique youtube.com/channel/…/posts.
+     * L’API officielle ne les fournit pas : cette lecture peut cesser de fonctionner si YouTube modifie sa page.
+     * Seule la première page de publications est disponible.
+     */
+    fun posts(id: String): List<Post> {
+        require(YouTubeLinks.isChannelId(id))
+        val page = publicPage("https://www.youtube.com/channel/$id/posts?hl=fr", limit = 4_000_000)
+        val marker = page.indexOf("ytInitialData = ").takeIf { it >= 0 }?.plus(16)
+            ?: page.indexOf("\"ytInitialData\"] = ").takeIf { it >= 0 }?.plus(19)
+            ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
+        val data = org.json.JSONTokener(page.substring(marker)).nextValue() as? JSONObject
+            ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
+        val found = mutableListOf<JSONObject>()
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> node.keys().forEach { key ->
+                    val child = node.opt(key)
+                    if (key == "backstagePostRenderer" && child is JSONObject) found += child else walk(child)
+                }
+                is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+        walk(data)
+        return found.distinctBy { it.optString("postId") }.map(::post)
+    }
+
+    private fun post(item: JSONObject): Post {
+        fun text(node: JSONObject?): String = node?.optString("simpleText")?.ifBlank { null }
+            ?: node?.optJSONArray("runs")?.let { runs -> (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() } }
+            ?: ""
+        fun best(node: JSONObject?): String {
+            val thumbs = node?.optJSONArray("thumbnails") ?: return ""
+            val url = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+            return if (url.startsWith("//")) "https:$url" else url.takeIf { it.startsWith("https://") }.orEmpty()
+        }
+        val attachment = item.optJSONObject("backstageAttachment")
+        val images = mutableListOf<String>()
+        attachment?.optJSONObject("backstageImageRenderer")?.let { images += best(it.optJSONObject("image")) }
+        attachment?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")?.let { list ->
+            for (i in 0 until list.length()) {
+                images += best(list.optJSONObject(i)?.optJSONObject("backstageImageRenderer")?.optJSONObject("image"))
+            }
+        }
+        val comments = item.optJSONObject("actionButtons")?.optJSONObject("commentActionButtonsRenderer")
+            ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
+        return Post(
+            id = item.optString("postId"),
+            author = text(item.optJSONObject("authorText")),
+            authorAvatar = best(item.optJSONObject("authorThumbnail")),
+            text = text(item.optJSONObject("contentText")),
+            published = text(item.optJSONObject("publishedTimeText")),
+            likes = text(item.optJSONObject("voteCount")),
+            comments = text(comments?.optJSONObject("text")),
+            images = images.filter(String::isNotBlank),
+            videoId = attachment?.optJSONObject("videoRenderer")?.optString("videoId")?.takeIf(YouTubeLinks::isVideoId)
+        )
+    }
+
+    private fun publicPage(url: String, limit: Int = 1_500_000): String {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 10_000
+        connection.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9")
+        // Évite la page de consentement aux cookies, sans accepter de suivi.
+        connection.setRequestProperty("Cookie", "SOCS=CAI")
+        try {
+            if (connection.responseCode !in 200..299) throw GoogleHttpFailure(connection.responseCode)
+            return connection.inputStream.use { stream ->
+                val buffer = ByteArray(limit)
+                var total = 0
+                while (total < buffer.size) {
+                    val count = stream.read(buffer, total, buffer.size - total)
+                    if (count < 0) break
+                    total += count
+                }
+                String(buffer, 0, total, Charsets.UTF_8)
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    companion object {
+        private val oldest = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    }
+
     private fun video(item: JSONObject): Video {
         val snippet = item.getJSONObject("snippet")
         val thumbs = snippet.optJSONObject("thumbnails")
@@ -279,7 +667,28 @@ class Catalog(private val key: String) {
         android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
 }
 
-internal class GoogleHttpFailure(val status: Int) : IllegalStateException("YouTube a répondu avec le code $status.")
+internal class GoogleHttpFailure(val status: Int, val reason: String? = null, val detail: String? = null) :
+    IllegalStateException("YouTube a répondu avec le code $status.")
+
+private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHttpFailure {
+    val body = runCatching {
+        connection.errorStream?.use { stream ->
+            val buffer = ByteArray(8_192)
+            var total = 0
+            while (total < buffer.size) {
+                val count = stream.read(buffer, total, buffer.size - total)
+                if (count < 0) break
+                total += count
+            }
+            String(buffer, 0, total, Charsets.UTF_8)
+        }
+    }.getOrNull()
+    val error = runCatching { org.json.JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
+    val reason = error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
+        ?: error?.optString("status")?.ifBlank { null }
+    val message = error?.optString("message")?.ifBlank { null }
+    return GoogleHttpFailure(status, reason, message)
+}
 
 fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
                 read: (java.io.InputStream) -> T): T {
@@ -291,7 +700,7 @@ fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
     if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
     try {
         val status = connection.responseCode
-        if (status !in 200..299) throw GoogleHttpFailure(status)
+        if (status !in 200..299) throw googleFailure(status, connection)
         return connection.inputStream.use(read)
     } finally {
         connection.disconnect()
