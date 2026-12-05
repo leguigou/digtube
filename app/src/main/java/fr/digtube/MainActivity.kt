@@ -468,24 +468,7 @@ class MainActivity : Activity() {
     }
 
     private fun home() {
-        val personalized = sources().isNotEmpty()
-        val heading = row().apply { setPadding(0, dp(6), 0, 0) }
-        heading.addView(label(if (personalized) "Pour toi" else "À découvrir", 28, textColor, true).apply {
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            letterSpacing = -.02f
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        val more = iconButton(Glyph.MORE, "Options du fil")
-        more.setOnClickListener {
-            popup(more, listOf("Ouvrir un lien" to { openLink(false) }, "Ajouter une chaîne" to { addChannel() },
-                "Régler mes recommandations" to { openSettings(SettingsPage.RECOMMENDATIONS) },
-                "Actualiser" to { feedCache = null; discoveryCache = null; show(Screen.HOME) }))
-        }
-        heading.addView(more)
-        body.addView(heading)
-        body.addView(label(if (personalized) "Classé par ton algorithme maison, selon ce que tu aimes"
-            else "Aime des vidéos et des chaînes ♥ pour personnaliser ce fil", 13, muted).apply {
-            setPadding(0, 0, 0, dp(6))
-        })
+        // Pas de titre : le fil commence directement par la bande des chaînes (tirer vers le bas pour actualiser).
         favouriteStrip(body)
         val shelf = column()
         body.addView(shelf)
@@ -505,7 +488,7 @@ class MainActivity : Activity() {
         val liked = library.likedChannels().map { Channel(it.id, it.name) }
         val all = (liked + library.channels()).distinctBy(Channel::id)
         if (all.isEmpty()) return
-        val strip = row().apply { setPadding(0, dp(6), 0, dp(10)); gravity = Gravity.TOP }
+        val strip = row().apply { setPadding(0, dp(2), 0, dp(8)); gravity = Gravity.TOP }
         all.take(30).forEach { channel ->
             val cell = column().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -521,16 +504,31 @@ class MainActivity : Activity() {
                     else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(getColor(R.color.line)) }
                 setPadding(dp(2), dp(2), dp(2), dp(2))
             }
-            ring.addView(avatar(channel.id, channel.name, 58, clickable = false), FrameLayout.LayoutParams(dp(58), dp(58)))
-            cell.addView(ring, LinearLayout.LayoutParams(dp(62), dp(62)))
+            ring.addView(avatar(channel.id, channel.name, 46, clickable = false), FrameLayout.LayoutParams(dp(46), dp(46)))
+            cell.addView(ring, LinearLayout.LayoutParams(dp(50), dp(50)))
             cell.addView(label(channel.name, 11, textColor).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
-                setPadding(0, dp(4), 0, 0)
-            }, LinearLayout.LayoutParams(dp(68), -2))
+                setPadding(0, dp(3), 0, 0)
+            }, LinearLayout.LayoutParams(dp(58), -2))
             strip.addView(cell)
         }
+        // Dernière pastille : la liste complète des abonnements.
+        strip.addView(column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), 0, dp(4), 0)
+            isFocusable = true
+            contentDescription = "Voir tous mes abonnements"
+            background = ripple(Color.TRANSPARENT, 14)
+            setOnClickListener { channelsTab = 0; show(Screen.CHANNELS) }
+            addView(FrameLayout(context).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
+                addView(icon(Glyph.CHEVRON, accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(dp(50), dp(50)))
+            addView(label("Tout voir", 11, accent, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) },
+                LinearLayout.LayoutParams(dp(58), -2))
+        })
         parent.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(strip)
@@ -664,7 +662,7 @@ class MainActivity : Activity() {
                 setOnClickListener { openChannel(channel) }
             }
             box.addView(tile)
-            tile.addView(avatar(profile.id, profile.name, 52, clickable = false), LinearLayout.LayoutParams(dp(52), dp(52)))
+            tile.addView(avatar(profile.id, profile.name, 44, clickable = false), LinearLayout.LayoutParams(dp(44), dp(44)))
             val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
             copy.addView(label(profile.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
             val details = listOfNotNull(profile.handle.ifBlank { null },
@@ -1101,7 +1099,7 @@ class MainActivity : Activity() {
             account.message?.let { content.addView(label(it, 14, muted).apply { setPadding(0, dp(6), 0, 0) }) }
             accountDetail(content)
         } else {
-            actions.addView(button("Mes abonnements", true, Glyph.CHANNELS) { show(Screen.CHANNELS) },
+            actions.addView(button("Mes abonnements", true, Glyph.CHANNELS) { channelsTab = 2; show(Screen.CHANNELS) },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), dp(10), dp(4)) })
             // Déconnexion : bouton rond compact avec confirmation, pour ne pas casser la mise en page.
             actions.addView(FrameLayout(this).apply {
@@ -1200,19 +1198,89 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
+    private var channelsTab = 0
+    private var channelsSort = 0
+
+    /** Abonnements : onglets Mes abonnements / Chaînes aimées / YouTube, tri, filtre et désabonnement direct. */
     private fun channels() {
-        val head = row().apply { setPadding(0, dp(6), 0, dp(4)) }
-        head.addView(label("Mes chaînes", 24, textColor, true).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) },
-            LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(button("Ajouter", true, Glyph.PLUS) { addChannel() })
+        val followed = library.channels()
+        val loved = library.likedChannels()
+        val tabs = mutableListOf("Abonnements · ${followed.size}", "♥ Aimées · ${loved.size}")
+        if (account.profile != null) tabs += "YouTube"
+        if (channelsTab >= tabs.size) channelsTab = 0
+        segmented(tabs, channelsTab) { channelsTab = it; show(Screen.CHANNELS) }
+        when (channelsTab) {
+            0 -> subscriptions(followed)
+            1 -> {
+                if (loved.isEmpty()) empty(body, Glyph.HEART, "Touche ♥ sur une chaîne pour la retrouver ici.")
+                loved.forEach { channelRow(body, Channel(it.id, it.name)) }
+            }
+            else -> youtubeSubscriptions()
+        }
+    }
+
+    private fun subscriptions(followed: List<Channel>) {
+        val head = row().apply { setPadding(0, dp(2), 0, dp(2)) }
+        head.addView(chip("Récents", channelsSort == 0) { channelsSort = 0; show(Screen.CHANNELS) })
+        head.addView(chip("A → Z", channelsSort == 1) { channelsSort = 1; show(Screen.CHANNELS) })
+        head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        head.addView(button("Ajouter", true, Glyph.PLUS) { addChannel() }.apply { minHeight = dp(40); minimumHeight = dp(40) })
         body.addView(head)
-        val mine = (library.likedChannels().map { Channel(it.id, it.name) } + library.channels()).distinctBy(Channel::id)
-        if (mine.isEmpty()) empty(body, Glyph.CHANNELS, "Ajoute une chaîne ou touche ♥ sur une chaîne pour la retrouver ici.")
-        mine.forEach { channelRow(body, it) }
+        if (followed.isEmpty()) {
+            empty(body, Glyph.CHANNELS, "Tu n’es abonné à aucune chaîne dans DigTube. Ajoute-en une, ou cherche un @pseudo et touche S’abonner.")
+        } else {
+            val ordered = if (channelsSort == 1) followed.sortedBy { it.name.lowercase(Locale.FRENCH) } else followed.reversed()
+            val rows = mutableListOf<Pair<String, View>>()
+            if (ordered.size > 8) {
+                // Filtre instantané : masque les lignes sans reconstruire la page (le clavier reste ouvert).
+                val filter = input("Filtrer mes ${ordered.size} abonnements")
+                filter.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                    override fun afterTextChanged(s: android.text.Editable?) {
+                        val term = s?.toString().orEmpty().trim().lowercase(Locale.FRENCH)
+                        rows.forEach { (name, view) -> view.visibility = if (term.isEmpty() || term in name) View.VISIBLE else View.GONE }
+                    }
+                })
+                body.addView(filter)
+            }
+            ordered.forEach { channel ->
+                val line = row().apply {
+                    setPadding(dp(4), dp(5), 0, dp(5))
+                    background = ripple(Color.TRANSPARENT, 16)
+                    isFocusable = true
+                    setOnClickListener { openChannel(channel) }
+                }
+                line.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
+                val copy = column().apply { setPadding(dp(12), 0, dp(6), 0) }
+                copy.addView(label(channel.name, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                if (library.isChannelLiked(channel.id)) copy.addView(label("♥ Aimée", 12, heart))
+                line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(label("Abonné ✓", 13, textColor, true).apply {
+                    gravity = Gravity.CENTER
+                    minHeight = dp(34)
+                    setPadding(dp(12), 0, dp(12), 0)
+                    background = ripple(surface, 17)
+                    isFocusable = true
+                    contentDescription = "Se désabonner de ${channel.name}"
+                    setOnClickListener {
+                        AlertDialog.Builder(this@MainActivity).setTitle("Se désabonner de ${channel.name} ?")
+                            .setMessage("La chaîne ne sera plus dans ton fil. Tu pourras t’y réabonner depuis sa page ou la recherche.")
+                            .setNegativeButton("Annuler", null)
+                            .setPositiveButton("Se désabonner") { _, _ ->
+                                library.unfollow(channel.id)
+                                feedCache = null
+                                notice("Désabonné de ${channel.name}.")
+                                show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+                            }.show()
+                    }
+                })
+                body.addView(line, LinearLayout.LayoutParams(-1, -2))
+                rows += channel.name.lowercase(Locale.FRENCH) to line
+            }
+        }
         gap(body)
         suggestions()
-        gap(body)
-        youtubeSubscriptions()
     }
 
     /** Ligne de chaîne : image de profil et nom cliquables, cœur et bouton Suivre. */
@@ -1223,9 +1291,9 @@ class MainActivity : Activity() {
             isFocusable = true
             setOnClickListener { openChannel(channel) }
         }
-        line.addView(avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
+        line.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
-        copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(channel.name, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         val state = listOfNotNull(
             "♥ Aimée".takeIf { library.isChannelLiked(channel.id) },
             "Suivie".takeIf { library.channels().any { it.id == channel.id } },
