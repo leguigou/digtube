@@ -16,8 +16,15 @@ internal class FeedPreview(
     private val createPlayer: (Video, (Boolean) -> Unit) -> WebView,
     private val loadPlayer: (WebView, Video) -> Unit
 ) {
-    private data class Candidate(val video: Video, val cover: FrameLayout, val renderSound: (Boolean?) -> Unit)
-    private data class Playback(val candidate: Candidate, val web: WebView, val foreground: Drawable?, var muted: Boolean = true)
+    data class Controls(val muted: Boolean = true, val captions: Boolean = false)
+
+    private data class Candidate(val video: Video, val cover: FrameLayout, val renderControls: (Controls?) -> Unit)
+    private data class Playback(
+        val candidate: Candidate,
+        val web: WebView,
+        val foreground: Drawable?,
+        var controls: Controls = Controls()
+    )
 
     private val handler = Handler(Looper.getMainLooper())
     private val candidates = linkedMapOf<FrameLayout, Candidate>()
@@ -47,9 +54,9 @@ internal class FeedPreview(
         scroll.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
     }
 
-    fun register(cover: FrameLayout, video: Video, renderSound: (Boolean?) -> Unit) {
+    fun register(cover: FrameLayout, video: Video, renderControls: (Controls?) -> Unit) {
         if (feed == null) return
-        candidates[cover] = Candidate(video, cover, renderSound)
+        candidates[cover] = Candidate(video, cover, renderControls)
         cover.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) = Unit
 
@@ -109,11 +116,25 @@ internal class FeedPreview(
 
     fun toggleSound(cover: FrameLayout) {
         val current = playing?.takeIf { it.candidate.cover === cover } ?: return
-        val muted = !current.muted
+        val muted = !current.controls.muted
         current.web.evaluateJavascript("window.digtubePreviewMute && window.digtubePreviewMute($muted)") { value ->
             if (playing === current && value == "true") {
-                current.muted = muted
-                current.candidate.renderSound(muted)
+                current.controls = current.controls.copy(muted = muted)
+                current.candidate.renderControls(current.controls)
+            }
+        }
+    }
+
+    fun toggleCaptions(cover: FrameLayout, unavailable: () -> Unit) {
+        val current = playing?.takeIf { it.candidate.cover === cover } ?: return
+        val enabled = !current.controls.captions
+        current.web.evaluateJavascript("window.digtubePreviewCaptions && window.digtubePreviewCaptions($enabled)") { value ->
+            if (playing !== current) return@evaluateJavascript
+            if (value == "true") {
+                current.controls = current.controls.copy(captions = enabled)
+                current.candidate.renderControls(current.controls)
+            } else {
+                unavailable()
             }
         }
     }
@@ -167,7 +188,7 @@ internal class FeedPreview(
         web = createPlayer(candidate.video) { active ->
             handler.post {
                 val current = playing?.takeIf { it.web === web } ?: return@post
-                if (active) candidate.renderSound(current.muted)
+                if (active) candidate.renderControls(current.controls)
                 else if (opening == null) stop()
             }
         }
@@ -184,7 +205,7 @@ internal class FeedPreview(
     private fun stop() {
         val current = playing ?: return
         playing = null
-        current.candidate.renderSound(null)
+        current.candidate.renderControls(null)
         current.candidate.cover.removeView(current.web)
         current.candidate.cover.foreground = current.foreground
         current.web.destroy()
