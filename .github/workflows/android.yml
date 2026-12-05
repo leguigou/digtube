@@ -17,10 +17,37 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.mode.outputs.release }}
+      tag: ${{ steps.mode.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Publication : sur un tag vX.Y.Z, ou automatiquement quand main reçoit un versionName
+      # qui n’a pas encore de tag. Dans ce second cas, la release GitHub crée le tag.
+      - name: Choisir entre test et publication
+        id: mode
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^[[:space:]]*versionName = "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts)
+          test -n "$version"
+          release=false
+          tag=""
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            release=true
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+              echo "La version $version est déjà publiée : compilation de test seulement."
+            else
+              release=true
+              tag="v$version"
+              echo "Nouvelle version $version sur main : publication de $tag."
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -32,14 +59,15 @@ jobs:
             sdkmanager "platforms;android-35" "build-tools;35.0.0"
           fi
       - name: Compiler l’APK de débogage
-        if: github.ref_type != 'tag'
+        if: steps.mode.outputs.release != 'true'
         run: |
           ./gradlew --no-daemon :app:lintDebug :app:assembleDebug
           mkdir -p out
           cp app/build/outputs/apk/debug/app-debug.apk out/DigTube-debug.apk
       - name: Compiler et signer l’APK de publication
-        if: github.ref_type == 'tag'
+        if: steps.mode.outputs.release == 'true'
         env:
+          RELEASE_TAG: ${{ steps.mode.outputs.tag }}
           KEYSTORE_BASE64: ${{ secrets.DIGTUBE_RELEASE_KEYSTORE_BASE64 }}
           DIGTUBE_RELEASE_STORE_PASSWORD: ${{ secrets.DIGTUBE_RELEASE_STORE_PASSWORD }}
         run: |
@@ -55,7 +83,7 @@ jobs:
           package=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n '1p')
           code=$(sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" <<< "$package")
           version=$(sed -nE "s/.*versionName='([0-9]+\.[0-9]+\.[0-9]+)'.*/\1/p" <<< "$package")
-          if [[ -z "$code" || -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
+          if [[ -z "$code" || -z "$version" || "$RELEASE_TAG" != "v$version" ]]; then
             echo "::error::Le tag doit correspondre à la version de l’APK (v$version)."
             exit 1
           fi
@@ -78,7 +106,7 @@ jobs:
           retention-days: 14
 
   publish:
-    if: github.ref_type == 'tag'
+    if: needs.build.outputs.release == 'true'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -91,6 +119,7 @@ jobs:
       - name: Publier l’APK sur le dépôt DigTube et GitHub
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
           APK_HUB_URL: ${{ vars.APK_HUB_URL }}
           APK_HUB_TOKEN: ${{ secrets.APK_HUB_TOKEN }}
         run: |
@@ -105,11 +134,11 @@ jobs:
           sha=$(jq -er '.sha256' out/version.json)
           size=$(jq -er '.size' out/version.json)
           asset="DigTube-$version.apk"
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
           echo "$sha  out/$asset" | sha256sum --check
 
           existing_release=false
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets > out/existing-release.json 2>/dev/null; then
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets > out/existing-release.json 2>/dev/null; then
             jq -e --arg asset "$asset" --arg digest "sha256:$sha" \
               '.assets | any(.name == $asset and .digest == $digest)' out/existing-release.json >/dev/null
             existing_release=true
@@ -142,13 +171,13 @@ jobs:
               -H "X-Admin-Token: $APK_HUB_TOKEN" \
               -H "X-Filename: digtube-$version.apk" \
               -H "X-Version: $version ($code)" \
-              -H "X-Note: $GITHUB_REF_NAME · release GitHub" "$hub/apk/upload" > /dev/null
+              -H "X-Note: $RELEASE_TAG · release GitHub" "$hub/apk/upload" > /dev/null
           fi
           curl -fsS --max-time 25 "$hub/apk/latest.json" | matches_depot >/dev/null
           curl -fsS --max-time 120 "$hub/apk/latest.apk" -o out/depot.apk
           echo "$sha  out/depot.apk" | sha256sum --check
 
           if [[ "$existing_release" == false ]]; then
-            gh release create "$GITHUB_REF_NAME" "out/$asset" --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --title "DigTube $version" --generate-notes
+            gh release create "$RELEASE_TAG" "out/$asset" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "DigTube $version" --generate-notes
           fi
