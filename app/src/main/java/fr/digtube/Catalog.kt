@@ -766,10 +766,7 @@ class Catalog(private val key: String) {
     fun posts(id: String): List<Post> {
         require(YouTubeLinks.isChannelId(id))
         val page = publicPage("https://www.youtube.com/channel/$id/posts?hl=fr", limit = 4_000_000)
-        val marker = page.indexOf("ytInitialData = ").takeIf { it >= 0 }?.plus(16)
-            ?: page.indexOf("\"ytInitialData\"] = ").takeIf { it >= 0 }?.plus(19)
-            ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
-        val data = org.json.JSONTokener(page.substring(marker)).nextValue() as? JSONObject
+        val data = initialPageData(page)
             ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
         val found = mutableListOf<JSONObject>()
         fun walk(node: Any?) {
@@ -783,6 +780,25 @@ class Catalog(private val key: String) {
         }
         walk(data)
         return found.distinctBy { it.optString("postId") }.map(::post)
+    }
+
+    private fun initialPageData(page: String): JSONObject? {
+        val assignment = Regex("""(?:\bvar\s+ytInitialData|\bwindow\s*\[\s*["']ytInitialData["']\s*])\s*=\s*(?=[{'"])""")
+        val value = assignment.find(page)?.let { page.substring(it.range.last + 1) } ?: return null
+        return try {
+            if (value.startsWith("{")) {
+                org.json.JSONTokener(value).nextValue() as? JSONObject
+            } else {
+                // La page mobile enveloppe son JSON dans une chaîne JavaScript avec des échappements \xNN.
+                val escapes = Regex("""\\(?:x([a-fA-F0-9]{2})|[\s\S])""")
+                val normalized = escapes.replace(value) { escape ->
+                    escape.groups[1]?.let { "\\u00${it.value}" } ?: escape.value
+                }
+                (org.json.JSONTokener(normalized).nextValue() as? String)?.let(::JSONObject)
+            }
+        } catch (_: org.json.JSONException) {
+            null
+        }
     }
 
     private fun post(item: JSONObject): Post {
