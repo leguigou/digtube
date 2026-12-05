@@ -39,6 +39,19 @@ data class ChannelProfile(
     val channel get() = Channel(id, name.ifBlank { id })
 }
 
+/** Publication de l’onglet Posts d’une chaîne (texte, images numérotées, vidéo jointe). */
+data class Post(
+    val id: String,
+    val author: String,
+    val authorAvatar: String,
+    val text: String,
+    val published: String,
+    val likes: String,
+    val comments: String,
+    val images: List<String>,
+    val videoId: String?
+)
+
 data class Playlist(val id: String, val title: String, val thumbnail: String, val count: Long?)
 
 enum class ChannelSort(val label: String) { RECENT("Les plus récentes"), POPULAR("Populaires"), OLDEST("Les plus anciennes") }
@@ -525,7 +538,66 @@ class Catalog(private val key: String) {
             ?.optString("url")?.takeIf { it.startsWith("https://") }.orEmpty()
     }
 
-    private fun publicPage(url: String): String {
+    /**
+     * Posts de la chaîne lus dans la page publique youtube.com/channel/…/posts.
+     * L’API officielle ne les fournit pas : cette lecture peut cesser de fonctionner si YouTube modifie sa page.
+     * Seule la première page de publications est disponible.
+     */
+    fun posts(id: String): List<Post> {
+        require(YouTubeLinks.isChannelId(id))
+        val page = publicPage("https://www.youtube.com/channel/$id/posts?hl=fr", limit = 4_000_000)
+        val marker = page.indexOf("ytInitialData = ").takeIf { it >= 0 }?.plus(16)
+            ?: page.indexOf("\"ytInitialData\"] = ").takeIf { it >= 0 }?.plus(19)
+            ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
+        val data = org.json.JSONTokener(page.substring(marker)).nextValue() as? JSONObject
+            ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
+        val found = mutableListOf<JSONObject>()
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> node.keys().forEach { key ->
+                    val child = node.opt(key)
+                    if (key == "backstagePostRenderer" && child is JSONObject) found += child else walk(child)
+                }
+                is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+        walk(data)
+        return found.distinctBy { it.optString("postId") }.map(::post)
+    }
+
+    private fun post(item: JSONObject): Post {
+        fun text(node: JSONObject?): String = node?.optString("simpleText")?.ifBlank { null }
+            ?: node?.optJSONArray("runs")?.let { runs -> (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() } }
+            ?: ""
+        fun best(node: JSONObject?): String {
+            val thumbs = node?.optJSONArray("thumbnails") ?: return ""
+            val url = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+            return if (url.startsWith("//")) "https:$url" else url.takeIf { it.startsWith("https://") }.orEmpty()
+        }
+        val attachment = item.optJSONObject("backstageAttachment")
+        val images = mutableListOf<String>()
+        attachment?.optJSONObject("backstageImageRenderer")?.let { images += best(it.optJSONObject("image")) }
+        attachment?.optJSONObject("postMultiImageRenderer")?.optJSONArray("images")?.let { list ->
+            for (i in 0 until list.length()) {
+                images += best(list.optJSONObject(i)?.optJSONObject("backstageImageRenderer")?.optJSONObject("image"))
+            }
+        }
+        val comments = item.optJSONObject("actionButtons")?.optJSONObject("commentActionButtonsRenderer")
+            ?.optJSONObject("replyButton")?.optJSONObject("buttonRenderer")
+        return Post(
+            id = item.optString("postId"),
+            author = text(item.optJSONObject("authorText")),
+            authorAvatar = best(item.optJSONObject("authorThumbnail")),
+            text = text(item.optJSONObject("contentText")),
+            published = text(item.optJSONObject("publishedTimeText")),
+            likes = text(item.optJSONObject("voteCount")),
+            comments = text(comments?.optJSONObject("text")),
+            images = images.filter(String::isNotBlank),
+            videoId = attachment?.optJSONObject("videoRenderer")?.optString("videoId")?.takeIf(YouTubeLinks::isVideoId)
+        )
+    }
+
+    private fun publicPage(url: String, limit: Int = 1_500_000): String {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8_000
         connection.readTimeout = 10_000
@@ -535,7 +607,7 @@ class Catalog(private val key: String) {
         try {
             if (connection.responseCode !in 200..299) throw GoogleHttpFailure(connection.responseCode)
             return connection.inputStream.use { stream ->
-                val buffer = ByteArray(1_500_000)
+                val buffer = ByteArray(limit)
                 var total = 0
                 while (total < buffer.size) {
                     val count = stream.read(buffer, total, buffer.size - total)

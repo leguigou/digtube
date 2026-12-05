@@ -16,7 +16,7 @@ import android.widget.LinearLayout
  */
 internal class ChannelPage(private val a: MainActivity) {
     private companion object {
-        val TABS = listOf("Accueil", "Vidéos", "Shorts", "En direct", "Playlists", "Recherche")
+        val TABS = listOf("Accueil", "Vidéos", "Shorts", "En direct", "Playlists", "Posts", "Recherche")
     }
 
     private var channel = Channel("", "")
@@ -33,6 +33,8 @@ internal class ChannelPage(private val a: MainActivity) {
     private var playlist: Playlist? = null
     private var live: Pair<List<Video>, List<Video>>? = null
     private var query = ""
+    private var posts: List<Post>? = null
+    private val openedPosts = HashSet<String>()
 
     private var header: LinearLayout? = null
     private var tabSlot: LinearLayout? = null
@@ -56,6 +58,8 @@ internal class ChannelPage(private val a: MainActivity) {
         playlist = null
         live = null
         query = ""
+        posts = null
+        openedPosts.clear()
     }
 
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
@@ -169,6 +173,7 @@ internal class ChannelPage(private val a: MainActivity) {
             2 -> shorts(box)
             3 -> lives(box)
             4 -> lists(box)
+            5 -> posts(box)
             else -> search(box)
         }
     }
@@ -336,6 +341,184 @@ internal class ChannelPage(private val a: MainActivity) {
         copy.addView(a.label("Voir la playlist", 12, a.accent, true).apply { setPadding(0, a.dp(4), 0, 0) })
         line.addView(copy, LinearLayout.LayoutParams(0, -2, .55f))
         box.addView(line, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun posts(box: LinearLayout) {
+        val data = posts
+        if (data == null) {
+            val key = "posts"
+            errors[key]?.let { error ->
+                a.empty(box, Glyph.CLOSE, error)
+                box.addView(a.button("Réessayer", glyph = Glyph.HISTORY) { errors.remove(key); renderContent() })
+                return
+            }
+            if (key !in loading) {
+                loading += key
+                val catalog = Catalog(a.library.apiKey)
+                val id = channel.id
+                a.loadQuietly({ catalog.posts(id) }, failed = { failure ->
+                    loading -= key
+                    errors[key] = failure.message?.takeIf { failure is IllegalStateException }
+                        ?: "Les posts n’ont pas pu être chargés. Vérifie ta connexion."
+                    if (id == channel.id && tab == 5) renderContent()
+                }) { found ->
+                    loading -= key
+                    if (id != channel.id) return@loadQuietly
+                    posts = found
+                    if (tab == 5) renderContent()
+                }
+            }
+            return loadingLabel(box, "Chargement des posts…")
+        }
+        if (data.isEmpty()) a.empty(box, Glyph.LIST, "Aucun post public sur cette chaîne.")
+        data.forEach { postCard(box, it) }
+        if (data.isNotEmpty()) {
+            box.addView(a.label("Les posts plus anciens sont visibles sur YouTube.", 12, a.muted).apply { setPadding(0, a.dp(8), 0, 0) })
+            box.addView(a.button("Voir tous les posts sur YouTube", glyph = Glyph.EXTERNAL) {
+                a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}/posts"))
+            })
+        }
+    }
+
+    private fun postCard(box: LinearLayout, post: Post) {
+        val card = a.column().apply { setPadding(0, a.dp(14), 0, a.dp(10)) }
+        val head = a.row()
+        if (post.authorAvatar.isNotBlank()) a.rememberAvatar(channel.id, post.authorAvatar)
+        head.addView(a.avatar(channel.id, post.author.ifBlank { title }, 42, clickable = false), LinearLayout.LayoutParams(a.dp(42), a.dp(42)))
+        val names = a.column().apply { setPadding(a.dp(12), 0, 0, 0) }
+        names.addView(a.label(post.author.ifBlank { title }, 15, a.textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        if (post.published.isNotBlank()) names.addView(a.label(post.published, 13, a.muted))
+        head.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+        val menu = a.iconButton(Glyph.MORE, "Options du post")
+        val link = "https://www.youtube.com/post/${post.id}"
+        menu.setOnClickListener {
+            a.popup(menu, listOf("Partager" to { a.shareText(link) }, "Ouvrir sur YouTube" to { a.browse(Uri.parse(link)) }))
+        }
+        head.addView(menu)
+        card.addView(head)
+        if (post.text.isNotBlank()) {
+            val open = post.id in openedPosts
+            val text = a.label(post.text.trim(), 15, a.textColor).apply {
+                maxLines = if (open) 200 else 3
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, a.dp(10), 0, 0)
+                setLineSpacing(0f, 1.1f)
+            }
+            card.addView(text)
+            if (post.text.length > 140 || post.text.count { it == '\n' } > 2) {
+                card.addView(a.label(if (open) "Réduire" else "…Lire la suite", 14, a.textColor, true).apply {
+                    setPadding(0, a.dp(2), 0, 0)
+                    gravity = Gravity.END
+                    setOnClickListener {
+                        if (!openedPosts.add(post.id)) openedPosts.remove(post.id)
+                        val opened = post.id in openedPosts
+                        text.maxLines = if (opened) 200 else 3
+                        this.text = if (opened) "Réduire" else "…Lire la suite"
+                    }
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        if (post.images.isNotEmpty()) {
+            card.addView(carousel(post.images, fullscreen = false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12) })
+        }
+        post.videoId?.let { id ->
+            val video = Video(id)
+            a.compactRow(card, video, MainActivity.Screen.CHANNEL, showChannel = true)
+        }
+        val stats = a.row().apply { setPadding(0, a.dp(8), 0, 0) }
+        if (post.likes.isNotBlank()) stats.addView(stat("👍 ${post.likes}"))
+        if (post.comments.isNotBlank()) stats.addView(stat("💬 ${post.comments}"))
+        stats.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
+        stats.addView(a.iconButton(Glyph.SHARE, "Partager le post") { a.shareText(link) })
+        card.addView(stats)
+        box.addView(card)
+        box.addView(a.rule())
+    }
+
+    private fun stat(text: String) = a.label(text, 14, a.textColor, true).apply {
+        setPadding(a.dp(4), 0, a.dp(18), 0)
+    }
+
+    /**
+     * Images défilables une par une, avec le numéro « 1/10 » en haut à droite.
+     * En mode carte, la suivante dépasse légèrement pour inviter à faire défiler ; un toucher ouvre le plein écran.
+     */
+    private fun carousel(images: List<String>, fullscreen: Boolean, start: Int = 0): View {
+        val strip = a.row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val scroller = object : HorizontalScrollView(a) {
+            var pageWidth = 0
+            fun settle() {
+                if (pageWidth == 0) return
+                val page = ((scrollX + pageWidth / 2) / pageWidth).coerceIn(0, images.lastIndex)
+                smoothScrollTo(page * pageWidth, 0)
+            }
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+                val handled = super.onTouchEvent(event)
+                if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                    post { settle() }
+                }
+                return handled
+            }
+            override fun fling(velocityX: Int) {
+                if (pageWidth == 0) return super.fling(velocityX)
+                val current = ((scrollX + pageWidth / 2) / pageWidth)
+                val target = (current + when { velocityX > 600 -> 1; velocityX < -600 -> -1; else -> 0 }).coerceIn(0, images.lastIndex)
+                smoothScrollTo(target * pageWidth, 0)
+            }
+        }
+        scroller.isHorizontalScrollBarEnabled = false
+        scroller.overScrollMode = View.OVER_SCROLL_NEVER
+        scroller.addView(strip)
+        scroller.addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
+            val width = right - left
+            if (width == 0 || width == oldRight - oldLeft && strip.childCount == images.size) return@addOnLayoutChangeListener
+            val gap = a.dp(10)
+            val tile = if (fullscreen || images.size == 1) width else width - a.dp(36)
+            scroller.pageWidth = tile + if (fullscreen || images.size == 1) 0 else gap
+            view.post {
+                strip.removeAllViews()
+                images.forEachIndexed { index, url ->
+                    val frame = FrameLayout(a).apply {
+                        if (!fullscreen) {
+                            background = a.rounded(a.surface, 18)
+                            clipToOutline = true
+                        }
+                        isFocusable = true
+                        contentDescription = "Image ${index + 1} sur ${images.size}"
+                        if (!fullscreen) setOnClickListener { viewer(images, index) }
+                    }
+                    frame.addView(a.image(url).apply {
+                        if (fullscreen) scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                    }, FrameLayout.LayoutParams(-1, -1))
+                    if (images.size > 1) {
+                        frame.addView(a.label("${index + 1}/${images.size}", 13, Color.WHITE, true).apply {
+                            background = a.rounded(0xb30b0c12.toInt(), 14)
+                            setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4))
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                            setMargins(0, a.dp(if (fullscreen) 56 else 12), a.dp(12), 0)
+                        })
+                    }
+                    val height = if (fullscreen) scroller.height else tile
+                    strip.addView(frame, LinearLayout.LayoutParams(tile, height).apply {
+                        if (!fullscreen && index < images.lastIndex) marginEnd = gap
+                    })
+                }
+                if (start > 0) scroller.post { scroller.scrollTo(start * scroller.pageWidth, 0) }
+            }
+        }
+        return scroller
+    }
+
+    /** Visionneuse plein écran sur fond noir, images défilables. */
+    private fun viewer(images: List<String>, index: Int) {
+        val dialog = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
+        root.addView(carousel(images, fullscreen = true, start = index), FrameLayout.LayoutParams(-1, -1))
+        root.addView(a.iconButton(Glyph.CLOSE, "Fermer", Color.WHITE) { dialog.dismiss() },
+            FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(8), a.dp(8), 0, 0) })
+        dialog.setContentView(root)
+        dialog.show()
     }
 
     private fun search(box: LinearLayout) {
