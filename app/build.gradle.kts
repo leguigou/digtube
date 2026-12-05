@@ -2,15 +2,31 @@ plugins {
     id("com.android.application") version "8.9.2"
     id("org.jetbrains.kotlin.android") version "2.1.21"
 }
+val releaseKeystore = providers.environmentVariable("DIGTUBE_RELEASE_KEYSTORE")
+val releaseStorePassword = providers.environmentVariable("DIGTUBE_RELEASE_STORE_PASSWORD")
+
 android {
+    if (releaseKeystore.isPresent) {
+        val distribution = signingConfigs.create("distribution") {
+            storeFile = file(releaseKeystore.get())
+            storeType = "PKCS12"
+            storePassword = releaseStorePassword.get()
+            keyAlias = "digtube"
+            keyPassword = releaseStorePassword.get()
+        }
+        buildTypes.named("release") {
+            signingConfig = distribution
+        }
+    }
+
     namespace = "fr.digtube"
     compileSdk = 35
     defaultConfig {
         applicationId = "fr.digtube"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 4
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -18,3 +34,6 @@ android {
     }
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+dependencies {
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
+}

@@ -18,12 +18,14 @@ data class Video(
     val thumbnail: String = "",
     val published: String = "",
     val seconds: Long? = null,
-    val explicitShort: Boolean = false
+    val explicitShort: Boolean = false,
+    val views: Long? = null
 ) {
     val label get() = title.ifBlank { "Vidéo YouTube · $id" }
 }
 
 data class Channel(val id: String, val name: String)
+data class PublicComment(val author: String, val text: String)
 data class Page<T>(val items: List<T>, val next: String? = null)
 
 object YouTubeLinks {
@@ -166,6 +168,13 @@ class Catalog(private val key: String) {
                         "title" -> if (entry && video.title.isBlank()) video = video.copy(title = parser.nextText())
                         "name" -> if (entry) video = video.copy(channel = parser.nextText()) else feedName = parser.nextText()
                         "published" -> if (entry) video = video.copy(published = parser.nextText())
+                        "link" -> if (entry && parser.getAttributeValue(null, "rel") == "alternate") {
+                            val link = parser.getAttributeValue(null, "href").orEmpty()
+                            if (YouTubeLinks.video(link)?.explicitShort == true) video = video.copy(explicitShort = true)
+                        }
+                        "statistics" -> if (entry) {
+                            video = video.copy(views = parser.getAttributeValue(null, "views")?.toLongOrNull())
+                        }
                         "thumbnail" -> if (entry && video.thumbnail.isBlank()) {
                             video = video.copy(thumbnail = parser.getAttributeValue(null, "url").orEmpty())
                         }
@@ -181,7 +190,12 @@ class Catalog(private val key: String) {
     }
 
     fun uploads(id: String): List<Video> {
-        if (key.isBlank()) return feed(id).second
+        val publicFeed = runCatching { feed(id).second }
+        if (key.isBlank()) return publicFeed.getOrThrow()
+        publicFeed.getOrNull()?.let { published ->
+            val extras = runCatching { videos(published.map(Video::id)) }.getOrDefault(emptyList()).associateBy(Video::id)
+            return published.map { entry -> extras[entry.id]?.copy(explicitShort = entry.explicitShort) ?: entry }
+        }
         val channel = items(api("channels", "part" to "contentDetails", "id" to id)).firstOrNull()
             ?: error("Chaîne publique introuvable.")
         val playlist = channel.getJSONObject("contentDetails").getJSONObject("relatedPlaylists").getString("uploads")
@@ -202,7 +216,11 @@ class Catalog(private val key: String) {
     }
 
     fun details(video: Video): Video? {
-        if (key.isNotBlank()) return videos(listOf(video.id)).firstOrNull()
+        if (key.isNotBlank()) {
+            runCatching { videos(listOf(video.id)).firstOrNull() }.getOrNull()?.let {
+                return it.copy(explicitShort = video.explicitShort || it.explicitShort)
+            }
+        }
         val url = Uri.parse("https://www.youtube.com/oembed").buildUpon()
             .appendQueryParameter("format", "json")
             .appendQueryParameter("url", "https://www.youtube.com/watch?v=${video.id}")
@@ -211,14 +229,24 @@ class Catalog(private val key: String) {
             val data = JSONObject(stream.bufferedReader().readText())
             val channel = YouTubeLinks.channel(data.optString("author_url"))
             video.copy(title = data.optString("title"), channel = data.optString("author_name"),
-                channelId = channel?.takeIf { it.first == "id" }?.second ?: video.channelId)
+                channelId = channel?.takeIf { it.first == "id" }?.second ?: video.channelId,
+                thumbnail = data.optString("thumbnail_url").ifBlank { video.thumbnail })
         }
+    }
+
+    fun commentPreview(id: String): PublicComment? {
+        require(YouTubeLinks.isVideoId(id))
+        val response = api("commentThreads", "part" to "snippet", "videoId" to id,
+            "maxResults" to "1", "order" to "relevance", "textFormat" to "plainText")
+        val snippet = items(response).firstOrNull()?.getJSONObject("snippet")
+            ?.getJSONObject("topLevelComment")?.getJSONObject("snippet") ?: return null
+        return PublicComment(snippet.optString("authorDisplayName"), snippet.getString("textDisplay"))
     }
 
     fun videos(ids: List<String>): List<Video> {
         val valid = ids.filter(YouTubeLinks::isVideoId).distinct()
         val details = valid.chunked(50).flatMap { batch ->
-            items(api("videos", "part" to "snippet,contentDetails,status", "id" to batch.joinToString(",")))
+            items(api("videos", "part" to "snippet,contentDetails,status,statistics", "id" to batch.joinToString(",")))
                 .filter { it.optJSONObject("status")?.optBoolean("embeddable") == true }
                 .map(::video)
         }.associateBy(Video::id)
@@ -232,7 +260,8 @@ class Catalog(private val key: String) {
         val duration = item.optJSONObject("contentDetails")?.optString("duration").orEmpty()
         return Video(item.getString("id"), decodeEntities(snippet.getString("title")),
             decodeEntities(snippet.optString("channelTitle")), snippet.optString("channelId"), image,
-            snippet.optString("publishedAt"), runCatching { Duration.parse(duration).seconds }.getOrNull())
+            snippet.optString("publishedAt"), runCatching { Duration.parse(duration).seconds }.getOrNull(),
+            views = item.optJSONObject("statistics")?.optString("viewCount")?.toLongOrNull())
     }
 
     private fun api(endpoint: String, vararg args: Pair<String, String>): JSONObject {
@@ -250,15 +279,19 @@ class Catalog(private val key: String) {
         android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
 }
 
-fun <T> connect(url: String, key: String? = null, read: (java.io.InputStream) -> T): T {
+internal class GoogleHttpFailure(val status: Int) : IllegalStateException("YouTube a répondu avec le code $status.")
+
+fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
+                read: (java.io.InputStream) -> T): T {
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 8_000
     connection.readTimeout = 10_000
-    connection.instanceFollowRedirects = key == null
+    connection.instanceFollowRedirects = key == null && accessToken == null
     if (key != null) connection.setRequestProperty("X-Goog-Api-Key", key)
+    if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
     try {
         val status = connection.responseCode
-        if (status !in 200..299) error("YouTube a répondu avec le code $status.")
+        if (status !in 200..299) throw GoogleHttpFailure(status)
         return connection.inputStream.use(read)
     } finally {
         connection.disconnect()

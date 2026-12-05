@@ -1,0 +1,11 @@
+<resources>
+    <color name="ground">#FAF8F5</color>
+    <color name="surface">#F0EDE7</color>
+    <color name="ink">#1D2333</color>
+    <color name="muted">#545969</color>
+    <color name="accent">#3446A3</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="accent_surface">#E5E9FF</color>
+    <color name="line">#DCD9D3</color>
+    <bool name="light_bars">true</bool>
+</resources>

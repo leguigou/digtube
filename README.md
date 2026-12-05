@@ -2,11 +2,11 @@
 
 Application Android native en Kotlin. Android 11 (API 30) ou plus récent.
 
-- **Pour toi** affiche les dernières publications de tes chaînes suivies et de celles de tes vidéos aimées lorsque leur identifiant est disponible. Les J’aime sont privés et augmentent le rang des vidéos des chaînes correspondantes. Retirer un J’aime diminue cette préférence.
+- **Accueil** mélange les vidéos et les Shorts signalés par les flux publics des chaînes. Sans chaîne suivie ni préférence de chaîne, le fil Découverte présente les publications de NASA et Google for Developers. Les J’aime sont privés et augmentent le rang des vidéos des chaînes correspondantes. Retirer un J’aime diminue cette préférence.
 - **Chaînes** accepte un identifiant `UC…` ou un lien `youtube.com/channel/UC…`. Le flux public est disponible sans clé lorsque YouTube publie le flux RSS de la chaîne. Les liens `@nom` et la recherche par mots-clés utilisent une clé [YouTube Data API](https://developers.google.com/youtube/v3/getting-started), à saisir dans Réglages. Tu peux lire une vidéo publique intégrable à partir de son lien sans clé et sans connexion à un compte YouTube.
-- **Shorts** conserve les liens `youtube.com/shorts/…` ajoutés manuellement. Balaye verticalement ou utilise Précédent et Suivant. La recherche suggère des vidéos de trois minutes ou moins, car l’API publique ne fournit pas de filtre Shorts.
-- **Lecture** utilise [le lecteur intégré de YouTube](https://developers.google.com/youtube/iframe_api_reference). La qualité, la vitesse, le plein écran et les sous-titres dépendent des commandes que ce lecteur propose pour la vidéo et l’appareil.
-- **Atelier** ouvre un fichier vidéo local et décode chaque image par son index lorsque le format est pris en charge par Android. Le bouton Lire / Pause permet de reprendre la vidéo et de revenir à l’image proche de la position de lecture. Les boutons −1 et +1 parcourent les images décodées. L’export enregistre un seul PNG dans `Pictures/DigTube`.
+- **Shorts** rassemble les Shorts signalés par les chaînes et conserve les liens `youtube.com/shorts/…` ajoutés manuellement. Balaye verticalement ou utilise Précédent et Suivant. La recherche suggère des vidéos de trois minutes ou moins, car l’API publique ne fournit pas de filtre Shorts.
+- **Lecture** démarre à l’ouverture d’une vidéo intégrable et utilise [le lecteur intégré de YouTube](https://developers.google.com/youtube/iframe_api_reference). La qualité, la vitesse, le plein écran et les sous-titres dépendent des commandes que ce lecteur propose pour la vidéo et l’appareil. Un aperçu des commentaires publics est disponible avec une clé YouTube Data API quand la vidéo accepte les commentaires.
+- **Vous → Atelier image par image** ouvre un fichier vidéo local et décode chaque image par son index lorsque le format est pris en charge par Android. Le bouton Lire / Pause permet de reprendre la vidéo et de revenir à l’image proche de la position de lecture. Les boutons −1 et +1 parcourent les images décodées. L’export enregistre un seul PNG dans `Pictures/DigTube`.
 
 ## Compilation
 
@@ -17,6 +17,14 @@ Utilise Android SDK 35 et JDK 17 ou 21. Depuis ce dossier sous Windows :
 ```
 
 Gradle génère l’APK de débogage dans `app/build/outputs/apk/debug/`.
+
+Sur GitHub, [Android DigTube](https://github.com/leguigou/digtube/actions/workflows/android.yml) compile et vérifie l’application. Les exécutions de la branche `main` fournissent un APK de débogage. Un tag `vX.Y.Z` correspondant à `versionName` déclenche la publication d’un APK signé dans [Releases](https://github.com/leguigou/digtube/releases). Utilise les APK de Releases pour les mises à jour successives et pour configurer OAuth avec une signature stable.
+
+## Activer la connexion Google
+
+La rubrique **Vous → Compte YouTube** utilise l’autorisation Google Play Services. DigTube demande le périmètre OAuth `youtube.readonly` pour afficher ta chaîne et tes abonnements par pages. Tu peux suivre dans DigTube une chaîne de ce compte depuis l’onglet **Abonnements**. Les « J’aime » et les suivis DigTube restent locaux.
+
+Dans le projet [Google Cloud](https://console.cloud.google.com/), active **YouTube Data API v3** et configure le consentement OAuth. Si l’application OAuth est en mode test, ajoute le compte Google à la liste des utilisateurs de test. Crée un client OAuth de type **Android** avec le paquet `fr.digtube` et le SHA-1 de l’APK installé. Récupère l’empreinte de l’APK avec `apksigner verify --print-certs` ou consulte l’étape **Vérifier la signature de l’APK** de sa compilation GitHub. Les APK de débogage et de Releases utilisent des signatures distinctes. Le jeton d’accès reste en mémoire. La reconnexion demande un jeton à Google Play Services et la déconnexion efface le profil local. L’autorisation donne accès aux données YouTube sélectionnées via l’API. Le lecteur YouTube intégré garde sa propre session.
 
 ## Référence CleanTube
 
@@ -29,4 +37,4 @@ REA et JADX 0.7.1 ont inspecté l’APK CleanTube 12.1.1 (`com.sgebrelibanos.ade
 | `ev_8746cbfa3c633ce766e9393ab28ba8bef0aa67e7d8df6911295c3aadc3e9ce13` | JADX a produit un corps Java pour `MainActivity.onCreate`. Il installe la vue de l’activité et prévoit une vue de repli quand le composant Web est indisponible. |
 | `ev_e5de83098ffbbf9ec00c863d4ad6518b1e4a1a60efd7a0ca735158c6935aebe8` | JADX a produit un corps Java pour `CTView.onTouchEvent`, qui traite les actions tactiles et suit des pointeurs. |
 
-DigTube implémente les parcours demandés dans un projet Kotlin indépendant. L’analyse REA était statique et limitée aux déclarations et méthodes ci-dessus.
+DigTube implémente les parcours demandés dans un projet Kotlin indépendant. L’analyse REA était statique. Pour le parcours de compte, les ressources livrées par CleanTube relient l’enregistrement de vidéos et la gestion de l’historique à l’onglet YouTube. La décompilation de `SettingsActivity.onCreate` (`ev_9fc9d84f417f12a07c0a1dc1b57da0652759a8444eab1d99d708c6bde47ba8a8`) ne permet pas d’établir le mécanisme de connexion de CleanTube.
