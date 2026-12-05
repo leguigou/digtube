@@ -393,6 +393,12 @@ class Catalog(private val key: String) {
 
     val hasKey get() = key.isNotBlank()
 
+    /** Test de la clé : une requête minimale à YouTube Data API (1 unité de quota). */
+    fun testKey() {
+        check(key.isNotBlank()) { "Saisis une clé avant de la tester." }
+        api("videos", "part" to "id", "id" to "jNQXAC9IVRw")
+    }
+
     /** Profil complet avec la clé API ; sinon lecture des balises publiques de la page de la chaîne. */
     fun profile(id: String): ChannelProfile {
         require(YouTubeLinks.isChannelId(id))
@@ -684,10 +690,25 @@ private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHtt
         }
     }.getOrNull()
     val error = runCatching { org.json.JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
-    val reason = error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
+    // Le nouveau format d’erreur Google place la raison précise dans details[].reason (ex. API_KEY_ANDROID_APP_BLOCKED).
+    val details = error?.optJSONArray("details")
+    val detailReason = details?.let { list ->
+        (0 until list.length()).firstNotNullOfOrNull { list.optJSONObject(it)?.optString("reason")?.ifBlank { null } }
+    }
+    val reason = detailReason
+        ?: error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
         ?: error?.optString("status")?.ifBlank { null }
     val message = error?.optString("message")?.ifBlank { null }
     return GoogleHttpFailure(status, reason, message)
+}
+
+/**
+ * Identité Android envoyée avec la clé API : nécessaire quand la clé est restreinte
+ * aux applications Android (paquet + empreinte SHA-1 du certificat) dans Google Cloud.
+ */
+object AndroidIdentity {
+    @Volatile var packageName: String? = null
+    @Volatile var certSha1: String? = null
 }
 
 fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
@@ -696,7 +717,11 @@ fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
     connection.connectTimeout = 8_000
     connection.readTimeout = 10_000
     connection.instanceFollowRedirects = key == null && accessToken == null
-    if (key != null) connection.setRequestProperty("X-Goog-Api-Key", key)
+    if (key != null) {
+        connection.setRequestProperty("X-Goog-Api-Key", key)
+        AndroidIdentity.packageName?.let { connection.setRequestProperty("X-Android-Package", it) }
+        AndroidIdentity.certSha1?.let { connection.setRequestProperty("X-Android-Cert", it) }
+    }
     if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
     try {
         val status = connection.responseCode

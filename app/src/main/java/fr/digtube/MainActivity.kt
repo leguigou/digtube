@@ -103,6 +103,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         library = Library(this)
+        AndroidIdentity.packageName = packageName
+        AndroidIdentity.certSha1 = signingSha1()
         channelPage = ChannelPage(this)
         loadAvatarCache()
         updatePanel = UpdatePanel(this)
@@ -1287,20 +1289,35 @@ class MainActivity : Activity() {
                 val key = input("Clé API", library.apiKey)
                 key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 box.addView(key)
+                val result = column()
                 val actions = row()
                 actions.addView(button("Enregistrer", true, Glyph.CHECK) {
-                    library.apiKey = key.text.toString()
+                    val value = key.text.toString().trim()
+                    library.apiKey = value
                     feedCache = null
                     discoveryCache = null
                     query = ""; shortQuery = ""
                     searchResults = Page(emptyList()); shortResults = Page(emptyList())
-                    notice(if (library.apiKey.isBlank()) "Clé supprimée." else "Clé enregistrée.")
-                    openSettings()
+                    if (value.isBlank()) {
+                        notice("Clé supprimée.")
+                        showKeyResult(result, null)
+                    } else {
+                        testKey(value, result, saved = true)
+                    }
                 })
-                actions.addView(button("Documentation", glyph = Glyph.EXTERNAL) {
+                actions.addView(button("Tester la clé", glyph = Glyph.SPARK) {
+                    testKey(key.text.toString().trim(), result, saved = false)
+                })
+                box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(actions) })
+                box.addView(result)
+                box.addView(button("Documentation", glyph = Glyph.EXTERNAL) {
                     openExternal(Uri.parse("https://developers.google.com/youtube/v3/getting-started"))
                 })
-                box.addView(actions)
+                box.addView(label("Si ta clé est restreinte aux applications Android dans Google Cloud, autorise le paquet " +
+                    "$packageName avec l’empreinte SHA-1 ${signingSha1()?.chunked(2)?.joinToString(":") ?: "inconnue"}.", 12, muted).apply {
+                    setPadding(dp(4), dp(6), dp(4), 0)
+                    setTextIsSelectable(true)
+                })
             }
             SettingsPage.ERASE -> settingsCard(Glyph.TRASH, "Effacer mes J’aime", "Supprime l’historique des vidéos et des chaînes " +
                 "aimées sur ce téléphone. Pense à exporter tes données avant.") { box ->
@@ -1318,6 +1335,83 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    private data class KeyResult(val ok: Boolean, val title: String, val detail: String?)
+
+    /** Teste la clé saisie avec une requête minimale et affiche un verdict compréhensible. */
+    private fun testKey(value: String, result: LinearLayout, saved: Boolean) {
+        if (value.isBlank()) { showKeyResult(result, KeyResult(false, "Saisis une clé avant de la tester.", null)); return }
+        result.removeAllViews()
+        val waiting = row().apply { setPadding(dp(4), dp(10), 0, dp(4)) }
+        waiting.addView(android.widget.ProgressBar(this).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
+        }, LinearLayout.LayoutParams(dp(22), dp(22)))
+        waiting.addView(label(if (saved) "Clé enregistrée, test en cours…" else "Test en cours…", 14, muted).apply { setPadding(dp(10), 0, 0, 0) })
+        result.addView(waiting)
+        val catalog = Catalog(value)
+        loadQuietly({ catalog.testKey() }, failed = { error -> showKeyResult(result, keyVerdict(error, saved)) }) {
+            showKeyResult(result, KeyResult(true, if (saved) "Clé enregistrée et fonctionnelle." else "La clé fonctionne.",
+                "YouTube Data API a répondu correctement."))
+        }
+    }
+
+    private fun keyVerdict(error: Throwable, saved: Boolean): KeyResult {
+        val prefix = if (saved) "Clé enregistrée, mais elle ne fonctionne pas : " else ""
+        val failure = error as? GoogleHttpFailure
+        val technical = failure?.let { listOfNotNull("HTTP ${it.status}", it.reason, it.detail).joinToString(" · ") }
+            ?: "${error.javaClass.simpleName} : ${error.message ?: "sans message"}"
+        val reason = failure?.reason.orEmpty()
+        val message = failure?.detail.orEmpty()
+        val title = when {
+            failure == null -> "pas de connexion à YouTube. Vérifie le réseau et réessaie."
+            reason == "keyInvalid" || message.contains("API key not valid", true) || reason == "API_KEY_INVALID" ->
+                "la clé est invalide. Vérifie qu’elle est copiée en entier, sans espace."
+            reason in setOf("accessNotConfigured", "SERVICE_DISABLED") ->
+                "YouTube Data API v3 n’est pas activée dans le projet Google Cloud de cette clé."
+            reason in setOf("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "RATE_LIMIT_EXCEEDED") ->
+                "la clé est valide mais son quota du jour est épuisé. Il se renouvelle vers 9 h (minuit, heure du Pacifique)."
+            reason == "API_KEY_ANDROID_APP_BLOCKED" ->
+                "la clé est restreinte à d’autres applis Android. Ajoute DigTube avec le paquet et le SHA-1 indiqués ci-dessous."
+            reason in setOf("ipRefererBlocked", "API_KEY_HTTP_REFERRER_BLOCKED", "API_KEY_IP_ADDRESS_BLOCKED") ->
+                "la clé est restreinte aux sites web ou aux adresses IP. Choisis « Applications Android » ou « Aucune » dans ses restrictions."
+            reason == "API_KEY_SERVICE_BLOCKED" ->
+                "la clé n’autorise pas YouTube Data API v3. Ajoute cette API dans les restrictions de la clé."
+            failure.status == 403 -> "Google refuse l’accès avec cette clé. Vérifie ses restrictions dans Google Cloud."
+            else -> "YouTube a répondu avec une erreur inattendue."
+        }
+        return KeyResult(false, (prefix + title).replaceFirstChar { it.uppercase(Locale.FRENCH) }, technical)
+    }
+
+    private fun showKeyResult(result: LinearLayout, verdict: KeyResult?) {
+        result.removeAllViews()
+        verdict ?: return
+        val ink = if (verdict.ok) 0xff1e9e5a.toInt() else heart
+        val box = row().apply {
+            gravity = Gravity.TOP
+            background = rounded(if (verdict.ok) 0x1f1e9e5a else 0x1ff0306b, 16)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(icon(if (verdict.ok) Glyph.CHECK else Glyph.CLOSE, ink), LinearLayout.LayoutParams(dp(22), dp(22)))
+        val copy = column().apply { setPadding(dp(10), 0, 0, 0) }
+        copy.addView(label(verdict.title, 14, textColor, true))
+        verdict.detail?.let {
+            copy.addView(label(it, 12, muted).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        box.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        result.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, dp(4)) })
+        if (verdict.ok) pop(box)
+    }
+
+    /** Empreinte SHA-1 du certificat de l’APK, en hexadécimal majuscule sans séparateur. */
+    private fun signingSha1(): String? = runCatching {
+        val info = packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
+        java.security.MessageDigest.getInstance("SHA-1").digest(signer.toByteArray()).joinToString("") { "%02X".format(it) }
+    }.getOrNull()
 
     /** Menu des réglages : chaque rubrique avec un résumé de son état, visible d’un coup d’œil. */
     private fun settingsMenu() {
