@@ -2158,9 +2158,7 @@ class MainActivity : Activity() {
 
         content.addView(button("Tout vider", glyph = Glyph.TRASH) {
             AlertDialog.Builder(this).setTitle("Vider tous les caches ?")
-                .setMessage("${Space.label(total)} seront libérés. Les images et résultats se rechargeront au fil de la navigation.
-
-" +
+                .setMessage("${Space.label(total)} seront libérés. Les images et résultats se rechargeront au fil de la navigation.\n\n" +
                     "Tes J’aime, abonnements, historique, réglages et clés sont conservés.")
                 .setNegativeButton("Annuler", null)
                 .setPositiveButton("Tout vider") { _, _ ->
