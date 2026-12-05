@@ -652,11 +652,6 @@ internal class ChannelPage(private val a: MainActivity) {
     }
 
     private fun loadingLabel(box: LinearLayout, text: String) {
-        val line = a.row().apply { setPadding(0, a.dp(18), 0, a.dp(18)); gravity = Gravity.CENTER }
-        line.addView(android.widget.ProgressBar(a).apply {
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(a.accent)
-        }, LinearLayout.LayoutParams(a.dp(26), a.dp(26)))
-        line.addView(a.label(text, 14, a.muted).apply { setPadding(a.dp(10), 0, 0, 0) })
-        box.addView(line, LinearLayout.LayoutParams(-1, -2))
+        box.addView(a.funLoader(listOf(text, "On fouille la chaîne…", "Presque prêt…"), compact = true), LinearLayout.LayoutParams(-1, -2))
     }
 }
