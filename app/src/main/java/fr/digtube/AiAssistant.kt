@@ -165,6 +165,11 @@ internal object AiRecommendations {
             appendLine("Vidéos aimées (titre — chaîne) :")
             liked.filter { it.title.isNotBlank() }.take(40).forEach { appendLine("- ${it.title.take(110)} — ${it.channel}") }
         }
+        val disliked = library.disliked().filter { it.first.title.isNotBlank() }.take(20)
+        if (disliked.isNotEmpty()) {
+            appendLine("Vidéos marquées « pas pour moi » (à éviter, comme leurs sujets) :")
+            disliked.forEach { (video, _) -> appendLine("- ${video.title.take(110)} — ${video.channel}") }
+        }
         if (includeHistory) {
             val watched = library.watched().filter { it.video.title.isNotBlank() }.take(40)
             if (watched.isNotEmpty()) {

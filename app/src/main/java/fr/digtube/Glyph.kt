@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable
 
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
-    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT
+    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -138,6 +138,11 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 paint.style = Paint.Style.FILL
                 for (y in listOf(6f, 12f, 18f)) canvas.drawCircle(4.5f, y, 1.3f, paint)
                 paint.style = Paint.Style.STROKE
+            }
+            Glyph.DISLIKE -> {
+                // Pouce vers le bas : manchette à gauche, main et pouce vers le bas.
+                canvas.drawRoundRect(3f, 3.5f, 7f, 13.5f, 1.2f, 1.2f, paint)
+                path(7f, 13.5f, 10.5f, 20.5f, 12.3f, 20.5f, 12.3f, 15.5f, 18.2f, 15.5f, 20.4f, 13.4f, 19.2f, 4.8f, 17.6f, 3.5f, 7f, 3.5f)
             }
             Glyph.TRASH -> {
                 path(4f, 6.5f, 20f, 6.5f)
