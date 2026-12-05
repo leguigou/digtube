@@ -716,10 +716,12 @@ class MainActivity : Activity() {
 
         fun end() {
             footer.removeAllViews()
-            if (!laterShown && later.isNotEmpty()) {
+            val hidden = library.dislikedIds()
+            val remaining = later.filterNot { it.id in hidden }
+            if (!laterShown && remaining.isNotEmpty()) {
                 laterShown = true
-                sectionHeader(cards, "Déjà vues", "${later.size}", null)
-                later.take(20).forEach { card(cards, it, Screen.HOME, "Déjà vue") }
+                sectionHeader(cards, "Déjà vues", "${remaining.size}", null)
+                remaining.take(20).forEach { card(cards, it, Screen.HOME, "Déjà vue") }
             }
             footer.addView(column().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -741,10 +743,13 @@ class MainActivity : Activity() {
             if (loading || !list.isAttachedToWindow) return
             if (rendered < stream.size) {
                 val next = stream.subList(rendered, minOf(rendered + FEED_PAGE, stream.size)).toList()
-                next.forEachIndexed { offset, video -> put(cards, rendered + offset, video) }
+                val hidden = library.dislikedIds()
+                next.forEachIndexed { offset, video ->
+                    if (video.id !in hidden) put(cards, rendered + offset, video)
+                }
                 rendered += next.size
                 feedShown = maxOf(feedShown, rendered)
-                impress(next)
+                impress(next.filterNot { it.id in hidden })
                 return
             }
             if (feedExhausted) { end(); return }
@@ -781,7 +786,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     feedOlder.putAll(nextCursors)
-                    val batch = recommender.rank(found.distinctBy(Video::id).filter { video ->
+                    val batch = library.rank(found.distinctBy(Video::id).filter { video ->
                         !video.explicitShort && video.id !in watchedIds && video.id !in known
                     })
                     batch.forEach { knownVideos.put(it.id, it); known += it.id }
@@ -1768,7 +1773,6 @@ class MainActivity : Activity() {
         actions.addView(pillAction(Glyph.DISLIKE, if (library.isDisliked(video.id)) "Écartée" else "Pas pour moi",
             if (library.isDisliked(video.id)) accent else textColor) { view ->
             val now = library.toggleDislike(current)
-            feedCache = null
             updatePill(view, Glyph.DISLIKE, if (now) "Écartée" else "Pas pour moi", if (now) accent else textColor)
             dislikeNudge(view, now)
             notice(if (now) "Noté : moins de vidéos comme celle-ci." else "Vidéo rétablie.", short = true)
@@ -1887,7 +1891,6 @@ class MainActivity : Activity() {
         }
         val (dislikeButton, dislikeCaption) = railAction(Glyph.DISLIKE, "Pas pour moi") { button, caption ->
             val now = library.toggleDislike(current)
-            feedCache = null
             paintDislike(button, caption)
             paintLike(likeButton, likeCaption)
             dislikeNudge(button, now)
@@ -3366,7 +3369,7 @@ class MainActivity : Activity() {
             empty(body, Glyph.DISLIKE, "Aucune vidéo écartée. Utilise « Pas pour moi » (menu ⋮, lecteur ou Shorts) pour voir moins de contenus comme celui-ci.")
             return
         }
-        body.addView(label("Ces vidéos ne sont plus proposées et font baisser leur chaîne et leurs sujets. Appui long pour rétablir.",
+        body.addView(label("Ces vidéos sont écartées des recommandations. Appui long pour rétablir.",
             12, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) })
         var group = ""
         entries.forEach { (video, at) ->
@@ -3379,7 +3382,6 @@ class MainActivity : Activity() {
             compactRow(body, knownVideos.get(video.id) ?: video, Screen.HISTORY, showChannel = true, note = time?.let { "Écartée à $it" })
             body.getChildAt(body.childCount - 1).setOnLongClickListener {
                 library.toggleDislike(video)
-                feedCache = null
                 notice("Vidéo rétablie.")
                 show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
                 true
@@ -3525,7 +3527,7 @@ class MainActivity : Activity() {
         }
         info.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         info.addView(videoHeart(video))
-        info.addView(videoMenu(video))
+        info.addView(videoMenu(video, item))
         item.addView(info)
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
     }
@@ -3579,7 +3581,7 @@ class MainActivity : Activity() {
         line.addView(copy, LinearLayout.LayoutParams(0, -2, .55f))
         val side = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
         side.addView(videoHeart(video))
-        side.addView(videoMenu(video))
+        side.addView(videoMenu(video, line))
         line.addView(side)
         list.addView(line, LinearLayout.LayoutParams(-1, -2))
         if (video.title.isBlank()) {
@@ -3709,7 +3711,19 @@ class MainActivity : Activity() {
         return tile
     }
 
-    private fun videoMenu(video: Video): View {
+    private fun removeVideoCard(card: View) {
+        val parent = card.parent as? android.view.ViewGroup ?: return
+        val scroll = readingOrigin
+        val position = IntArray(2)
+        card.getLocationInWindow(position)
+        val cardTop = position[1]
+        scroll?.getLocationInWindow(position)
+        val clipped = if (scroll != null) (position[1] - cardTop).coerceIn(0, card.height) else 0
+        parent.removeView(card)
+        if (scroll != null && clipped > 0) scroll.scrollTo(0, (scroll.scrollY - clipped).coerceAtLeast(0))
+    }
+
+    private fun videoMenu(video: Video, card: View): View {
         val menu = iconButton(Glyph.MORE, "Options pour ${video.label}")
         menu.setOnClickListener {
             popup(menu, listOf(
@@ -3719,10 +3733,8 @@ class MainActivity : Activity() {
                 },
                 (if (library.isDisliked(video.id)) "Rétablir cette vidéo" else "👎 Pas pour moi") to {
                     val now = library.toggleDislike(video)
-                    feedCache = null
-                    notice(if (now) "Vidéo masquée : moins de contenus comme celui-ci. Annulable dans Historique › J’aime › Pas pour moi."
-                        else "Vidéo rétablie.")
-                    if (screen in listOf(Screen.HOME, Screen.SEARCH, Screen.SHORTS, Screen.CHANNEL)) show(screen, readingOrigin?.scrollY ?: 0)
+                    if (now && screen != Screen.HISTORY && screen != Screen.LIBRARY) removeVideoCard(card)
+                    notice(if (now) "Vidéo écartée. Annulable dans Historique › J’aime › Pas pour moi." else "Vidéo rétablie.", short = true)
                 },
                 "Partager" to { share(video) },
                 "Ouvrir sur YouTube" to { openExternal(videoUri(video)) }

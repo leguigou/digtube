@@ -375,6 +375,7 @@ class Library(context: Context) {
 
     /** Vidéos marquées « Pas pour moi », avec leur date : masquées et utilisées comme signal négatif. */
     fun disliked(): List<Pair<Video, Long>> = objects("disliked").map { decode(it) to it.optLong("at") }
+    fun dislikedIds(): Set<String> = objects("disliked").mapTo(HashSet()) { it.optString("id") }
     fun isDisliked(id: String) = objects("disliked").any { it.optString("id") == id }
 
     fun toggleDislike(video: Video): Boolean {
