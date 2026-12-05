@@ -26,7 +26,7 @@ Utilise Android SDK 35 et JDK 17 ou 21. Depuis ce dossier sous Windows :
 
 Gradle génère l’APK de débogage dans `app/build/outputs/apk/debug/`.
 
-Sur GitHub, [Android DigTube](https://github.com/leguigou/digtube/actions/workflows/android.yml) compile et vérifie l’application. Les exécutions de la branche `main` fournissent un APK de débogage. Un tag `vX.Y.Z` correspondant à `versionName` déclenche la publication d’un APK signé dans [Releases](https://github.com/leguigou/digtube/releases). Utilise les APK de Releases pour les mises à jour successives et pour configurer OAuth avec une signature stable.
+Sur GitHub, [Android DigTube](https://github.com/leguigou/digtube/actions/workflows/android.yml) compile et vérifie l’application. Les exécutions de la branche `main` fournissent un APK de débogage. Quand `main` reçoit un `versionName` qui n’a pas encore de tag, la compilation publie automatiquement l’APK signé dans [Releases](https://github.com/leguigou/digtube/releases) et sur le dépôt APK, et crée le tag `vX.Y.Z`. Pousser un tag `vX.Y.Z` correspondant à `versionName` publie aussi la version. Une fusion sans changement de `versionName` produit seulement un APK de débogage. Utilise les APK de Releases pour les mises à jour successives et pour configurer OAuth avec une signature stable.
 
 ## Mises à jour de DigTube
 
