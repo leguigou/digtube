@@ -449,7 +449,7 @@ class MainActivity : Activity() {
             .sortedByDescending(recommender::channelScore)
     }
 
-    private fun fetchFeed(status: TextView, done: (List<Video>) -> Unit) {
+    private fun fetchFeed(status: View, done: (List<Video>) -> Unit) {
         val catalog = Catalog(library.apiKey)
         val ids = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
         task({
@@ -460,8 +460,14 @@ class MainActivity : Activity() {
                 feedCache = videos
                 videos.forEach { knownVideos.put(it.id, it) }
             }
-            status.text = if (results.all { it.isFailure }) "Fil indisponible. Réessaie avec Actualiser." else ""
-            status.visibility = if (status.text.isEmpty()) View.GONE else View.VISIBLE
+            // L’animation laisse la place au fil, ou à un message si rien n’a pu être chargé.
+            (status.parent as? android.view.ViewGroup)?.let { parent ->
+                val index = parent.indexOfChild(status)
+                parent.removeView(status)
+                if (results.all { it.isFailure }) parent.addView(column().also { holder ->
+                    empty(holder, Glyph.REFRESH, "Fil indisponible pour le moment. Tire la page vers le bas pour réessayer.")
+                }, index)
+            }
             done(videos)
             restorePosition()
         }
@@ -476,7 +482,8 @@ class MainActivity : Activity() {
         if (cached != null) {
             renderFeed(shelf, cached)
         } else {
-            val status = label("Chargement du fil…", 15, muted)
+            val status = funLoader(listOf("On creuse ton fil…", "On fouille tes chaînes…", "On déniche des pépites…",
+                "On secoue l’algorithme…", "Presque prêt…"), skeletons = 2)
             body.addView(status)
             fetchFeed(status) { videos -> renderFeed(shelf, videos) }
         }
@@ -975,7 +982,7 @@ class MainActivity : Activity() {
         }
         render(feedCache.orEmpty())
         if (feedCache == null) {
-            val loading = label("Chargement des Shorts…", 14, muted)
+            val loading = funLoader(listOf("On rembobine les Shorts…", "On cherche du court et du bon…", "Presque prêt…"))
             body.addView(loading)
             fetchFeed(loading, ::render)
         }
@@ -1346,7 +1353,7 @@ class MainActivity : Activity() {
         account.message?.let { body.addView(label(it, 14, muted)) }
         accountDetail(body)
         if (account.loading) {
-            body.addView(label("Chargement des abonnements…", 14, muted))
+            body.addView(funLoader(listOf("On récupère tes abonnements…", "On compte tes chaînes…"), compact = true))
         } else if (page == null) {
             body.addView(button("Réessayer") { account.moreSubscriptions() })
         } else if (page.next != null) {
@@ -2191,8 +2198,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderStorage(content: LinearLayout, rows: List<CacheRow>, personal: Long) {
+    private fun renderStorage(content: LinearLayout, all: List<CacheRow>, personal: Long) {
         content.removeAllViews()
+        // Du plus gros au plus petit ; les caches en mémoire vive (sans taille disque) ferment la liste.
+        val rows = all.sortedByDescending { it.bytes }
         val total = rows.sumOf { it.bytes }
         // En-tête : total en grand et barre segmentée aux couleurs de chaque catégorie.
         content.addView(label("Espace occupé par les caches", 13, muted, true).apply { setPadding(dp(2), dp(12), 0, 0) })
@@ -2220,7 +2229,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(38), dp(38)))
             val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
             val titleRow = row()
-            titleRow.addView(label(item.title, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END },
+            titleRow.addView(label(item.title, 15, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(0, -2, 1f))
             titleRow.addView(label(if (item.bytes > 0) Space.label(item.bytes) else "—", 14, item.color, true).apply { setPadding(dp(6), 0, 0, 0) })
             copy.addView(titleRow)
@@ -2289,12 +2298,26 @@ class MainActivity : Activity() {
         box.addView(switch("Activer l’assistant IA", config.enabled) { config = config.copy(enabled = it); library.ai = config },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
-        box.addView(label("Fournisseur", 13, muted, true).apply { setPadding(dp(2), dp(10), 0, dp(2)) })
+        box.addView(label("1 · Fournisseur", 13, muted, true).apply { setPadding(dp(2), dp(10), 0, dp(2)) })
         val url = input("URL de base (…/v1)", config.url).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI }
-        val model = input("Modèle (ex. deepseek-chat)", config.model)
         val key = input("Clé API", config.key).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
         val tip = label("", 12, muted).apply { setPadding(dp(4), dp(2), dp(4), dp(4)) }
         val providers = row()
+        // Modèle choisi et liste renvoyée par le fournisseur lors du dernier test de connexion.
+        var chosen = config.model
+        var available: List<String> = emptyList()
+        val connection = column()
+        val pickerValue = label("", 16, textColor)
+        val pickerHint = label("", 12, muted)
+        fun renderPicker() {
+            pickerValue.text = chosen.ifBlank { "Choisir un modèle" }
+            pickerValue.setTextColor(if (chosen.isBlank()) muted else textColor)
+            pickerHint.text = when {
+                available.isNotEmpty() -> "${available.size} modèles disponibles · touche pour changer"
+                chosen.isBlank() -> "Teste d’abord la connexion pour charger la liste"
+                else -> "Teste la connexion pour voir les autres modèles"
+            }
+        }
         fun renderTip() {
             tip.text = when (config.provider) {
                 "lmstudio" -> "LM Studio : onglet Developer › Start Server, active « Serve on Local Network », charge un modèle, " +
@@ -2303,19 +2326,23 @@ class MainActivity : Activity() {
                 "deepseek" -> "DeepSeek : clé sur platform.deepseek.com. À ma connaissance, son API n’accepte pas les images."
                 "claude" -> "Claude : clé sur console.anthropic.com (point d’accès compatible OpenAI)."
                 "custom" -> "Tout service compatible OpenAI : indique l’URL qui se termine par /v1."
-                else -> "Les noms de modèles évoluent : « Charger les modèles » liste ceux que ton fournisseur propose."
+                else -> "Mets ta clé puis « Tester la connexion » : la liste des modèles de ton fournisseur s’affiche."
             }
         }
         fun renderProviders() {
             providers.removeAllViews()
             AI_PROVIDERS.forEach { provider ->
                 providers.addView(chip(provider.name, config.provider == provider.id) {
-                    config = config.copy(provider = provider.id, url = provider.url.ifBlank { url.text.toString() },
-                        model = provider.model.ifBlank { model.text.toString().takeIf { config.provider == "custom" }.orEmpty() })
+                    if (config.provider == provider.id) return@chip
+                    config = config.copy(provider = provider.id, url = provider.url.ifBlank { url.text.toString() })
                     url.setText(config.url)
-                    model.setText(config.model)
+                    // Nouveau fournisseur : l’ancienne liste et l’ancien modèle ne valent plus.
+                    chosen = provider.model
+                    available = emptyList()
+                    showKeyResult(connection, null)
                     renderProviders()
                     renderTip()
+                    renderPicker()
                 })
             }
         }
@@ -2324,13 +2351,113 @@ class MainActivity : Activity() {
         box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(providers) })
         box.addView(tip)
         box.addView(url)
-        box.addView(model)
-        val models = row()
-        box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(models) })
+        box.addView(label("2 · Clé API", 13, muted, true).apply { setPadding(dp(2), dp(10), 0, dp(2)) })
         box.addView(key)
         box.addView(label("Facultative pour LM Studio et Ollama.", 12, muted).apply { setPadding(dp(4), 0, 0, dp(4)) })
 
-        fun current() = config.copy(url = url.text.toString().trim(), model = model.text.toString().trim(), key = key.text.toString().trim())
+        fun current() = config.copy(url = url.text.toString().trim(), model = chosen.trim(), key = key.text.toString().trim())
+        fun pick(id: String) {
+            chosen = id
+            config = current(); library.ai = config
+            renderPicker()
+            notice("Modèle choisi : $id")
+        }
+        fun manualEntry() = ask("Nom du modèle", "ex. deepseek-chat", 120) { pick(it) }
+        fun openModels() {
+            if (available.isEmpty()) {
+                AlertDialog.Builder(this).setTitle("Aucune liste pour l’instant")
+                    .setMessage("Appuie sur « Tester la connexion » : DigTube vérifie ta clé et récupère les modèles de ton fournisseur. " +
+                        "Tu peux aussi saisir le nom à la main.")
+                    .setNegativeButton("Fermer", null)
+                    .setPositiveButton("Saisir à la main") { _, _ -> manualEntry() }.show()
+                return
+            }
+            lateinit var dialog: AlertDialog
+            val list = column()
+            fun fill(filter: String) {
+                list.removeAllViews()
+                val shown = available.filter { filter.isBlank() || it.contains(filter, ignoreCase = true) }
+                if (shown.isEmpty()) list.addView(label("Aucun modèle ne correspond.", 14, muted).apply { setPadding(dp(8), dp(12), 0, dp(12)) })
+                shown.forEach { id ->
+                    val selected = id == chosen
+                    list.addView(row().apply {
+                        setPadding(dp(14), dp(12), dp(14), dp(12))
+                        background = ripple(if (selected) accentSurface else Color.TRANSPARENT, 14)
+                        isFocusable = true
+                        addView(label(id, 15, if (selected) accent else textColor, selected).apply {
+                            maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE
+                        }, LinearLayout.LayoutParams(0, -2, 1f))
+                        if (selected) addView(icon(Glyph.CHECK, accent), LinearLayout.LayoutParams(dp(20), dp(20)))
+                        setOnClickListener { dialog.dismiss(); pick(id) }
+                    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
+                }
+            }
+            val content = column().apply { setPadding(dp(16), dp(6), dp(16), 0) }
+            if (available.size > 8) content.addView(input("Filtrer (ex. chat, mini, vision…)").apply {
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = fill(text?.toString().orEmpty())
+                    override fun afterTextChanged(text: android.text.Editable?) = Unit
+                })
+            })
+            content.addView(ScrollView(this).apply { addView(list) },
+                LinearLayout.LayoutParams(-1, dp(minOf(380, available.size * 52 + 20))))
+            fill("")
+            dialog = AlertDialog.Builder(this).setTitle("Choisir un modèle").setView(content)
+                .setNegativeButton("Annuler", null)
+                .setNeutralButton("Saisir à la main") { _, _ -> manualEntry() }.show()
+        }
+
+        box.addView(button("Tester la connexion", true, Glyph.SPARK) {
+            val probe = current()
+            if (!probe.url.startsWith("http")) {
+                showKeyResult(connection, KeyResult(false, "Indique une URL qui commence par http:// ou https://.", null)); return@button
+            }
+            connection.removeAllViews()
+            connection.addView(funLoader(listOf("On frappe à la porte de ${probe.url.substringAfter("://").substringBefore('/')}…",
+                "On vérifie ta clé…", "On récupère la liste des modèles…"), compact = true))
+            Thread {
+                val outcome = runCatching { AiClient(probe).models() }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    outcome.onSuccess { list ->
+                        available = list
+                        config = current(); library.ai = config
+                        if (list.isEmpty()) {
+                            showKeyResult(connection, KeyResult(true, "Connexion réussie, mais le fournisseur ne liste aucun modèle.",
+                                "Saisis le nom du modèle à la main."))
+                        } else {
+                            showKeyResult(connection, KeyResult(true, "Connexion réussie · ${list.size} modèle${if (list.size > 1) "s" else ""}",
+                                if (chosen in list) "Modèle actuel : $chosen" else "Choisis maintenant ton modèle dans la liste."))
+                            if (chosen !in list) { chosen = ""; openModels() }
+                        }
+                        renderPicker()
+                    }.onFailure {
+                        showKeyResult(connection, KeyResult(false, (it as? AiFailure)?.message ?: "Connexion impossible.",
+                            (it as? AiFailure)?.detail ?: "${it.javaClass.simpleName}: ${it.message}"))
+                    }
+                }
+            }.start()
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, dp(2)) })
+        box.addView(connection)
+
+        box.addView(label("3 · Modèle", 13, muted, true).apply { setPadding(dp(2), dp(12), 0, dp(2)) })
+        box.addView(row().apply {
+            background = fieldBackground(16)
+            setPadding(dp(16), dp(10), dp(14), dp(10))
+            minimumHeight = dp(56)
+            isFocusable = true
+            isClickable = true
+            contentDescription = "Choisir le modèle"
+            val texts = column()
+            texts.addView(pickerValue.apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+            texts.addView(pickerHint)
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(icon(Glyph.CHEVRON, accent).apply { rotation = 90f }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            setOnClickListener { openModels() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(6)) })
+        renderPicker()
+
         box.addView(switch("Vision : joindre une photo ou une image à analyser", config.vision) {
             config = current().copy(vision = it); library.ai = config
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
@@ -2346,18 +2473,22 @@ class MainActivity : Activity() {
             actions.addView(first, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), dp(4), dp(4)) })
             actions.addView(second, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), 0, dp(4)) })
         }
-        lateinit var test: android.widget.Button
         val save = button("Enregistrer", true, Glyph.CHECK) {
             config = current(); library.ai = config
-            notice(if (config.ready) "Assistant enregistré." else "Réglages enregistrés. Active l’assistant pour l’utiliser.")
-            test.performClick()
+            notice(when {
+                config.model.isBlank() -> "Réglages enregistrés. Choisis encore un modèle."
+                config.ready -> "Assistant enregistré."
+                else -> "Réglages enregistrés. Active l’assistant pour l’utiliser."
+            })
         }
-        test = button("Tester", glyph = Glyph.SPARK) {
+        // Essai réel : un petit message envoyé au modèle choisi, pour vérifier qu’il répond.
+        val tryModel = button("Essayer", glyph = Glyph.PLAY) {
             val probe = current()
             if (!probe.url.startsWith("http") || probe.model.isBlank()) {
-                showKeyResult(result, KeyResult(false, "Indique l’URL et le modèle.", null)); return@button
+                showKeyResult(result, KeyResult(false, "Teste la connexion puis choisis un modèle.", null)); return@button
             }
-            showKeyResult(result, KeyResult(true, "Test en cours…", "${probe.url} · ${probe.model}"))
+            result.removeAllViews()
+            result.addView(funLoader(listOf("On dit bonjour à ${probe.model}…", "Le modèle réfléchit…"), compact = true))
             Thread {
                 val started = System.currentTimeMillis()
                 val outcome = runCatching { AiClient(probe).chat("Tu réponds en un mot.", "Réponds simplement : OK", maxTokens = 20) }
@@ -2365,29 +2496,13 @@ class MainActivity : Activity() {
                     if (isDestroyed) return@runOnUiThread
                     showKeyResult(result, outcome.fold(
                         { KeyResult(true, "Le modèle répond (${(System.currentTimeMillis() - started) / 100 / 10.0} s).", it.trim().take(120)) },
-                        { KeyResult(false, (it as? AiFailure)?.message ?: "Échec du test.",
+                        { KeyResult(false, (it as? AiFailure)?.message ?: "Échec de l’essai.",
                             (it as? AiFailure)?.detail ?: "${it.javaClass.simpleName}: ${it.message}") }))
                 }
             }.start()
         }
-        pair(save, test)
+        pair(save, tryModel)
         box.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        box.addView(button("Charger les modèles", glyph = Glyph.LIST) {
-            val probe = current()
-            models.removeAllViews()
-            models.addView(label("Chargement…", 13, muted).apply { setPadding(dp(4), dp(8), 0, dp(8)) })
-            Thread {
-                val outcome = runCatching { AiClient(probe).models() }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    models.removeAllViews()
-                    outcome.onSuccess { list ->
-                        if (list.isEmpty()) models.addView(label("Aucun modèle renvoyé.", 13, muted))
-                        list.take(40).forEach { id -> models.addView(chip(id, id == model.text.toString()) { model.setText(id) }) }
-                    }.onFailure { showKeyResult(result, KeyResult(false, (it as? AiFailure)?.message ?: "Liste indisponible.", (it as? AiFailure)?.detail)) }
-                }
-            }.start()
-        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(2), 0, dp(4)) })
         box.addView(result)
         box.addView(label("Confidentialité : à chaque analyse, et seulement quand tu appuies sur Analyser, les titres et chaînes de tes " +
             "J’aime, tes abonnements et (si activé) ton historique sont envoyés au fournisseur choisi. Ton nom et ton compte ne sont pas " +
@@ -3668,6 +3783,61 @@ class MainActivity : Activity() {
     internal fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     internal fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     internal fun gap(parent: LinearLayout) { parent.addView(View(this), LinearLayout.LayoutParams(1, dp(14))) }
+    /**
+     * Bloc de chargement animé : le badge DigTube rebondit avec sa ronde de cœurs et d’étincelles, une phrase
+     * change toutes les deux secondes, et des cartes fantômes pulsent dessous pour annoncer le contenu.
+     */
+    internal fun funLoader(messages: List<String>, skeletons: Int = 0, compact: Boolean = false): LinearLayout {
+        val box = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(if (compact) 6 else 18), 0, dp(8))
+            contentDescription = messages.first()
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        box.addView(FunLoader(this, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)),
+            textColor, compact))
+        val caption = label(messages.first(), if (compact) 13 else 15, muted, true).apply { gravity = Gravity.CENTER }
+        box.addView(caption, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+        var step = 0
+        val rotate = object : Runnable {
+            override fun run() {
+                if (!box.isAttachedToWindow || messages.size < 2) return
+                caption.animate().alpha(0f).translationY(-dp(6).toFloat()).setDuration(180).withEndAction {
+                    step = (step + 1) % messages.size
+                    caption.text = messages[step]
+                    caption.translationY = dp(6).toFloat()
+                    caption.animate().alpha(1f).translationY(0f).setDuration(220).start()
+                }.start()
+                box.postDelayed(this, 2000)
+            }
+        }
+        box.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) { box.postDelayed(rotate, 2000) }
+            override fun onViewDetachedFromWindow(view: View) { box.removeCallbacks(rotate) }
+        })
+        repeat(skeletons) { index ->
+            val card = column().apply { setPadding(0, dp(if (index == 0) 18 else 14), 0, 0) }
+            val tone = if (night) surface else line
+            card.addView(View(this).apply { background = rounded(tone, 18) }, LinearLayout.LayoutParams(-1, dp(190)))
+            card.addView(View(this).apply { background = rounded(tone, 7) },
+                LinearLayout.LayoutParams(-1, dp(14)).apply { setMargins(0, dp(12), dp(40), 0) })
+            card.addView(View(this).apply { background = rounded(tone, 7) },
+                LinearLayout.LayoutParams(dp(140), dp(12)).apply { topMargin = dp(8) })
+            val pulse = android.animation.ObjectAnimator.ofFloat(card, View.ALPHA, 1f, .45f).apply {
+                duration = 850
+                startDelay = index * 280L
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.REVERSE
+            }
+            card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) { pulse.start() }
+                override fun onViewDetachedFromWindow(view: View) { pulse.cancel() }
+            })
+            box.addView(card, LinearLayout.LayoutParams(-1, -2))
+        }
+        return box
+    }
+
     internal fun label(value: String, size: Int, ink: Int, bold: Boolean = false) = TextView(this).apply {
         text = value
         textSize = size.toFloat()
