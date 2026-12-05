@@ -9,7 +9,8 @@ import android.graphics.drawable.Drawable
 
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
-    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE
+    PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
+    COMMENT
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -157,6 +158,12 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 path(4f, 6.5f, 20f, 6.5f)
                 path(9f, 6.5f, 9.5f, 3.5f, 14.5f, 3.5f, 15f, 6.5f)
                 path(6f, 6.5f, 7f, 20.5f, 17f, 20.5f, 18f, 6.5f)
+            }
+            Glyph.COMMENT -> {
+                path(5f, 4f, 19f, 4f, 21f, 6f, 21f, 15f, 19f, 17f, 11f, 17f, 6f, 21f,
+                    6f, 17f, 5f, 17f, 3f, 15f, 3f, 6f, 5f, 4f)
+                canvas.drawLine(7f, 8.5f, 17f, 8.5f, paint)
+                canvas.drawLine(7f, 12.5f, 14f, 12.5f, paint)
             }
             Glyph.MORE -> {
                 paint.style = Paint.Style.FILL

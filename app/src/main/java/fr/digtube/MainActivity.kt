@@ -129,6 +129,8 @@ class MainActivity : Activity() {
     private var playerDrag: PlayerDrag? = null
     private var playerPaused = false
     private var shortActions: View? = null
+    private var shortActionsToggle: TextView? = null
+    private var shortOptions: View? = null
     private var shortFallback: View? = null
     private val playerPage by lazy { assets.open("youtube_player.html").bufferedReader().use { it.readText() } }
 
@@ -1644,7 +1646,8 @@ class MainActivity : Activity() {
                         else -> return super.onConsoleMessage(message)
                     }
                     playerPaused = paused
-                    shortActions?.visibility = if (paused) View.VISIBLE else View.GONE
+                    shortActionsToggle?.visibility = if (paused) View.VISIBLE else View.GONE
+                    if (!paused) showShortActions(false)
                     shortFallback?.visibility = if (message.message() == "DigTubePlayback:unavailable") View.VISIBLE else View.GONE
                     return true
                 }
@@ -1767,6 +1770,12 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showShortActions(show: Boolean) {
+        shortActions?.visibility = if (show) View.VISIBLE else View.GONE
+        shortActionsToggle?.text = if (show) "Masquer les actions" else "Afficher les actions"
+        shortOptions?.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
     /** Les actions en pause se superposent au Short au-dessus de la barre de lecture. */
     private fun showShortPlayer(web: WebView, video: Video) {
         val white = Color.WHITE
@@ -1777,13 +1786,25 @@ class MainActivity : Activity() {
         val header = row().apply { setPadding(dp(6), dp(4), dp(6), 0) }
         header.addView(iconButton(Glyph.BACK, "Retour", white) { onBackPressed() })
         header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val toggle = label("Afficher les actions", 14, white, true).apply {
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            setPadding(dp(16), 0, dp(16), 0)
+            background = ripple(0x332D303B, 24)
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { showShortActions(shortActions?.visibility != View.VISIBLE) }
+        }
+        shortActionsToggle = toggle
+        header.addView(toggle)
+        val options = iconButton(Glyph.MORE, "Options du Short", white).apply { visibility = View.GONE }
+        shortOptions = options
+        header.addView(options)
         val fallback = iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube", white) { openExternal(videoUri(current)) }
         fallback.visibility = View.GONE
         shortFallback = fallback
         header.addView(fallback)
         stage.addView(header)
-        val options = iconButton(Glyph.MORE, "Options du Short", white)
-
         val playback = FrameLayout(this)
         playback.addView(web, FrameLayout.LayoutParams(-1, -1))
         stage.addView(playback, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1796,13 +1817,12 @@ class MainActivity : Activity() {
             addView(rail, FrameLayout.LayoutParams(-1, -2))
         }
         shortActions = controls
-        playback.addView(controls, FrameLayout.LayoutParams(dp(72), -2, Gravity.END or Gravity.BOTTOM).apply {
+        val actionsWidth = dp(88)
+        playback.addView(controls, FrameLayout.LayoutParams(actionsWidth, -2, Gravity.END or Gravity.BOTTOM).apply {
             marginEnd = dp(8)
             topMargin = dp(52)
             bottomMargin = dp(SHORT_TIMELINE_CLEARANCE_DP)
         })
-        rail.addView(options, LinearLayout.LayoutParams(dp(48), dp(48)))
-
         fun railAction(glyph: Glyph, text: String, ink: Int = white, action: (FrameLayout, TextView) -> Unit): Pair<FrameLayout, TextView> {
             val button = FrameLayout(this).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40000000) }
@@ -1817,8 +1837,8 @@ class MainActivity : Activity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             button.setOnClickListener { action(button, caption) }
-            rail.addView(button, LinearLayout.LayoutParams(dp(52), dp(52)).apply { topMargin = dp(14) })
-            rail.addView(caption, LinearLayout.LayoutParams(dp(72), -2).apply { topMargin = dp(2) })
+            rail.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(8) })
+            rail.addView(caption, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
             return button to caption
         }
         fun paintLike(button: FrameLayout, caption: TextView) {
@@ -1850,6 +1870,7 @@ class MainActivity : Activity() {
             notice(if (now) "Noté : moins de Shorts comme celui-ci." else "Short rétabli.", short = true)
         }
         paintDislike(dislikeButton, dislikeCaption)
+        railAction(Glyph.COMMENT, "Commentaires") { _, _ -> showShortComments(current) }
         railAction(Glyph.SHARE, "Partager") { _, _ -> share(current) }
         railAction(Glyph.DOWNLOAD, "Enregistrer") { button, _ -> captureShort(web, current); pop(button) }
         val channelSlot = FrameLayout(this).apply {
@@ -2078,6 +2099,88 @@ class MainActivity : Activity() {
     }
 
 
+    private fun showShortComments(video: Video) {
+        val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
+        val sheet = column().apply {
+            background = rounded(card, 22)
+            setPadding(dp(18), dp(10), dp(18), dp(14))
+        }
+        val head = row()
+        head.addView(label("Commentaires", 20, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(iconButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() })
+        sheet.addView(head)
+        val status = label("", 14, muted).apply { setPadding(0, dp(6), 0, dp(8)) }
+        sheet.addView(status)
+
+        val key = library.apiKey
+        if (key.isBlank()) {
+            status.text = "Ajoute une clé YouTube Data API pour lire les commentaires dans DigTube."
+            sheet.addView(button("Configurer la clé", glyph = Glyph.SETTINGS) {
+                dialog.dismiss()
+                openSettings(SettingsPage.API)
+            })
+        } else {
+            val catalog = Catalog(key)
+            val list = column()
+            val scroll = ScrollView(this).apply {
+                visibility = View.GONE
+                addView(list)
+            }
+            sheet.addView(scroll, LinearLayout.LayoutParams(-1, (frame.height * .50f).toInt()))
+            val more = button("Charger la suite") {}.apply { visibility = View.GONE }
+            sheet.addView(more)
+
+            fun load(next: String?) {
+                status.text = "Chargement des commentaires…"
+                status.visibility = View.VISIBLE
+                more.visibility = View.GONE
+                worker.execute {
+                    val result = runCatching { catalog.publicComments(video.id, next) }
+                    runOnUiThread {
+                        if (!dialog.isShowing || isDestroyed) return@runOnUiThread
+                        result.onSuccess { page ->
+                            page.items.forEach { comment ->
+                                val entry = column().apply { setPadding(0, dp(10), 0, dp(10)) }
+                                if (comment.author.isNotBlank()) entry.addView(label(comment.author, 14, textColor, true))
+                                entry.addView(label(comment.text, 15, textColor))
+                                list.addView(entry)
+                                list.addView(rule())
+                            }
+                            val cursor = page.next?.takeIf { it != next }
+                            val hasComments = list.childCount > 0
+                            scroll.visibility = if (hasComments) View.VISIBLE else View.GONE
+                            status.visibility = if (hasComments || cursor != null) View.GONE else View.VISIBLE
+                            status.text = "Aucun commentaire public."
+                            if (cursor != null) {
+                                more.text = "Charger la suite"
+                                more.visibility = View.VISIBLE
+                                more.setOnClickListener { load(cursor) }
+                            }
+                        }.onFailure { error ->
+                            val disabled = (error as? GoogleHttpFailure)?.reason == "commentsDisabled"
+                            status.text = if (disabled) "Les commentaires sont désactivés pour ce Short."
+                                else "Impossible de charger les commentaires. Vérifie la connexion et ta clé YouTube."
+                            if (!disabled) {
+                                more.text = "Réessayer"
+                                more.visibility = View.VISIBLE
+                                more.setOnClickListener { load(next) }
+                            }
+                        }
+                    }
+                }
+            }
+            dialog.setOnShowListener { load(null) }
+        }
+        sheet.addView(button("Ouvrir sur YouTube", glyph = Glyph.EXTERNAL) { openExternal(videoUri(video)) })
+        dialog.setContentView(sheet)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM)
+        }
+        dialog.show()
+    }
+
     private fun comments(parent: LinearLayout, video: Video) {
         val box = column().apply {
             background = ripple(surface, 14)
@@ -2156,6 +2259,8 @@ class MainActivity : Activity() {
         player = null
         playerPaused = false
         shortActions = null
+        shortActionsToggle = null
+        shortOptions = null
         shortFallback = null
         playerGesture = false
         playerDrag = null
