@@ -219,6 +219,9 @@ class MainActivity : Activity() {
             hideOnScroll(scroll, bar)
         }
         page.addView(stack, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (next in listOf(Screen.HOME, Screen.SHORTS, Screen.CHANNELS, Screen.LIBRARY)) {
+            updatePanel.attachBanner(column().also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) })
+        }
         when (next) {
             Screen.HOME -> home()
             Screen.SEARCH -> search(false)
