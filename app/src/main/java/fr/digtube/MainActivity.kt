@@ -1809,6 +1809,7 @@ class MainActivity : Activity() {
         RECOMMENDATIONS("Mes recommandations", Glyph.SPARK),
         AI("Assistant IA", Glyph.STUDIO),
         DATA("Historique et données", Glyph.HISTORY),
+        STORAGE("Stockage et cache", Glyph.LIST),
         APPEARANCE("Apparence", Glyph.SPARK),
         UPDATES("Mises à jour", Glyph.DOWNLOAD),
         API("Clé YouTube Data API", Glyph.SEARCH),
@@ -1831,6 +1832,8 @@ class MainActivity : Activity() {
                 "uniquement sur ce téléphone. Règle l’importance de chaque critère.") { box -> tuningControls(box) }
             SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "Tout est enregistré uniquement " +
                 "sur ce téléphone.") { box -> dataControls(box) }
+            SettingsPage.STORAGE -> settingsCard(Glyph.LIST, "Stockage et cache", "Les caches accélèrent l’appli et se " +
+                "reconstruisent tout seuls. Les vider ne supprime jamais tes J’aime, abonnements, historique ni réglages.") { box -> storageControls(box) }
             SettingsPage.AI -> settingsCard(Glyph.STUDIO, "Assistant IA", "Une IA de ton choix analyse tes goûts et te " +
                 "recommande des chaînes et des vidéos, vérifiées ensuite sur YouTube. Tout fournisseur compatible OpenAI fonctionne, " +
                 "y compris LM Studio ou Ollama sur ton ordinateur.") { box -> aiControls(box) }
@@ -1978,6 +1981,7 @@ class MainActivity : Activity() {
         val summaries = mapOf(
             SettingsPage.RECOMMENDATIONS to "Découverte ${tuning.discovery} · mémoire $memory",
             SettingsPage.DATA to "${library.liked().size} vidéos · ${library.likedChannels().size} chaînes · export et import",
+            SettingsPage.STORAGE to "${Space.label(storageQuick())} de cache · vider par catégorie",
             SettingsPage.AI to library.ai.let { if (it.ready) "${it.providerName} · ${it.model}${if (it.vision) " · vision" else ""}" else "Désactivé" },
             SettingsPage.APPEARANCE to when (library.appearance) { 1 -> "Clair"; 2 -> "Sombre · nuit violette"; else -> "Comme le téléphone" },
             SettingsPage.UPDATES to "Version installée $version",
@@ -2030,6 +2034,156 @@ class MainActivity : Activity() {
         if (detail != null) box.addView(label(detail, 14, muted).apply { setPadding(0, dp(8), 0, dp(4)) })
         content(box)
         body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(8)) })
+    }
+
+    /** Une catégorie de cache : ce qu’elle contient, sa place, et comment la vider. */
+    private class CacheRow(val glyph: Glyph, val color: Int, val title: String, val detail: String,
+                           val bytes: Long, val amount: String, val clear: (() -> Unit)?)
+
+    private fun playerCacheDirs() = cacheDir.listFiles().orEmpty().filter { it.name != "images" && it.name != "updates" }
+
+    /** Estimation rapide (disque) pour le résumé du menu des réglages. */
+    private fun storageQuick(): Long = Space.size(java.io.File(cacheDir, "images")) + Space.size(java.io.File(cacheDir, "updates")) +
+        playerCacheDirs().sumOf(Space::size)
+
+    private fun storageControls(box: LinearLayout) {
+        val content = column()
+        content.addView(label("Calcul de l’espace utilisé…", 14, muted).apply { setPadding(dp(2), dp(12), 0, dp(12)) })
+        box.addView(content)
+        // Les mesures disque se font en arrière-plan ; la mémoire vive se lit sur le fil principal.
+        val ram = thumbnails.size().toLong()
+        val results = (feedCache?.size ?: 0) + (discoveryCache?.size ?: 0) + searchResults.items.size + shortResults.items.size +
+            channelResults.size + channelPreviews.values.sumOf { it.size } + knownVideos.size() + suggestedChannels.size + channelPage.cachedPages
+        images.execute {
+            val usage = ImageKind.values().associateWith(imageStore::usage)
+            val player = playerCacheDirs().sumOf(Space::size)
+            val updates = Space.size(java.io.File(cacheDir, "updates"))
+            val avatarIndex = Space.size(java.io.File(dataDir, "shared_prefs/channel_art.xml"))
+            val personal = Space.size(java.io.File(dataDir, "shared_prefs/library.xml"))
+            runOnUiThread {
+                if (isDestroyed || !content.isAttachedToWindow) return@runOnUiThread
+                fun images(kind: ImageKind) = usage.getValue(kind).let { (bytes, count) ->
+                    "$count image${if (count > 1) "s" else ""} · limite ${Space.label(kind.cap)}" to bytes }
+                val rows = listOf(
+                    images(ImageKind.VIDEOS).let { (amount, bytes) -> CacheRow(Glyph.PLAY, accent, "Miniatures des vidéos",
+                        "Aperçus affichés dans l’accueil, la recherche et les chaînes.", bytes, amount) { imageStore.clear(ImageKind.VIDEOS) } },
+                    images(ImageKind.SHORTS).let { (amount, bytes) -> CacheRow(Glyph.SHORTS, accentEnd, "Miniatures des Shorts",
+                        "Visuels verticaux des Shorts.", bytes, amount) { imageStore.clear(ImageKind.SHORTS) } },
+                    images(ImageKind.AVATARS).let { (amount, bytes) -> CacheRow(Glyph.CHANNELS, 0xFF16B8A0.toInt(), "Images de profil des chaînes",
+                        "Avatars et leurs adresses mémorisées (${avatarUrls.size}).", bytes + avatarIndex, amount) {
+                        imageStore.clear(ImageKind.AVATARS)
+                        avatarUrls.clear(); avatarTried.clear()
+                        getSharedPreferences("channel_art", MODE_PRIVATE).edit().clear().apply()
+                    } },
+                    images(ImageKind.MEDIA).let { (amount, bytes) -> CacheRow(Glyph.LIST, 0xFFF5A524.toInt(), "Bannières et images de posts",
+                        "Bannières des chaînes, images des posts et des playlists.", bytes, amount) { imageStore.clear(ImageKind.MEDIA) } },
+                    CacheRow(Glyph.PLAY, 0xFF4F7DFF.toInt(), "Lecteur vidéo", "Données temporaires du lecteur YouTube intégré.",
+                        player, "Cache du navigateur intégré") {
+                        runCatching { android.webkit.WebView(this).apply { clearCache(true); destroy() } }
+                        playerCacheDirs().forEach { it.deleteRecursively() }
+                    },
+                    CacheRow(Glyph.DOWNLOAD, 0xFF8A8FA3.toInt(), "Mises à jour téléchargées", "Fichiers d’installation de DigTube déjà utilisés.",
+                        updates, if (updates > 0) "Fichier APK conservé" else "Aucun fichier") {
+                        java.io.File(cacheDir, "updates").listFiles().orEmpty().forEach { it.deleteRecursively() }
+                    },
+                    CacheRow(Glyph.SEARCH, 0xFF9B6BFF.toInt(), "Résultats et flux en mémoire", "Fils, recherches, pages de chaînes et " +
+                        "vidéos déjà chargés. Libérés aussi à la fermeture de l’appli.", 0, "$results élément${if (results > 1) "s" else ""}") {
+                        feedCache = null; discoveryCache = null
+                        searchResults = Page(emptyList()); shortResults = Page(emptyList())
+                        channelResults = emptyList(); channelPreviews.clear(); expandedChannels.clear()
+                        suggestedChannels = emptyList(); knownVideos.evictAll(); channelPage.refresh()
+                    },
+                    CacheRow(Glyph.SPARK, getColor(R.color.slider), "Images en mémoire vive", "Images prêtes à l’affichage, " +
+                        "libérées automatiquement si le téléphone manque de mémoire.", 0, "${Space.label(ram)} sur 28 Mo") { thumbnails.evictAll() }
+                )
+                renderStorage(content, rows, personal)
+            }
+        }
+    }
+
+    private fun renderStorage(content: LinearLayout, rows: List<CacheRow>, personal: Long) {
+        content.removeAllViews()
+        val total = rows.sumOf { it.bytes }
+        // En-tête : total en grand et barre segmentée aux couleurs de chaque catégorie.
+        content.addView(label("Espace occupé par les caches", 13, muted, true).apply { setPadding(dp(2), dp(12), 0, 0) })
+        content.addView(gradientText(label(Space.label(total), 32, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
+        val bar = row().apply {
+            background = rounded(surface, 7)
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+        }
+        rows.filter { it.bytes > 0 }.forEach { item ->
+            bar.addView(View(this).apply { setBackgroundColor(item.color) },
+                LinearLayout.LayoutParams(0, -1, maxOf(item.bytes.toFloat() / maxOf(total, 1), .015f)))
+        }
+        content.addView(bar, LinearLayout.LayoutParams(-1, dp(14)).apply { setMargins(0, dp(8), 0, dp(10)) })
+
+        rows.forEach { item ->
+            val line = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(surface, 16)
+                setPadding(dp(12), dp(10), dp(8), dp(10))
+            }
+            line.addView(FrameLayout(this).apply {
+                background = rounded((item.color and 0xFFFFFF) or 0x2E000000, 12)
+                addView(icon(item.glyph, item.color), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
+            val titleRow = row()
+            titleRow.addView(label(item.title, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            titleRow.addView(label(if (item.bytes > 0) Space.label(item.bytes) else "—", 14, item.color, true).apply { setPadding(dp(6), 0, 0, 0) })
+            copy.addView(titleRow)
+            copy.addView(label(item.detail, 12, muted))
+            copy.addView(label(item.amount, 12, textColor).apply { setPadding(0, dp(2), 0, 0) })
+            line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            item.clear?.let { clear ->
+                line.addView(label("Vider", 13, item.color, true).apply {
+                    gravity = Gravity.CENTER
+                    minHeight = dp(36)
+                    setPadding(dp(14), 0, dp(14), 0)
+                    background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                        GradientDrawable().apply { setColor(card); cornerRadius = dp(18).toFloat(); setStroke(dp(1), (item.color and 0xFFFFFF) or 0x66000000) }, null)
+                    isFocusable = true
+                    contentDescription = "Vider : ${item.title}"
+                    setOnClickListener {
+                        clear()
+                        notice(if (item.bytes > 0) "${item.title} : ${Space.label(item.bytes)} libérés." else "${item.title} : vidé.")
+                        show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
+                    }
+                })
+            }
+            content.addView(line, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(4)) })
+        }
+
+        content.addView(button("Tout vider", glyph = Glyph.TRASH) {
+            AlertDialog.Builder(this).setTitle("Vider tous les caches ?")
+                .setMessage("${Space.label(total)} seront libérés. Les images et résultats se rechargeront au fil de la navigation.
+
+" +
+                    "Tes J’aime, abonnements, historique, réglages et clés sont conservés.")
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Tout vider") { _, _ ->
+                    rows.forEach { row -> row.clear?.invoke() }
+                    notice("Caches vidés : ${Space.label(total)} libérés.")
+                    show(Screen.SETTINGS)
+                }.show()
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(4)) })
+
+        // Rappel : les données personnelles ne sont pas un cache.
+        val mine = row().apply {
+            background = rounded(accentSurface, 16)
+            setPadding(dp(12), dp(10), dp(6), dp(10))
+            isFocusable = true
+            setOnClickListener { openSettings(SettingsPage.DATA) }
+        }
+        mine.addView(icon(Glyph.HEART_FILLED, accent), LinearLayout.LayoutParams(dp(20), dp(20)))
+        val copy = column().apply { setPadding(dp(12), 0, dp(6), 0) }
+        copy.addView(label("Tes données personnelles · ${Space.label(personal)}", 14, textColor, true))
+        copy.addView(label("J’aime, abonnements, historique et réglages : jamais touchés ici. À gérer dans Historique et données.", 12, muted))
+        mine.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        mine.addView(icon(Glyph.CHEVRON, accent), LinearLayout.LayoutParams(dp(18), dp(18)))
+        content.addView(mine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
     }
 
     private fun aiControls(box: LinearLayout) {
@@ -2985,24 +3139,30 @@ class MainActivity : Activity() {
     internal fun thumbnail(video: Video): ImageView {
         val url = video.thumbnail.takeIf { it.startsWith("https://") }
             ?: "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
-        return image(url)
+        return image(url, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS)
     }
 
-    internal fun image(url: String): ImageView {
+    internal fun image(url: String, kind: ImageKind = ImageKind.of(url)): ImageView {
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        loadImage(url, image)
+        loadImage(url, image, kind)
         return image
     }
 
-    internal fun loadImage(url: String, image: ImageView) {
+    internal val imageStore by lazy { ImageStore(this) }
+
+    internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url)) {
         if (!url.startsWith("https://")) return
         val existing = thumbnails.get(url)
         if (existing != null) { image.setImageBitmap(existing); return }
         images.execute {
-            runCatching { connect(url) { BitmapFactory.decodeStream(it) } }.getOrNull()?.let { bitmap ->
+            // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
+            val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { imageStore.write(kind, url, bytes) }
+            }
+            bitmap?.let { bitmap ->
                 thumbnails.put(url, bitmap)
                 runOnUiThread {
                     if (!isDestroyed) {
@@ -3088,7 +3248,7 @@ class MainActivity : Activity() {
         frame.addView(picture, FrameLayout.LayoutParams(-1, -1))
         if (YouTubeLinks.isChannelId(channelId)) {
             // L’URL peut être déjà connue (réponse immédiate, vue pas encore attachée) : on charge dans tous les cas.
-            avatarUrl(channelId) { url -> loadImage(url, picture) }
+            avatarUrl(channelId) { url -> loadImage(url, picture, ImageKind.AVATARS) }
             if (clickable) {
                 frame.isFocusable = true
                 frame.contentDescription = "Ouvrir la chaîne ${name.ifBlank { "YouTube" }}"

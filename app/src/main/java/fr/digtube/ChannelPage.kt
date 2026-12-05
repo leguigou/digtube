@@ -75,6 +75,9 @@ internal class ChannelPage(private val a: MainActivity) {
         posts = null
     }
 
+    /** Nombre de pages d’onglets gardées en mémoire (pour Réglages › Stockage). */
+    val cachedPages get() = pages.size + (posts?.size ?: 0) + (playlists?.items?.size ?: 0)
+
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
 
     fun render(body: LinearLayout) {
