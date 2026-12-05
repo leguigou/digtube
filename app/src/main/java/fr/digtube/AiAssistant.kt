@@ -59,17 +59,23 @@ internal class AiClient(private val config: AiConfig) {
     }
 
     /** Envoie un message (avec une image facultative en data URL) et renvoie le texte de la réponse. */
-    fun chat(system: String, user: String, image: String? = null, maxTokens: Int = 1800): String {
-        val content: Any = if (image == null) user else JSONArray()
-            .put(JSONObject().put("type", "text").put("text", user))
-            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", image)))
+    fun chat(system: String, user: String, image: String? = null, maxTokens: Int = 1800): String =
+        converse(listOf("system" to system, "user" to user), image, maxTokens)
+
+    /** Discussion complète (rôles system, user, assistant) ; l’image éventuelle accompagne le dernier message. */
+    fun converse(turns: List<Pair<String, String>>, image: String? = null, maxTokens: Int = 1800): String {
+        val messages = JSONArray()
+        turns.forEachIndexed { index, (role, text) ->
+            val content: Any = if (image == null || index != turns.lastIndex) text else JSONArray()
+                .put(JSONObject().put("type", "text").put("text", text))
+                .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", image)))
+            messages.put(JSONObject().put("role", role).put("content", content))
+        }
         val body = JSONObject()
             .put("model", config.model.trim())
             .put("temperature", 0.6)
             .put("max_tokens", maxTokens)
-            .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", system))
-                .put(JSONObject().put("role", "user").put("content", content)))
+            .put("messages", messages)
         val json = request("$base/chat/completions", body, 180_000)
         val message = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
             ?: throw AiFailure("Réponse inattendue du fournisseur.", json.toString().take(400))
@@ -142,6 +148,9 @@ internal object AiRecommendations {
         Tu es l’assistant de recommandation de DigTube, un client YouTube personnel.
         À partir des goûts de l’utilisateur, propose des chaînes et des recherches YouTube pour découvrir du contenu proche mais nouveau.
         Règles :
+        - Si l’utilisateur fait une demande, elle prime TOUJOURS sur ses goûts : réponds à sa demande, même si elle s’éloigne
+          de ses habitudes. Ses goûts servent seulement quand il n’y a pas de demande, ou pour éviter de reproposer ce qu’il suit.
+          Dans ce cas, le profil décrit ce qu’il cherche maintenant, sans résumer son historique.
         - Propose uniquement des chaînes YouTube réelles que tu connais. Donne leur @pseudo exact seulement si tu en es sûr, sinon laisse "".
         - N’invente rien. Ne propose pas les chaînes déjà suivies ou aimées.
         - 6 chaînes au plus, 5 recherches au plus. Les recherches sont courtes (2 à 5 mots-clés), dans la langue des contenus aimés.
@@ -156,7 +165,8 @@ internal object AiRecommendations {
         val liked = library.liked()
         val followed = library.channels()
         val lovedChannels = library.likedChannels()
-        if (request.isNotBlank()) appendLine("Demande de l’utilisateur : ${request.trim()}").appendLine()
+        if (request.isNotBlank()) appendLine("Demande de l’utilisateur (prioritaire) : ${request.trim()}").appendLine()
+            .appendLine("Ses goûts, à titre secondaire :")
         val interests = library.recommender().topInterests(10)
         if (interests.isNotEmpty()) appendLine("Mots fréquents dans ses J’aime : ${interests.joinToString(", ")}")
         if (lovedChannels.isNotEmpty()) appendLine("Chaînes aimées : ${lovedChannels.take(40).joinToString(", ") { it.name }}")

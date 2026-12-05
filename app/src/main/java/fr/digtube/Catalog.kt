@@ -200,9 +200,28 @@ class Library(context: Context) {
     fun removeWatch(id: String) = save("watched", objects("watched").filterNot { it.optString("id") == id })
 
     fun clearWatched() {
-        prefs.edit().remove("watched").apply()
+        prefs.edit().remove("watched").remove("impressions").apply()
         note("clear_watched", "Historique de visionnage", "")
     }
+
+    /** Nombre de sessions où chaque vidéo a été montrée dans le fil, pour ne pas reproposer sans fin les mêmes. */
+    fun impressions(): Map<String, Int> = runCatching { JSONObject(prefs.getString("impressions", null) ?: "{}") }
+        .getOrNull()?.let { json -> json.keys().asSequence().associateWith { json.optInt(it) } }.orEmpty()
+
+    fun addImpressions(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val json = runCatching { JSONObject(prefs.getString("impressions", null) ?: "{}") }.getOrDefault(JSONObject())
+        ids.forEach { id ->
+            val count = json.optInt(id) + 1
+            json.remove(id)
+            json.put(id, count) // réinsérée en fin : les plus anciennes sont en tête
+        }
+        val extra = json.length() - 3000
+        if (extra > 0) json.keys().asSequence().take(extra).toList().forEach(json::remove)
+        prefs.edit().putString("impressions", json.toString()).apply()
+    }
+
+    fun clearImpressions() { prefs.edit().remove("impressions").apply() }
 
     /** Journal des dernières actions, la plus récente d’abord. */
     fun activity(): List<ActivityEntry> = objects("activity").map {
