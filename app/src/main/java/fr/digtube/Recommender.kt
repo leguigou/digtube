@@ -22,7 +22,7 @@ data class Tuning(
     val memoryDays: Int = 90,
     val hideLiked: Boolean = false,
     val shortsInHome: Boolean = true,
-    /** Force du signal négatif « Pas pour moi » (chaîne et sujets des vidéos écartées). */
+    /** Force du signal négatif des sujets marqués « Pas pour moi ». */
     val dislikes: Int = 60,
     /** Poids de l’historique de visionnage (chaînes souvent regardées, sujets des vidéos vues). */
     val history: Int = 30
@@ -73,10 +73,6 @@ class Recommender(
     private val dislikedIds = disliked.map { it.first.id }.toSet()
     private val watchedIds = watched.map { it.video.id }.toSet()
 
-    /** Chaînes écartées : chaque « Pas pour moi » compte, atténué avec le temps (2 suffisent pour le maximum). */
-    private val channelHate: Map<String, Double> = disliked.filter { it.first.channelId.isNotBlank() }
-        .groupBy { it.first.channelId }.mapValues { (_, list) -> (list.sumOf { decay(it.second) } / 2.0).coerceAtMost(1.0) }
-
     /** Chaînes souvent regardées : lectures récentes (3 au plus par vidéo), rapportées à la chaîne la plus vue. */
     private val watchLove: Map<String, Double> = run {
         val raw = watched.filter { it.video.channelId.isNotBlank() }.groupBy { it.video.channelId }
@@ -85,12 +81,16 @@ class Recommender(
         raw.mapValues { it.value / top }
     }
 
-    /** Mots des vidéos écartées, sauf ceux qui reviennent aussi dans tes J’aime. */
-    private val dislikedWords: Map<String, Double> by lazy {
-        val weights = mutableMapOf<String, Double>()
-        disliked.forEach { (video, at) -> words(video.title).forEach { weights[it] = (weights[it] ?: 0.0) + decay(at) } }
-        val top = weights.values.maxOrNull() ?: return@lazy emptyMap()
-        weights.mapValues { (word, value) -> value / top * (1.0 - (interests[word] ?: 0.0)) }.filterValues { it > .05 }
+    private data class DislikedTitle(val words: Set<String>, val strength: Double)
+
+    private val dislikedTitles by lazy { disliked.map { (video, at) -> DislikedTitle(words(video.title), decay(at)) } }
+
+    private val dislikedTitlesByWord: Map<String, List<Int>> by lazy {
+        buildMap<String, MutableList<Int>> {
+            dislikedTitles.forEachIndexed { index, title ->
+                title.words.forEach { word -> getOrPut(word) { mutableListOf() }.add(index) }
+            }
+        }
     }
     private val channelLove: Map<String, Double> = likedChannels.associate { it.id to decay(it.at) }
     private val videoLove: Map<String, Double> = likedVideos.filter { it.channelId.isNotBlank() }
@@ -109,7 +109,7 @@ class Recommender(
         }
         // Les vidéos regardées comptent aussi, plus légèrement, selon le poids « Historique ».
         val seen = tuning.history / 100.0 * .4
-        if (seen > 0) watched.forEach { entry ->
+        if (seen > 0) watched.filterNot { it.video.id in dislikedIds }.forEach { entry ->
             val weight = seen * decay(entry.at) * entry.count.coerceAtMost(3) / 3.0
             words(entry.video.title).forEach { weights[it] = (weights[it] ?: 0.0) + weight }
         }
@@ -128,17 +128,26 @@ class Recommender(
         val videos = ((videoLove[channelId] ?: 0.0) / 3.0).coerceAtMost(1.0)
         val follow = if (channelId in followed) 1.0 else 0.0
         val seen = watchLove[channelId] ?: 0.0
-        val hate = channelHate[channelId] ?: 0.0
         return (tuning.channelLikes * liked + tuning.videoLikes * videos + tuning.follows * follow +
-            tuning.history * seen - tuning.dislikes * 1.5 * hate) / 100.0
+            tuning.history * seen) / 100.0
     }
 
     /** Proximité du titre avec les vidéos marquées « Pas pour moi » (0 à 1). */
-    fun dislikeScore(title: String): Double {
-        if (dislikedWords.isEmpty()) return 0.0
+    private fun dislikeScore(title: String): Double {
+        if (tuning.dislikes == 0 || disliked.isEmpty()) return 0.0
         val tokens = words(title)
         if (tokens.isEmpty()) return 0.0
-        return (tokens.sumOf { dislikedWords[it] ?: 0.0 } / sqrt(tokens.size.toDouble())).coerceAtMost(1.0)
+        val overlap = mutableMapOf<Int, Int>()
+        tokens.forEach { word ->
+            dislikedTitlesByWord[word]?.forEach { index -> overlap[index] = (overlap[index] ?: 0) + 1 }
+        }
+        return overlap.maxOfOrNull { (index, common) ->
+            val example = dislikedTitles[index]
+            // Un mot isolé est un indice faible. Un rapprochement fort doit venir d’un même titre.
+            val confidence = if (common >= 2) 1.0 else .25
+            val similarity = 2.0 * common / (tokens.size + example.words.size)
+            confidence * similarity * example.strength
+        } ?: 0.0
     }
 
     fun keywordScore(title: String): Double {
@@ -148,14 +157,14 @@ class Recommender(
         return (tokens.sumOf { interests[it] ?: 0.0 } / sqrt(tokens.size.toDouble())).coerceAtMost(1.0)
     }
 
-    fun score(video: Video): Double {
+    private fun score(video: Video, topicPenalty: Double): Double {
         val fresh = age(video.published)?.let { exp(-it / 10.0) } ?: 0.0
         // Une vidéo déjà vue laisse la place aux nouveautés (légèrement, selon le poids « Historique »).
         val already = if (video.id in watchedIds) .35 * tuning.history / 100.0 else 0.0
         return channelScore(video.channelId) +
             tuning.keywords / 100.0 * keywordScore(video.title) +
             tuning.freshness / 100.0 * fresh -
-            tuning.dislikes / 100.0 * .8 * dislikeScore(video.title) - already
+            topicPenalty - already
     }
 
     /** Explication courte affichée sous une vidéo recommandée. */
@@ -170,17 +179,22 @@ class Recommender(
             ?: if (tuning.discovery > 0 && !knows(video.channelId)) "Découverte" else null
     }
 
-    private fun mixed(video: Video): Double {
-        val base = score(video)
+    private fun mixed(video: Video, topicPenalty: Double): Double {
+        val base = score(video, topicPenalty)
         if (shuffleSeed == 0L) return base
         val noise = java.util.Random(video.id.hashCode().toLong() xor shuffleSeed).nextDouble()
         return base * (0.75 + 0.5 * noise)
     }
 
-    fun rank(videos: List<Video>): List<Video> {
-        // Les vidéos marquées « Pas pour moi » ne sont jamais proposées.
-        val pool = videos.distinctBy(Video::id).filterNot { it.id in dislikedIds || (tuning.hideLiked && it.id in likedIds) }
-        val ranked = pool.sortedWith(compareByDescending<Video> { mixed(it) }.thenByDescending { it.published })
+    fun rank(videos: List<Video>, filterSimilar: (Video) -> Boolean = { true }): List<Video> {
+        val ranked = videos.distinctBy(Video::id).mapNotNull { video ->
+            val liked = video.id in likedIds
+            if (video.id in dislikedIds || (tuning.hideLiked && liked)) return@mapNotNull null
+            val penalty = if (liked) 0.0 else tuning.dislikes / 100.0 * dislikeScore(video.title)
+            if (penalty >= .45 && filterSimilar(video)) return@mapNotNull null
+            video to mixed(video, penalty)
+        }.sortedWith(compareByDescending<Pair<Video, Double>> { it.second }.thenByDescending { it.first.published })
+            .map { it.first }
         if (tuning.discovery == 0) return ranked
         val (known, unknown) = ranked.partition { knows(it.channelId) }
         if (known.isEmpty() || unknown.isEmpty()) return ranked
@@ -200,7 +214,7 @@ class Recommender(
 
     /** Classe des chaînes candidates (vues dans le fil, la recherche ou tes J’aime) que tu ne suis pas encore. */
     fun suggestChannels(candidates: List<Video>, extra: List<ChannelProfile> = emptyList()): List<Channel> {
-        val excluded = followed + channelLove.keys + channelHate.filterValues { it >= .5 }.keys
+        val excluded = followed + channelLove.keys
         val names = mutableMapOf<String, String>()
         val scores = mutableMapOf<String, Double>()
         fun add(id: String, name: String, value: Double) {

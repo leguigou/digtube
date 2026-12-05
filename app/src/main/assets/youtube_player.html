@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>html,body,iframe{border:0;margin:0;width:100%;height:100%;overflow:hidden;background:#000;display:block}</style>
+</head>
+<body>
+<script>
+  (function () {
+    var id = new URLSearchParams(window.location.search).get("video");
+    if (!/^[\w-]{11}$/.test(id || "")) return;
+    var origin = window.location.origin;
+    var frame = document.createElement("iframe");
+    frame.id = "player";
+    frame.title = "Lecteur YouTube";
+    frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    frame.src = "https://www.youtube.com/embed/" + id +
+      "?enablejsapi=1&playsinline=1&rel=0&autoplay=1&origin=" + encodeURIComponent(origin);
+    document.body.appendChild(frame);
+
+    var player;
+    var requestedTime = null;
+    var lastSeek = 0;
+    window.digtubeSeek = function (seconds) {
+      if (!player || typeof player.getPlayerState !== "function" || player.getPlayerState() !== YT.PlayerState.PAUSED) return;
+      var currentTime = player.getCurrentTime();
+      var duration = player.getDuration();
+      if (!isFinite(currentTime) || !isFinite(duration) || duration <= 0) return;
+      var now = Date.now();
+      var base = requestedTime !== null && now - lastSeek < 1000 && Math.abs(requestedTime - currentTime) < 3
+        ? requestedTime : currentTime;
+      requestedTime = Math.max(0, Math.min(duration, base + seconds));
+      lastSeek = now;
+      player.seekTo(requestedTime, true);
+    };
+    window.digtubePause = function () {
+      if (player && typeof player.getPlayerState === "function" && player.getPlayerState() === YT.PlayerState.PLAYING) {
+        player.pauseVideo();
+      }
+    };
+    window.onYouTubeIframeAPIReady = function () {
+      player = new YT.Player("player", { events: {
+        onStateChange: function (event) {
+          if (event.data === YT.PlayerState.PAUSED) {
+            console.info("DigTubePlayback:paused");
+          } else if (event.data !== YT.PlayerState.BUFFERING) {
+            requestedTime = null;
+            console.info("DigTubePlayback:other");
+          }
+        },
+        onError: function () { console.info("DigTubePlayback:unavailable"); }
+      }});
+    };
+    var api = document.createElement("script");
+    api.src = "https://www.youtube.com/iframe_api";
+    document.head.appendChild(api);
+  }());
+</script>
+</body>
+</html>
