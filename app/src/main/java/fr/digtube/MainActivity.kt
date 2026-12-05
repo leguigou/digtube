@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private val knownVideos = android.util.LruCache<String, Video>(70)
     private lateinit var library: Library
     private lateinit var account: YouTubeAccount
+    private lateinit var updatePanel: UpdatePanel
     private lateinit var frame: FrameLayout
     private lateinit var body: LinearLayout
     private var readingOrigin: ScrollView? = null
@@ -79,6 +80,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         library = Library(this)
+        updatePanel = UpdatePanel(this)
         account = YouTubeAccount(this) {
             if (screen == Screen.LIBRARY || screen == Screen.CHANNELS) {
                 show(screen, readingOrigin?.scrollY ?: 0)
@@ -99,9 +101,11 @@ class MainActivity : Activity() {
         setContentView(frame)
         val localVideo = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
         val awaitingConsent = savedInstanceState?.getBoolean("youtube_consent_pending") == true
+        val returningFromInstallPermission = updatePanel.consumePermissionReturn()
         show(when {
             localVideo != null -> Screen.STUDIO
             awaitingConsent -> Screen.LIBRARY
+            returningFromInstallPermission -> Screen.SETTINGS
             else -> Screen.HOME
         })
         localVideo?.let(studio::open)
@@ -118,6 +122,7 @@ class MainActivity : Activity() {
         restoreScrollY = scrollY
         screen = next
         leavePlayer()
+        updatePanel.detach()
         if (next != Screen.STUDIO) studio.detach()
         frame.removeAllViews()
         val shell = LinearLayout(this).apply {
@@ -677,6 +682,11 @@ class MainActivity : Activity() {
     }
 
     private fun settings() {
+        val updates = column()
+        body.addView(updates)
+        updatePanel.attach(updates)
+        body.addView(rule())
+        gap(body)
         hero("YouTube Data API", "La clé sert à rechercher et à ajouter des chaînes par @nom. Les liens vidéo directs fonctionnent sans clé.")
         val key = input("Clé API", library.apiKey)
         key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -1043,12 +1053,14 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         player?.onResume()
+        if (screen == Screen.SETTINGS) updatePanel.consumePermissionReturn()
     }
 
     override fun onDestroy() {
         leavePlayer()
         studio.close()
         account.close()
+        updatePanel.close()
         worker.shutdownNow()
         images.shutdownNow()
         super.onDestroy()

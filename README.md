@@ -20,6 +20,12 @@ Gradle génère l’APK de débogage dans `app/build/outputs/apk/debug/`.
 
 Sur GitHub, [Android DigTube](https://github.com/leguigou/digtube/actions/workflows/android.yml) compile et vérifie l’application. Les exécutions de la branche `main` fournissent un APK de débogage. Un tag `vX.Y.Z` correspondant à `versionName` déclenche la publication d’un APK signé dans [Releases](https://github.com/leguigou/digtube/releases). Utilise les APK de Releases pour les mises à jour successives et pour configurer OAuth avec une signature stable.
 
+## Mises à jour de DigTube
+
+Ouvre **Réglages → Mises à jour**, puis touche **Vérifier les mises à jour**. Lorsqu’une version plus récente est disponible, DigTube la télécharge depuis le [dépôt APK](https://digtube.deloffre.fr/apk/), vérifie l’empreinte SHA-256, le paquet Android, la version et la signature, puis propose l’installation. À la première mise à jour, Android peut demander d’autoriser DigTube comme source d’installation. Reviens ensuite dans DigTube et confirme l’installation.
+
+Les APK installés depuis les Releases GitHub et depuis le dépôt DigTube utilisent la même signature de distribution. Chaque tag de version envoie l’APK au dépôt avec la variable GitHub `APK_HUB_URL` et le secret `APK_HUB_TOKEN`. Le workflow vérifie les fichiers accessibles publiquement avant de publier la release GitHub.
+
 ## Activer la connexion Google
 
 La rubrique **Vous → Compte YouTube** utilise l’autorisation Google Play Services. DigTube demande le périmètre OAuth `youtube.readonly` pour afficher ta chaîne et tes abonnements par pages. Tu peux suivre dans DigTube une chaîne de ce compte depuis l’onglet **Abonnements**. Les « J’aime » et les suivis DigTube restent locaux.
