@@ -13,19 +13,23 @@ data class AiConfig(
     val model: String = "deepseek-chat",
     val key: String = "",
     val vision: Boolean = false,
-    val history: Boolean = true
+    val history: Boolean = false,
+    val sharePreferences: Boolean = false
 ) {
     val ready get() = enabled && url.startsWith("http") && model.isNotBlank()
     val providerName get() = AI_PROVIDERS.firstOrNull { it.id == provider }?.name ?: "Personnalisé"
 
     fun encode(): JSONObject = JSONObject().put("enabled", enabled).put("provider", provider).put("url", url)
         .put("model", model).put("key", key).put("vision", vision).put("history", history)
+        .put("sharePreferences", sharePreferences)
 
     companion object {
         fun decode(text: String?): AiConfig = runCatching {
             val json = JSONObject(text ?: return AiConfig())
+            val history = json.optBoolean("history", false)
             AiConfig(json.optBoolean("enabled"), json.optString("provider", "deepseek"), json.optString("url"),
-                json.optString("model"), json.optString("key"), json.optBoolean("vision"), json.optBoolean("history", true))
+                json.optString("model"), json.optString("key"), json.optBoolean("vision"), history,
+                json.optBoolean("sharePreferences", history))
         }.getOrDefault(AiConfig())
     }
 }
@@ -153,9 +157,8 @@ internal object AiRecommendations {
         Tu es l’assistant de recommandation de DigTube, un client YouTube personnel.
         À partir des goûts de l’utilisateur, propose des chaînes et des recherches YouTube pour découvrir du contenu proche mais nouveau.
         Règles :
-        - Si l’utilisateur fait une demande, elle prime TOUJOURS sur ses goûts : réponds à sa demande, même si elle s’éloigne
-          de ses habitudes. Ses goûts servent seulement quand il n’y a pas de demande, ou pour éviter de reproposer ce qu’il suit.
-          Dans ce cas, le profil décrit ce qu’il cherche maintenant, sans résumer son historique.
+        - Une demande explicite est prioritaire. Décris ce que l’utilisateur recherche actuellement, ou résume ses goûts
+          seulement s’ils sont fournis et qu’il n’a pas formulé de demande. Sans indication personnelle, propose des découvertes variées en français.
         - Propose uniquement des chaînes YouTube réelles que tu connais. Donne leur @pseudo exact seulement si tu en es sûr, sinon laisse "".
         - N’invente rien. Ne propose pas les chaînes déjà suivies ou aimées.
         - 6 chaînes au plus, 5 recherches au plus. Les recherches sont courtes (2 à 5 mots-clés), dans la langue des contenus aimés.
@@ -166,36 +169,35 @@ internal object AiRecommendations {
         "recherches":[{"requete":"","raison":""}],"image":""}
     """.trimIndent()
 
-    fun context(library: Library, includeHistory: Boolean, request: String): String = buildString {
-        val liked = library.liked()
-        val followed = library.channels()
-        val lovedChannels = library.likedChannels()
+    fun context(library: Library, config: AiConfig, request: String): String = buildString {
         if (request.isNotBlank()) appendLine("Demande de l’utilisateur (prioritaire) : ${request.trim()}").appendLine()
-            .appendLine("Ses goûts, à titre secondaire :")
-        val interests = library.recommender().topInterests(10)
-        if (interests.isNotEmpty()) appendLine("Mots fréquents dans ses J’aime : ${interests.joinToString(", ")}")
-        if (lovedChannels.isNotEmpty()) appendLine("Chaînes aimées : ${lovedChannels.take(40).joinToString(", ") { it.name }}")
-        if (followed.isNotEmpty()) appendLine("Chaînes suivies : ${followed.take(60).joinToString(", ") { it.name }}")
-        if (liked.isNotEmpty()) {
-            appendLine("Vidéos aimées (titre — chaîne) :")
-            liked.filter { it.title.isNotBlank() }.take(40).forEach { appendLine("- ${it.title.take(110)} — ${it.channel}") }
+        if (config.sharePreferences) {
+            val liked = library.liked().filter { it.title.isNotBlank() }.take(40)
+            val followed = library.channels().take(60)
+            val lovedChannels = library.likedChannels().take(40)
+            val disliked = library.disliked().filter { it.first.title.isNotBlank() }.take(20)
+            if (lovedChannels.isNotEmpty()) appendLine("Chaînes aimées : ${lovedChannels.joinToString(", ") { it.name }}")
+            if (followed.isNotEmpty()) appendLine("Chaînes suivies : ${followed.joinToString(", ") { it.name }}")
+            if (liked.isNotEmpty()) {
+                appendLine("Vidéos aimées (titre — chaîne) :")
+                liked.forEach { appendLine("- ${it.title.take(110)} — ${it.channel}") }
+            }
+            if (disliked.isNotEmpty()) {
+                appendLine("Titres marqués « pas pour moi ». Utilise-les uniquement pour repérer les sujets à éviter :")
+                disliked.forEach { (video, _) -> appendLine("- ${video.title.take(110)}") }
+            }
         }
-        val disliked = library.disliked().filter { it.first.title.isNotBlank() }.take(20)
-        if (disliked.isNotEmpty()) {
-            appendLine("Titres marqués « pas pour moi ». Utilise-les uniquement pour repérer les sujets à éviter :")
-            disliked.forEach { (video, _) -> appendLine("- ${video.title.take(110)}") }
-        }
-        if (includeHistory) {
+        if (config.history) {
             val watched = library.watched().filter { it.video.title.isNotBlank() }.take(40)
             if (watched.isNotEmpty()) {
                 appendLine("Dernières vidéos regardées (titre — chaîne · nombre de lectures) :")
                 watched.forEach { appendLine("- ${it.video.title.take(110)} — ${it.video.channel} · ${it.count}") }
             }
         }
-        if (liked.isEmpty() && followed.isEmpty() && lovedChannels.isEmpty() && (!includeHistory || library.watched().isEmpty())) {
-            appendLine("L’utilisateur n’a encore aucun J’aime ni abonnement : propose des chaînes variées et populaires en français.")
+        if (isEmpty()) {
+            appendLine("Suggère des chaînes YouTube variées et des recherches en français.")
         }
-    }.take(14_000)
+    }.take(14_000).trimEnd()
 
     fun request(client: AiClient, context: String, image: String?): AiAdvice {
         fun complete(prompt: String, maxTokens: Int) =

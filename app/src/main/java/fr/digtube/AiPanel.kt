@@ -18,6 +18,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import java.io.ByteArrayOutputStream
 
 /**
@@ -124,6 +125,7 @@ internal class AiPanel(private val a: MainActivity) {
         }
 
         // Demande libre et image facultative.
+        var sentPreview: TextView? = null
         val field: EditText = a.input("Ta demande (facultatif) : ex. des chaînes comme Micode en plus court", request).apply {
             setSingleLine(false)
             maxLines = 4
@@ -133,7 +135,10 @@ internal class AiPanel(private val a: MainActivity) {
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: android.text.Editable?) { request = s?.toString().orEmpty() }
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    request = s?.toString().orEmpty()
+                    sentPreview?.text = dataPreview(config)
+                }
             })
         }
         page.addView(field, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(14) })
@@ -147,7 +152,7 @@ internal class AiPanel(private val a: MainActivity) {
                     clipToOutline = true
                     addView(ImageView(a).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(picture) }, FrameLayout.LayoutParams(-1, -1))
                 }, LinearLayout.LayoutParams(a.dp(64), a.dp(64)))
-                attach.addView(a.label("Image jointe, analysée avec tes goûts.", 13, a.muted).apply { setPadding(a.dp(12), 0, a.dp(4), 0) },
+                attach.addView(a.label("Image jointe", 13, a.muted).apply { setPadding(a.dp(12), 0, a.dp(4), 0) },
                     LinearLayout.LayoutParams(0, -2, 1f))
                 attach.addView(a.iconButton(Glyph.CLOSE, "Retirer l’image", a.muted) { image = null; preview = null; render() })
             } else {
@@ -155,7 +160,7 @@ internal class AiPanel(private val a: MainActivity) {
             }
             page.addView(attach)
         }
-        page.addView(a.button(if (busy) step.ifBlank { "Analyse en cours…" } else if (advice == null) "Analyser mes goûts" else "Relancer l’analyse",
+        page.addView(a.button(if (busy) step.ifBlank { "Analyse en cours…" } else if (advice == null) "Chercher des recommandations" else "Relancer l’analyse",
             true, Glyph.SPARK) { analyse() }.apply { isEnabled = !busy }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(6) })
 
         // Transparence : ce qui part chez le fournisseur.
@@ -166,13 +171,13 @@ internal class AiPanel(private val a: MainActivity) {
         }
         page.addView(sent)
         if (showSent) {
-            page.addView(a.label(AiRecommendations.context(a.library, config.history, request) +
-                (if (image != null) "\n+ 1 image jointe" else ""), 11, a.textColor).apply {
+            sentPreview = a.label(dataPreview(config), 11, a.textColor).apply {
                 typeface = Typeface.MONOSPACE
                 background = a.rounded(a.surface, 14)
                 setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10))
                 setTextIsSelectable(true)
-            })
+            }
+            page.addView(sentPreview)
         }
 
         error?.let { (title, detail) ->
@@ -288,10 +293,13 @@ internal class AiPanel(private val a: MainActivity) {
         runCatching { a.startActivityForResult(intent, PICK_IMAGE) }.onFailure { a.notice("Aucune application ne permet de choisir une image.") }
     }
 
+    private fun dataPreview(config: AiConfig): String =
+        AiRecommendations.context(a.library, config, request) + if (config.vision && image != null) "\n+ 1 image jointe" else ""
+
     private fun analyse() {
         if (busy) return
         val config = a.library.ai
-        val text = AiRecommendations.context(a.library, config.history, request)
+        val text = AiRecommendations.context(a.library, config, request)
         val picture = image.takeIf { config.vision }
         val youtube = Catalog(a.library.apiKey)
         val known = (a.library.channels().map(Channel::id) + a.library.likedChannels().map(LikedChannel::id)).toSet()
