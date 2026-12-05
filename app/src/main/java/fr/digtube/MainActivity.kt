@@ -2818,7 +2818,10 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         box.addView(label("Le modèle doit accepter les images (ex. gpt-4o-mini, Gemini, Claude, Pixtral, ou Gemma 3 / Qwen2.5-VL dans LM Studio).",
             12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
-        box.addView(switch("Envoyer aussi l’historique de visionnage", config.history) {
+        box.addView(switch("Envoyer mes goûts et mes abonnements", config.sharePreferences) {
+            config = current().copy(sharePreferences = it); library.ai = config
+        })
+        box.addView(switch("Envoyer mon historique de visionnage", config.history) {
             config = current().copy(history = it); library.ai = config
         })
 
@@ -2859,10 +2862,10 @@ class MainActivity : Activity() {
         pair(save, tryModel)
         box.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         box.addView(result)
-        box.addView(label("Confidentialité : à chaque analyse, et seulement quand tu appuies sur Analyser, les titres et chaînes de tes " +
-            "J’aime, tes abonnements et (si activé) ton historique sont envoyés au fournisseur choisi. Ton nom et ton compte ne sont pas " +
-            "envoyés. La clé reste sur ce téléphone et n’est jamais exportée. Avec LM Studio ou Ollama, tout reste sur ton réseau. " +
-            "Les adresses http:// sont autorisées pour joindre un serveur local.", 12, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) })
+        box.addView(label("À chaque recherche, DigTube transmet ta demande au fournisseur choisi, avec l’image que tu joins. " +
+            "Les J’aime, les « Pas pour moi » et les abonnements sont transmis si tu actives le partage des goûts. " +
+            "Les vidéos regardées dépendent du réglage de l’historique. La clé de connexion n’est jamais exportée. " +
+            "Les adresses http:// permettent de joindre un serveur local.", 12, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) })
     }
 
     private fun appearanceControls(box: LinearLayout) {
