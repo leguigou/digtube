@@ -1421,7 +1421,7 @@ class MainActivity : Activity() {
             val liked = library.toggleLike(current)
             feedCache = null
             updatePill(view, if (liked) Glyph.HEART_FILLED else Glyph.HEART, if (liked) "J’aime" else "J’aime", if (liked) heart else textColor)
-            pop(view)
+            likeBurst(view, liked)
         })
         actions.addView(pillAction(Glyph.SHARE, "Partager") { share(current) })
         actions.addView(pillAction(Glyph.EXTERNAL, "YouTube") { openExternal(videoUri(current)) })
@@ -1497,10 +1497,10 @@ class MainActivity : Activity() {
         }
         val (likeButton, likeCaption) = railAction(Glyph.HEART, "J’aime") { button, caption ->
             // Stocké uniquement sur le téléphone : rien n’est envoyé à YouTube.
-            library.toggleLike(current)
+            val liked = library.toggleLike(current)
             feedCache = null
             paintLike(button, caption)
-            pop(button)
+            likeBurst(button, liked)
         }
         paintLike(likeButton, likeCaption)
         railAction(Glyph.SHARE, "Partager") { _, _ -> share(current) }
@@ -2906,7 +2906,7 @@ class MainActivity : Activity() {
                 val now = library.toggleLike(video)
                 (getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (now) Glyph.HEART_FILLED else Glyph.HEART, if (now) heart else Color.WHITE))
                 contentDescription = likeLabel(video.id)
-                pop(this)
+                likeBurst(this, now)
             }
         }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END))
         if (video.title.isBlank()) {
@@ -3150,7 +3150,7 @@ class MainActivity : Activity() {
         view.setOnClickListener {
             val liked = library.toggleLike(knownVideos.get(video.id) ?: video)
             paint()
-            pop(view)
+            likeBurst(view, liked)
             notice(if (liked) "Ajoutée à tes J’aime ♥" else "Retirée de tes J’aime", short = true)
         }
         return view
@@ -3170,7 +3170,7 @@ class MainActivity : Activity() {
             val liked = library.toggleChannelLike(channel, avatarUrls[channel.id].orEmpty())
             feedCache = null
             paint()
-            pop(view)
+            likeBurst(view, liked)
             notice(if (liked) "${channel.name} ajoutée à tes chaînes aimées ♥" else "${channel.name} retirée de tes chaînes aimées", short = true)
         }
         return view
@@ -3203,6 +3203,10 @@ class MainActivity : Activity() {
         view.text = text
         view.setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, ink, dp(18)), null, null, null)
     }
+
+    /** Effet visuel du J’aime : rebond du cœur, onde en dégradé et pluie de petits cœurs et d’étincelles. */
+    internal fun likeBurst(view: View, liked: Boolean) =
+        LikeEffect.play(view, liked, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)), muted)
 
     internal fun pop(view: View) {
         view.animate().cancel()
