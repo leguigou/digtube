@@ -93,6 +93,15 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             Glyph.CHECK -> path(5f, 12.5f, 10f, 17.5f, 19f, 7f)
             Glyph.CLOSE -> { canvas.drawLine(6f, 6f, 18f, 18f, paint); canvas.drawLine(18f, 6f, 6f, 18f, paint) }
             Glyph.CHEVRON -> path(9f, 5f, 16f, 12f, 9f, 19f)
+            Glyph.SEND -> path(3.5f, 11.2f, 20.5f, 3.5f, 13.2f, 20.5f, 10.8f, 13.2f, fill = true)
+            Glyph.IMAGE -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(3.5f, 5f, 20.5f, 19f, 3f, 3f, paint)
+                path(4f, 16.5f, 9f, 11.5f, 13f, 15.5f, 15.5f, 13f, 20f, 17.5f)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(15.5f, 9f, 1.6f, paint)
+                paint.style = Paint.Style.STROKE
+            }
             Glyph.REFRESH -> { canvas.drawArc(5f, 5f, 19f, 19f, -50f, 290f, false, paint); path(12.5f, 4f, 16.5f, 6.6f, 13.5f, 10f) }
             Glyph.PLAY -> path(8f, 5f, 19f, 12f, 8f, 19f, fill = true)
             Glyph.LINK -> {

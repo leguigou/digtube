@@ -107,6 +107,8 @@ class MainActivity : Activity() {
     private var feedExhausted = false
     private val impressedThisSession = HashSet<String>()
     private var onNearBottom: (() -> Unit)? = null
+    // Posts avec images de tes chaînes, glissés de temps en temps dans le fil (lus une fois par actualisation).
+    private var feedPosts: List<Pair<Channel, Post>>? = null
     private var searchResults = Page<Video>(emptyList())
     private var query = ""
     private var shortResults = Page<Video>(emptyList())
@@ -397,6 +399,29 @@ class MainActivity : Activity() {
         feedSearches = 0
         feedExhausted = false
         impressedThisSession.clear()
+        feedPosts = null
+    }
+
+    /**
+     * Lit les posts publics de trois de tes chaînes préférées et garde ceux qui ont des images.
+     * Lecture de la page youtube.com (pas d’API officielle) : peut cesser de fonctionner si YouTube la change.
+     */
+    private fun loadFeedPosts() {
+        if (feedPosts != null) return
+        val names = (library.channels().map { it.id to it.name } + library.likedChannels().map { it.id to it.name } +
+            library.liked().map { it.channelId to it.channel }).filter { it.second.isNotBlank() }.toMap()
+        val owners = sources().filter { it in names }.take(3).map { Channel(it, names.getValue(it)) }
+        feedPosts = emptyList()
+        if (owners.isEmpty()) return
+        val catalog = Catalog(library.apiKey)
+        Thread {
+            val found = owners.map { owner ->
+                runCatching { catalog.posts(owner.id) }.getOrDefault(emptyList()).filter { it.images.isNotEmpty() }.take(4).map { owner to it }
+            }
+            // Mélange chaîne par chaîne : un post de chacune, puis le suivant…
+            val mixed = (0 until (found.maxOfOrNull { it.size } ?: 0)).flatMap { index -> found.mapNotNull { it.getOrNull(index) } }
+            runOnUiThread { if (feedPosts?.isEmpty() == true) feedPosts = mixed }
+        }.start()
     }
 
     private fun restorePosition() {
@@ -521,6 +546,7 @@ class MainActivity : Activity() {
             fetchFeed(status) { videos -> renderFeed(shelf, videos) }
         }
         loadDiscovery(shelf)
+        loadFeedPosts()
     }
 
     /** Ligne horizontale des chaînes aimées et suivies, avec leur image de profil. */
@@ -626,16 +652,38 @@ class MainActivity : Activity() {
         }
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
 
-        stream.firstOrNull()?.let { card(list, it, Screen.HOME, recommender.reason(it)) }
-        if (clips.isNotEmpty() && recommender.tuning.shortsInHome) {
-            shortGrid(list, clips, "Shorts", Screen.HOME, limit = 4) { show(Screen.SHORTS) }
+        // Toutes les 6 vidéos, un bloc : 4 Shorts, puis un post en images, en alternance.
+        var clipCursor = 0
+        var postCursor = 0
+        var slot = 0
+        fun block(target: LinearLayout) {
+            val posts = feedPosts.orEmpty()
+            val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
+            val wantPost = slot++ % 2 == 1
+            if ((wantPost || !shortsOk) && postCursor < posts.size) {
+                val (owner, post) = posts[postCursor++]
+                val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
+                box.addView(label("Post · ${owner.name}", 12, accent, true).apply { setPadding(0, dp(12), 0, 0) })
+                channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
+                target.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
+            } else if (shortsOk) {
+                val chunk = clips.subList(clipCursor, minOf(clipCursor + 4, clips.size)).toList()
+                clipCursor += 4
+                shortGrid(target, chunk, "Shorts", Screen.HOME, limit = 4) { show(Screen.SHORTS) }
+            }
         }
+        fun put(target: LinearLayout, index: Int, video: Video) {
+            card(target, video, Screen.HOME, recommender.reason(video))
+            if (index % 6 == 0) block(target)
+        }
+        stream.firstOrNull()?.let { card(list, it, Screen.HOME, recommender.reason(it)) }
+        block(list)
         val cards = column()
         list.addView(cards)
         val footer = column()
         list.addView(footer)
         var rendered = minOf(feedShown, stream.size)
-        stream.drop(1).take(rendered - 1).forEach { card(cards, it, Screen.HOME, recommender.reason(it)) }
+        stream.take(rendered).forEachIndexed { index, video -> if (index > 0) put(cards, index, video) }
         impress(stream.take(rendered))
         var loading = false
         var laterShown = false
@@ -667,7 +715,7 @@ class MainActivity : Activity() {
             if (loading || !list.isAttachedToWindow) return
             if (rendered < stream.size) {
                 val next = stream.subList(rendered, minOf(rendered + FEED_PAGE, stream.size)).toList()
-                next.forEach { card(cards, it, Screen.HOME, recommender.reason(it)) }
+                next.forEachIndexed { offset, video -> put(cards, rendered + offset, video) }
                 rendered += next.size
                 feedShown = maxOf(feedShown, rendered)
                 impress(next)
@@ -1284,7 +1332,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun openShorts(videos: List<Video>, index: Int, from: Screen = screen) {
+    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen) {
         shortPlaylist = videos
         shortIndex = index
         watch(videos[index], from, true)
@@ -2513,40 +2561,8 @@ class MainActivity : Activity() {
                     .setPositiveButton("Saisir à la main") { _, _ -> manualEntry() }.show()
                 return
             }
-            lateinit var dialog: AlertDialog
-            val list = column()
-            fun fill(filter: String) {
-                list.removeAllViews()
-                val shown = available.filter { filter.isBlank() || it.contains(filter, ignoreCase = true) }
-                if (shown.isEmpty()) list.addView(label("Aucun modèle ne correspond.", 14, muted).apply { setPadding(dp(8), dp(12), 0, dp(12)) })
-                shown.forEach { id ->
-                    val selected = id == chosen
-                    list.addView(row().apply {
-                        setPadding(dp(14), dp(12), dp(14), dp(12))
-                        background = ripple(if (selected) accentSurface else Color.TRANSPARENT, 14)
-                        isFocusable = true
-                        addView(label(id, 15, if (selected) accent else textColor, selected).apply {
-                            maxLines = 2; ellipsize = TextUtils.TruncateAt.MIDDLE
-                        }, LinearLayout.LayoutParams(0, -2, 1f))
-                        if (selected) addView(icon(Glyph.CHECK, accent), LinearLayout.LayoutParams(dp(20), dp(20)))
-                        setOnClickListener { dialog.dismiss(); pick(id) }
-                    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
-                }
-            }
-            val content = column().apply { setPadding(dp(16), dp(6), dp(16), 0) }
-            if (available.size > 8) content.addView(input("Filtrer (ex. chat, mini, vision…)").apply {
-                addTextChangedListener(object : android.text.TextWatcher {
-                    override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                    override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = fill(text?.toString().orEmpty())
-                    override fun afterTextChanged(text: android.text.Editable?) = Unit
-                })
-            })
-            content.addView(ScrollView(this).apply { addView(list) },
-                LinearLayout.LayoutParams(-1, dp(minOf(380, available.size * 52 + 20))))
-            fill("")
-            dialog = AlertDialog.Builder(this).setTitle("Choisir un modèle").setView(content)
-                .setNegativeButton("Annuler", null)
-                .setNeutralButton("Saisir à la main") { _, _ -> manualEntry() }.show()
+            choiceSheet("Choisir un modèle", "${config.providerName} · ${available.size} modèle${if (available.size > 1) "s" else ""}",
+                available, chosen, "Filtrer (ex. chat, mini, vision…)", ::pick, "Saisir un autre nom" to { manualEntry() })
         }
 
         box.addView(button("Tester la connexion", true, Glyph.SPARK) {
@@ -3399,7 +3415,7 @@ class MainActivity : Activity() {
         gap(parent)
     }
 
-    private fun shortTile(video: Video, play: () -> Unit): View {
+    internal fun shortTile(video: Video, play: () -> Unit): View {
         val tile = MediaFrame(9f / 16f).apply {
             background = rounded(0xff30384f.toInt(), 18)
             foreground = ripple(Color.TRANSPARENT, 18)
@@ -3977,6 +3993,93 @@ class MainActivity : Activity() {
             box.addView(card, LinearLayout.LayoutParams(-1, -2))
         }
         return box
+    }
+
+    /**
+     * Feuille de choix qui monte du bas : titre, sous-titre, filtre instantané, lignes arrondies avec une
+     * pastille d’initiale et une coche sur l’élément choisi, plus une action secondaire facultative.
+     */
+    internal fun choiceSheet(title: String, subtitle: String?, items: List<String>, selected: String?, filterHint: String,
+                             pick: (String) -> Unit, extra: Pair<String, () -> Unit>? = null) {
+        val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
+        val sheet = column().apply {
+            background = GradientDrawable().apply {
+                setColor(card)
+                val r = dp(28).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            }
+            setPadding(dp(18), dp(10), dp(18), dp(16))
+        }
+        sheet.addView(View(this).apply { background = rounded(line, 3) },
+            LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(12) })
+        val head = row()
+        head.addView(FrameLayout(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }
+            addView(icon(Glyph.SPARK, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val titles = column().apply { setPadding(dp(12), 0, 0, 0) }
+        titles.addView(label(title, 19, textColor, true))
+        subtitle?.let { titles.addView(label(it, 13, muted)) }
+        head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(iconButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() })
+        sheet.addView(head)
+        val list = column()
+        fun fill(filter: String) {
+            list.removeAllViews()
+            val shown = items.filter { filter.isBlank() || it.contains(filter, ignoreCase = true) }
+            if (shown.isEmpty()) list.addView(label("Aucun résultat pour « $filter ».", 14, muted).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(24)) }, LinearLayout.LayoutParams(-1, -2))
+            shown.forEach { item ->
+                val active = item == selected
+                list.addView(row().apply {
+                    setPadding(dp(10), dp(10), dp(14), dp(10))
+                    background = ripple(if (active) accentSurface else Color.TRANSPARENT, 16)
+                    isFocusable = true
+                    contentDescription = item
+                    val initial = item.substringAfterLast('/').firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '•'
+                    addView(label(initial.toString(), 15, if (active) Color.WHITE else accent, true).apply {
+                        gravity = Gravity.CENTER
+                        background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd))
+                            .apply { shape = GradientDrawable.OVAL } else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
+                    }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                    val names = column().apply { setPadding(dp(12), 0, dp(8), 0) }
+                    names.addView(label(item.substringAfterLast('/'), 15, if (active) accent else textColor, true).apply {
+                        maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+                    if ('/' in item) names.addView(label(item.substringBeforeLast('/'), 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                    else if (active) names.addView(label("Modèle actuel", 12, accent))
+                    addView(names, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (active) addView(icon(Glyph.CHECK, accent), LinearLayout.LayoutParams(dp(22), dp(22)))
+                    setOnClickListener { dialog.dismiss(); pick(item) }
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+            }
+        }
+        if (items.size > 6) sheet.addView(input(filterHint).apply {
+            background = fieldBackground(22)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.SEARCH, muted, dp(20)), null, null, null)
+            compoundDrawablePadding = dp(10)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = fill(text?.toString().orEmpty())
+                override fun afterTextChanged(text: android.text.Editable?) = Unit
+            })
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(14), 0, dp(6)) })
+        fill("")
+        val maxHeight = (resources.displayMetrics.heightPixels * .55f).toInt()
+        sheet.addView(ScrollView(this).apply { addView(list) },
+            LinearLayout.LayoutParams(-1, minOf(maxHeight, items.size * dp(62) + dp(8))).apply { topMargin = dp(8) })
+        extra?.let { (name, action) ->
+            sheet.addView(button(name, glyph = Glyph.PLUS) { dialog.dismiss(); action() },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        dialog.setContentView(sheet)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(resources.displayMetrics.widthPixels, -2)
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(.5f)
+            attributes = attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
+        }
+        dialog.show()
     }
 
     internal fun label(value: String, size: Int, ink: Int, bold: Boolean = false) = TextView(this).apply {

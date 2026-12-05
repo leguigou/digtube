@@ -396,11 +396,14 @@ internal class ChannelPage(private val a: MainActivity) {
         }
     }
 
-    private fun postCard(box: LinearLayout, post: Post) {
+    /** Carte d’un post ; aussi utilisée dans le fil de l’Accueil (avec la chaîne d’origine en paramètre). */
+    internal fun postCard(box: LinearLayout, post: Post, owner: Channel = channel, from: MainActivity.Screen = MainActivity.Screen.CHANNEL,
+                          divider: Boolean = true) {
+        val title = owner.name
         val card = a.column().apply { setPadding(0, a.dp(14), 0, a.dp(10)) }
         val head = a.row()
-        if (post.authorAvatar.isNotBlank()) a.rememberAvatar(channel.id, post.authorAvatar)
-        head.addView(a.avatar(channel.id, post.author.ifBlank { title }, 42, clickable = false), LinearLayout.LayoutParams(a.dp(42), a.dp(42)))
+        if (post.authorAvatar.isNotBlank()) a.rememberAvatar(owner.id, post.authorAvatar)
+        head.addView(a.avatar(owner.id, post.author.ifBlank { title }, 42, clickable = from != MainActivity.Screen.CHANNEL), LinearLayout.LayoutParams(a.dp(42), a.dp(42)))
         val names = a.column().apply { setPadding(a.dp(12), 0, 0, 0) }
         names.addView(a.label(post.author.ifBlank { title }, 15, a.textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         if (post.published.isNotBlank()) names.addView(a.label(post.published, 13, a.muted))
@@ -439,7 +442,7 @@ internal class ChannelPage(private val a: MainActivity) {
         }
         post.videoId?.let { id ->
             val video = Video(id)
-            a.compactRow(card, video, MainActivity.Screen.CHANNEL, showChannel = true)
+            a.compactRow(card, video, from, showChannel = true)
         }
         val stats = a.row().apply { setPadding(0, a.dp(8), 0, 0) }
         if (post.likes.isNotBlank()) stats.addView(stat("👍 ${post.likes}"))
@@ -448,7 +451,7 @@ internal class ChannelPage(private val a: MainActivity) {
         stats.addView(a.iconButton(Glyph.SHARE, "Partager le post") { a.shareText(link) })
         card.addView(stats)
         box.addView(card)
-        box.addView(a.rule())
+        if (divider) box.addView(a.rule())
     }
 
     private fun stat(text: String) = a.label(text, 14, a.textColor, true).apply {
