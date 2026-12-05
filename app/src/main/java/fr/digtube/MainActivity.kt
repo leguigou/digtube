@@ -394,12 +394,27 @@ class MainActivity : Activity() {
                 isEnabled = !account.loading
             })
             account.message?.let { panel.addView(label(it, 14, muted)) }
+            accountDetail(panel)
         } else {
             panel.addView(button("Voir mes abonnements") { show(Screen.CHANNELS) })
             panel.addView(button("Se déconnecter") { account.disconnect() })
         }
         body.addView(panel)
         gap(body)
+    }
+
+    private fun accountDetail(parent: LinearLayout) {
+        val detail = account.detail ?: return
+        parent.addView(label("Détail technique", 13, muted, true).apply { setPadding(0, dp(8), 0, dp(2)) })
+        parent.addView(label(detail, 12, textColor).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        })
+        parent.addView(button("Copier le détail") {
+            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Détail connexion Google", detail))
+            notice("Détail copié.")
+        })
     }
 
     private fun openShorts(videos: List<Video>, index: Int, from: Screen = screen) {
@@ -509,6 +524,7 @@ class MainActivity : Activity() {
             body.addView(line)
         }
         account.message?.let { body.addView(label(it, 14, muted)) }
+        accountDetail(body)
         if (account.loading) {
             body.addView(label("Chargement des abonnements…", 14, muted))
         } else if (page == null) {

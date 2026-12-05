@@ -279,7 +279,28 @@ class Catalog(private val key: String) {
         android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
 }
 
-internal class GoogleHttpFailure(val status: Int) : IllegalStateException("YouTube a répondu avec le code $status.")
+internal class GoogleHttpFailure(val status: Int, val reason: String? = null, val detail: String? = null) :
+    IllegalStateException("YouTube a répondu avec le code $status.")
+
+private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHttpFailure {
+    val body = runCatching {
+        connection.errorStream?.use { stream ->
+            val buffer = ByteArray(8_192)
+            var total = 0
+            while (total < buffer.size) {
+                val count = stream.read(buffer, total, buffer.size - total)
+                if (count < 0) break
+                total += count
+            }
+            String(buffer, 0, total, Charsets.UTF_8)
+        }
+    }.getOrNull()
+    val error = runCatching { org.json.JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
+    val reason = error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
+        ?: error?.optString("status")?.ifBlank { null }
+    val message = error?.optString("message")?.ifBlank { null }
+    return GoogleHttpFailure(status, reason, message)
+}
 
 fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
                 read: (java.io.InputStream) -> T): T {
@@ -291,7 +312,7 @@ fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
     if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
     try {
         val status = connection.responseCode
-        if (status !in 200..299) throw GoogleHttpFailure(status)
+        if (status !in 200..299) throw googleFailure(status, connection)
         return connection.inputStream.use(read)
     } finally {
         connection.disconnect()
