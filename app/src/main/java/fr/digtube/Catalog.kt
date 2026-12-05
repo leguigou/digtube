@@ -9,6 +9,9 @@ import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
 
 data class Video(
     val id: String,
@@ -22,9 +25,25 @@ data class Video(
     val views: Long? = null
 ) {
     val label get() = title.ifBlank { "Vidéo YouTube · $id" }
+    val publishedInstant get() = if (published.isBlank()) null else try {
+        OffsetDateTime.parse(published).toInstant()
+    } catch (_: DateTimeParseException) {
+        null
+    }
 }
 
 data class Channel(val id: String, val name: String)
+
+internal fun channelsByLatestUpload(channels: List<Channel>, videos: Sequence<Video>): List<Channel> {
+    val ids = channels.mapTo(HashSet(), Channel::id)
+    val latest = HashMap<String, Instant>()
+    for (video in videos) {
+        if (video.channelId !in ids) continue
+        val published = video.publishedInstant ?: continue
+        latest.merge(video.channelId, published, ::maxOf)
+    }
+    return channels.sortedWith(compareByDescending<Channel> { latest[it.id] })
+}
 
 data class ChannelProfile(
     val id: String,
