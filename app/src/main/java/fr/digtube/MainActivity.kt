@@ -43,7 +43,22 @@ class MainActivity : Activity() {
         const val IMPORT_DATA = 63
         const val HEADER_HEIGHT = 60
         const val BACKUP_NAME = "digtube-sauvegarde.json"
+        /** Rouvre la page Apparence après le redémarrage de l’activité qui applique le thème. */
+        var reopenAppearance = false
     }
+
+    /** Applique l’apparence choisie (clair ou sombre forcé) avant que les ressources soient lues. */
+    override fun attachBaseContext(base: android.content.Context) {
+        val mode = base.getSharedPreferences("library", MODE_PRIVATE).getInt("appearance", 0)
+        if (mode == 0) { super.attachBaseContext(base); return }
+        val config = Configuration(base.resources.configuration)
+        config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+            if (mode == 2) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        super.attachBaseContext(base.createConfigurationContext(config))
+    }
+
+    internal val night get() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     internal val ground get() = getColor(R.color.ground)
     internal val surface get() = getColor(R.color.surface)
@@ -55,6 +70,7 @@ class MainActivity : Activity() {
     internal val heart get() = getColor(R.color.heart)
     private val onAccent get() = getColor(R.color.on_accent)
     internal val accentSurface get() = getColor(R.color.accent_surface)
+    internal val line get() = getColor(R.color.line)
 
     private val worker = Executors.newSingleThreadExecutor()
     private val images = Executors.newFixedThreadPool(3)
@@ -118,7 +134,7 @@ class MainActivity : Activity() {
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         frame = FrameLayout(this)
-        frame.setBackgroundColor(ground)
+        frame.background = backdrop()
         frame.setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val keyboard = insets.getInsets(WindowInsets.Type.ime())
@@ -133,6 +149,7 @@ class MainActivity : Activity() {
             localVideo != null -> Screen.STUDIO
             awaitingConsent -> Screen.LIBRARY
             returningFromInstallPermission -> Screen.SETTINGS.also { settingsPage = SettingsPage.UPDATES }
+            reopenAppearance -> Screen.SETTINGS.also { settingsPage = SettingsPage.APPEARANCE; reopenAppearance = false }
             else -> Screen.HOME
         })
         localVideo?.let(studio::open)
@@ -153,7 +170,7 @@ class MainActivity : Activity() {
         updatePanel.detach()
         if (next != Screen.STUDIO) studio.detach()
         frame.removeAllViews()
-        frame.setBackgroundColor(if (next == Screen.SHORT_PLAYER) Color.BLACK else ground)
+        if (next == Screen.SHORT_PLAYER) frame.setBackgroundColor(Color.BLACK) else frame.background = backdrop()
         applyPlayerSystemBars()
         if (next == Screen.SHORT_PLAYER) {
             readingOrigin = null
@@ -220,7 +237,11 @@ class MainActivity : Activity() {
         val stack = FrameLayout(this)
         stack.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         topBar?.let { bar ->
-            bar.setBackgroundColor(ground)
+            bar.background = if (night) android.graphics.drawable.LayerDrawable(arrayOf(
+                android.graphics.drawable.ColorDrawable(ground),
+                GradientDrawable().apply { setColor(Color.TRANSPARENT); setStroke(dp(1), line) })).apply {
+                setLayerInset(1, -dp(2), -dp(2), -dp(2), 0)
+            } else android.graphics.drawable.ColorDrawable(ground)
             stack.addView(bar, FrameLayout.LayoutParams(-1, dp(HEADER_HEIGHT), Gravity.TOP))
             hideOnScroll(scroll, bar)
         }
@@ -450,13 +471,10 @@ class MainActivity : Activity() {
     private fun search(short: Boolean) {
         val currentQuery = if (short) shortQuery else query
         val currentResults = if (short) shortResults else searchResults
-        val field = input(if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery)
-        body.addView(field)
-        val find = button("Chercher", true) { find(field.text.toString(), short, false) }
-        body.addView(find)
-        field.setSingleLine(true)
-        field.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-        field.setOnEditorActionListener { _, _, _ -> find.performClick(); true }
+        if (!short && currentQuery.isBlank()) searchHero()
+        val field = searchBar(body, if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery,
+            autofocus = !short && currentQuery.isBlank()) { term -> find(term, short, false) }
+        if (!short && currentQuery.isBlank()) searchIdeas(field)
         if (library.apiKey.isBlank()) {
             section(body, "Recherche YouTube", "Une clé YouTube Data API est requise pour la recherche. Les liens directs fonctionnent sans clé.")
             body.addView(button("Configurer la clé", true, Glyph.SETTINGS) { openSettings(SettingsPage.API) })
@@ -479,9 +497,208 @@ class MainActivity : Activity() {
         val catalog = Catalog(library.apiKey)
         task({ catalog.search(term, short, if (more) old.next else null) }) { page ->
             val result = Page((if (more) old.items + page.items else page.items).distinctBy(Video::id), page.next)
+            if (!more) library.rememberSearch(term)
             if (short) { shortQuery = term; shortResults = result } else { query = term; searchResults = result }
             show(if (short) Screen.SHORTS else Screen.SEARCH)
         }
+    }
+
+    private fun searchHero() {
+        body.addView(label("RECHERCHE", 12, muted, true).apply { letterSpacing = .18f; setPadding(dp(4), dp(10), 0, 0) })
+        body.addView(gradientText(label("Que veux-tu regarder ?", 28, textColor, true)).apply {
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = -.02f
+            setPadding(dp(2), dp(4), 0, dp(10))
+        })
+    }
+
+    private val suggestHandler by lazy { android.os.Handler(mainLooper) }
+    private var suggestToken = 0
+
+    /**
+     * Grande barre de recherche : icône, champ, effacement et bouton dégradé, avec des suggestions
+     * qui s’affichent pendant la frappe (recherches récentes, puis suggestions YouTube).
+     */
+    private fun searchBar(parent: LinearLayout, hintText: String, value: String, autofocus: Boolean,
+                          submit: (String) -> Unit): EditText {
+        val bar = row().apply {
+            background = fieldBackground(30)
+            setPadding(dp(16), 0, dp(6), 0)
+            elevation = dp(2).toFloat()
+        }
+        bar.addView(icon(Glyph.SEARCH, muted), LinearLayout.LayoutParams(dp(22), dp(22)))
+        val field = EditText(this).apply {
+            hint = hintText
+            setText(value)
+            setSingleLine(true)
+            setTextColor(textColor)
+            setHintTextColor(muted)
+            textSize = 17f
+            background = null
+            setPadding(dp(12), 0, dp(4), 0)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            // Le liseré de focus est porté par la barre entière.
+            setOnFocusChangeListener { _, focused -> bar.isActivated = focused; bar.refreshDrawableState() }
+        }
+        bar.addView(field, LinearLayout.LayoutParams(0, dp(60), 1f))
+        val clear = iconButton(Glyph.CLOSE, "Effacer la saisie") { field.setText(""); field.requestFocus() }
+        clear.visibility = if (value.isEmpty()) View.GONE else View.VISIBLE
+        bar.addView(clear, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val go = FrameLayout(this).apply {
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
+                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL },
+                null)
+            elevation = dp(3).toFloat()
+            contentDescription = "Chercher"
+            isFocusable = true
+            addView(icon(Glyph.SEARCH, onAccent), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        }
+        bar.addView(go, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(4) })
+        parent.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(4)) })
+
+        val panel = column().apply {
+            background = rounded(card, 20)
+            elevation = dp(6).toFloat()
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            visibility = View.GONE
+        }
+        parent.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(4), dp(2), dp(8)) })
+
+        fun send(term: String) {
+            val clean = term.trim()
+            if (clean.isEmpty()) return
+            suggestToken++
+            panel.visibility = View.GONE
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(field.windowToken, 0)
+            submit(clean)
+        }
+
+        fun render(term: String, items: List<String>) {
+            panel.removeAllViews()
+            val recent = library.recentSearches.toSet()
+            items.forEach { text ->
+                val line = row().apply {
+                    setPadding(dp(12), dp(4), dp(2), dp(4))
+                    minimumHeight = dp(48)
+                    background = ripple(Color.TRANSPARENT, 14)
+                    isFocusable = true
+                    setOnClickListener { send(text) }
+                }
+                line.addView(icon(if (text in recent) Glyph.HISTORY else Glyph.SEARCH, muted), LinearLayout.LayoutParams(dp(20), dp(20)))
+                // La partie déjà tapée reste normale, la complétion proposée est en gras.
+                val shown = android.text.SpannableString(text)
+                val start = if (text.startsWith(term, ignoreCase = true)) term.length else 0
+                if (start < text.length) shown.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, text.length, 0)
+                line.addView(label("", 16, textColor).apply {
+                    setText(shown)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(14), 0, dp(8), 0)
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                // Flèche « compléter » : recopie la suggestion dans le champ sans lancer la recherche.
+                line.addView(iconButton(Glyph.EXTERNAL, "Compléter avec $text") {
+                    field.setText("$text ")
+                    field.setSelection(field.text.length)
+                }.apply { rotationY = 180f }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                panel.addView(line)
+            }
+            panel.visibility = if (items.isEmpty() || !field.hasFocus()) View.GONE else View.VISIBLE
+        }
+
+        fun local(term: String): List<String> {
+            val lower = term.lowercase()
+            return library.recentSearches.filter { it.lowercase().startsWith(lower) && !it.equals(term, true) }.take(3)
+        }
+
+        field.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val term = s?.toString().orEmpty()
+                clear.visibility = if (term.isEmpty()) View.GONE else View.VISIBLE
+                val token = ++suggestToken
+                suggestHandler.removeCallbacksAndMessages(null)
+                if (term.isBlank() || YouTubeLinks.video(term) != null) { panel.visibility = View.GONE; return }
+                render(term, local(term))
+                // Petit délai pour ne pas interroger le service à chaque lettre.
+                suggestHandler.postDelayed({
+                    images.execute {
+                        val remote = runCatching { Catalog.suggest(term.trim()) }.getOrDefault(emptyList())
+                        runOnUiThread {
+                            if (token != suggestToken || isDestroyed) return@runOnUiThread
+                            val merged = (local(term) + remote).distinctBy { it.lowercase() }
+                                .filterNot { it.equals(term.trim(), true) }.take(8)
+                            render(term, merged)
+                        }
+                    }
+                }, 220)
+            }
+        })
+        field.setOnEditorActionListener { _, _, _ -> send(field.text.toString()); true }
+        go.setOnClickListener { send(field.text.toString()) }
+        if (autofocus) field.post {
+            field.requestFocus()
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+        return field
+    }
+
+    /** Idées quand le champ est vide : recherches récentes et sujets tirés de tes J’aime. */
+    private fun searchIdeas(field: EditText) {
+        val recent = library.recentSearches
+        if (recent.isNotEmpty()) {
+            val head = row().apply { setPadding(dp(4), dp(14), 0, dp(2)) }
+            head.addView(label("Recherches récentes", 16, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(label("Effacer", 14, accent, true).apply {
+                setPadding(dp(12), dp(8), dp(8), dp(8))
+                background = ripple(Color.TRANSPARENT, 12)
+                setOnClickListener { library.recentSearches = emptyList(); show(Screen.SEARCH) }
+            })
+            body.addView(head)
+            body.addView(chipFlow(recent.take(8).map { it to Glyph.HISTORY }) { find(it, false, false) })
+        }
+        val ideas = library.recommender().topInterests(8).filterNot { idea -> recent.any { it.equals(idea, true) } }
+        if (ideas.isNotEmpty()) {
+            body.addView(label("Inspiré de tes J’aime", 16, textColor, true).apply { setPadding(dp(4), dp(16), 0, dp(2)) })
+            body.addView(chipFlow(ideas.map { it to Glyph.SPARK }) { find(it, false, false) })
+        }
+        if (recent.isEmpty() && ideas.isEmpty()) {
+            body.addView(label("Astuce : colle un lien YouTube pour ouvrir la vidéo directement. Tes recherches récentes " +
+                "s’afficheront ici, uniquement sur ce téléphone.", 14, muted).apply { setPadding(dp(4), dp(14), dp(4), 0) })
+        }
+    }
+
+    /** Pastilles qui passent à la ligne, avec une icône. */
+    private fun chipFlow(items: List<Pair<String, Glyph>>, action: (String) -> Unit): View {
+        val width = resources.displayMetrics.widthPixels - dp(40)
+        val wrap = column()
+        var current = row().also { wrap.addView(it) }
+        var used = 0
+        val paint = android.graphics.Paint().apply { textSize = 14 * resources.displayMetrics.scaledDensity }
+        items.forEach { (text, glyph) ->
+            val shown = if (text.length > 28) text.take(27) + "…" else text
+            val chip = label(shown, 14, textColor, true).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = dp(40)
+                setPadding(dp(12), 0, dp(14), 0)
+                background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                    GradientDrawable().apply { setColor(surface); cornerRadius = dp(20).toFloat(); setStroke(dp(1), line) }, null)
+                setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, if (glyph == Glyph.SPARK) accent else muted, dp(16)), null, null, null)
+                compoundDrawablePadding = dp(6)
+                isFocusable = true
+                setOnClickListener { action(text) }
+            }
+            val size = paint.measureText(shown).toInt() + dp(12 + 14 + 16 + 6 + 8)
+            if (used > 0 && used + size > width) {
+                current = row().also { wrap.addView(it) }
+                used = 0
+            }
+            current.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, dp(4), dp(8), dp(4)) })
+            used += size
+        }
+        return wrap
     }
 
     private fun shorts() {
@@ -1247,6 +1464,7 @@ class MainActivity : Activity() {
     internal enum class SettingsPage(val title: String, val glyph: Glyph) {
         RECOMMENDATIONS("Mes recommandations", Glyph.SPARK),
         DATA("Historique et données", Glyph.HISTORY),
+        APPEARANCE("Apparence", Glyph.SPARK),
         UPDATES("Mises à jour", Glyph.DOWNLOAD),
         API("Clé YouTube Data API", Glyph.SEARCH),
         ERASE("Effacer mes J’aime", Glyph.TRASH)
@@ -1279,6 +1497,8 @@ class MainActivity : Activity() {
                     "tes réglages. La clé API n’est jamais exportée. Le JSON se réimporte, le CSV s’ouvre dans un tableur.", 12, muted)
                     .apply { setPadding(dp(4), dp(6), dp(4), 0) })
             }
+            SettingsPage.APPEARANCE -> settingsCard(Glyph.SPARK, "Apparence", "Le thème sombre « nuit violette » : noir " +
+                "profond, cartes à liseré et dégradé violet → rose.") { box -> appearanceControls(box) }
             SettingsPage.UPDATES -> {
                 val updates = column()
                 settingsCard(Glyph.DOWNLOAD, "Mises à jour", null) { box -> box.addView(updates) }
@@ -1421,6 +1641,7 @@ class MainActivity : Activity() {
         val summaries = mapOf(
             SettingsPage.RECOMMENDATIONS to "Découverte ${tuning.discovery} · mémoire $memory",
             SettingsPage.DATA to "${library.liked().size} vidéos · ${library.likedChannels().size} chaînes · export et import",
+            SettingsPage.APPEARANCE to when (library.appearance) { 1 -> "Clair"; 2 -> "Sombre · nuit violette"; else -> "Comme le téléphone" },
             SettingsPage.UPDATES to "Version installée $version",
             SettingsPage.API to if (library.apiKey.isBlank()) "Aucune clé · fonctions limitées" else "Clé enregistrée",
             SettingsPage.ERASE to "Supprimer l’historique de ce téléphone"
@@ -1473,6 +1694,62 @@ class MainActivity : Activity() {
         body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(8)) })
     }
 
+    private fun appearanceControls(box: LinearLayout) {
+        val choices = row().apply { setPadding(0, dp(10), 0, dp(4)); gravity = Gravity.TOP }
+        listOf(Triple(0, "Auto", "Comme le\ntéléphone"), Triple(1, "Clair", "Fond lumineux"), Triple(2, "Sombre", "Nuit violette"))
+            .forEach { (mode, name, hint) ->
+                val selected = library.appearance == mode
+                val tile = column().apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(8), dp(10), dp(8), dp(10))
+                    background = GradientDrawable().apply {
+                        setColor(if (selected) accentSurface else surface)
+                        cornerRadius = dp(18).toFloat()
+                        setStroke(dp(if (selected) 2 else 1), if (selected) accent else line)
+                    }
+                    isFocusable = true
+                    contentDescription = "$name, $hint"
+                    setOnClickListener {
+                        if (library.appearance == mode) return@setOnClickListener
+                        library.appearance = mode
+                        reopenAppearance = true
+                        recreate()
+                    }
+                }
+                // Aperçu miniature du thème : fond, carte et pastille dégradée.
+                val (back, front) = when (mode) { 1 -> 0xFFF6F6FB.toInt() to Color.WHITE; 2 -> 0xFF07070C.toInt() to 0xFF1B1B24.toInt()
+                    else -> 0xFFF6F6FB.toInt() to 0xFF1B1B24.toInt() }
+                tile.addView(FrameLayout(this).apply {
+                    background = if (mode == 0) GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                        intArrayOf(0xFFF6F6FB.toInt(), 0xFFF6F6FB.toInt(), 0xFF07070C.toInt(), 0xFF07070C.toInt()))
+                        .apply { cornerRadius = dp(12).toFloat() } else rounded(back, 12)
+                    addView(View(context).apply { background = rounded(front, 6) },
+                        FrameLayout.LayoutParams(dp(44), dp(14), Gravity.CENTER).apply { topMargin = -dp(8) })
+                    addView(View(context).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                        intArrayOf(if (mode == 1) 0xFF5B3FE6.toInt() else 0xFFB77CFF.toInt(), if (mode == 1) 0xFFE8457F.toInt()
+                        else 0xFFF160B5.toInt())).apply { cornerRadius = dp(5).toFloat() } },
+                        FrameLayout.LayoutParams(dp(28), dp(10), Gravity.CENTER).apply { topMargin = dp(10) })
+                }, LinearLayout.LayoutParams(dp(64), dp(48)))
+                tile.addView(label(name, 15, if (selected) accent else textColor, true).apply { setPadding(0, dp(8), 0, 0) })
+                tile.addView(label(hint, 12, muted).apply { gravity = Gravity.CENTER })
+                choices.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+            }
+        box.addView(choices)
+    }
+
+    /** Fond de l’application : en sombre, deux halos (violet en haut, framboise en bas) comme sur les visuels. */
+    private fun backdrop(): android.graphics.drawable.Drawable {
+        if (!night) return android.graphics.drawable.ColorDrawable(ground)
+        fun halo(color: Int, x: Float, y: Float) = GradientDrawable().apply {
+            gradientType = GradientDrawable.RADIAL_GRADIENT
+            colors = intArrayOf((color and 0xFFFFFF) or 0x55000000, (color and 0xFFFFFF) or 0x18000000, Color.TRANSPARENT)
+            gradientRadius = dp(380).toFloat()
+            setGradientCenter(x, y)
+        }
+        return android.graphics.drawable.LayerDrawable(arrayOf(android.graphics.drawable.ColorDrawable(ground),
+            halo(getColor(R.color.glow_top), 0f, .08f), halo(getColor(R.color.glow_bottom), 1f, 1f)))
+    }
+
     private fun tuningControls(box: LinearLayout) {
         var tuning = library.tuning
         fun save(next: Tuning) { tuning = next; library.tuning = next }
@@ -1487,8 +1764,8 @@ class MainActivity : Activity() {
                 max = 100
                 progress = value
                 contentDescription = title
-                progressTintList = android.content.res.ColorStateList.valueOf(accent)
-                thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+                progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.slider))
+                thumbTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.slider))
                 setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
                         amount.text = level(progress)
@@ -2363,9 +2640,9 @@ class MainActivity : Activity() {
         setTextColor(textColor)
         setHintTextColor(muted)
         textSize = 16f
-        minHeight = dp(50)
-        background = rounded(surface, 16)
-        setPadding(dp(16), 0, dp(16), 0)
+        minHeight = dp(52)
+        background = fieldBackground(16)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(6)) }
     }
 
@@ -2382,6 +2659,18 @@ class MainActivity : Activity() {
     internal fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
+        // En sombre, les cartes se détachent du fond par un fin liseré plutôt que par une ombre.
+        if (color == card && night) setStroke(dp(1), line)
+    }
+
+    /** Fond de champ : liseré discret, liseré violet quand le champ a le focus. */
+    internal fun fieldBackground(radius: Int) = android.graphics.drawable.StateListDrawable().apply {
+        val focused = GradientDrawable().apply { setColor(surface); cornerRadius = dp(radius).toFloat(); setStroke(dp(2), accent) }
+        addState(intArrayOf(android.R.attr.state_focused), focused)
+        addState(intArrayOf(android.R.attr.state_activated), focused)
+        addState(intArrayOf(), GradientDrawable().apply {
+            setColor(surface); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), line)
+        })
     }
 
     private var activeJobs = 0
