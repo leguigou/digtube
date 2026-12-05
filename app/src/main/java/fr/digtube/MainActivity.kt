@@ -31,7 +31,6 @@ import android.widget.Toast
 import android.widget.PopupMenu
 import android.text.TextUtils
 import android.icu.text.RelativeDateTimeFormatter
-import java.time.OffsetDateTime
 import java.util.Locale
 import kotlin.math.roundToInt
 import java.util.concurrent.Executors
@@ -100,6 +99,7 @@ class MainActivity : Activity() {
     private var screen = Screen.HOME
     private var generation = 0
     private var feedCache: List<Video>? = null
+    private var homeChannelStrip: LinearLayout? = null
     // Défilement infini du fil : vidéos déjà affichées, vidéos chargées en plus et sources restantes.
     private var feedShown = FEED_PAGE
     private val feedExtra = ArrayList<Video>()
@@ -201,6 +201,7 @@ class MainActivity : Activity() {
 
     private fun show(next: Screen, scrollY: Int = 0) {
         generation++
+        homeChannelStrip = null
         feedPreview.detach()
         onNearBottom = null
         restoreScrollY = scrollY
@@ -558,7 +559,10 @@ class MainActivity : Activity() {
 
     private fun home() {
         // Pas de titre : le fil commence directement par la bande des chaînes (tirer vers le bas pour actualiser).
-        favouriteStrip(body)
+        homeChannelStrip = column().also {
+            body.addView(it)
+            favouriteStrip(it)
+        }
         val shelf = column()
         body.addView(shelf)
         val cached = feedCache
@@ -578,9 +582,16 @@ class MainActivity : Activity() {
     private fun favouriteStrip(parent: LinearLayout) {
         val liked = library.likedChannels().map { Channel(it.id, it.name) }
         val all = (liked + library.channels()).distinctBy(Channel::id)
-        if (all.isEmpty()) return
+        val videos = sequenceOf(feedCache.orEmpty(), feedExtra, discoveryCache.orEmpty(), knownVideos.snapshot().values)
+            .flatMap { it.asSequence() }
+        val channels = channelsByLatestUpload(all, videos).take(30)
+        if (parent.tag == channels) return
+        parent.tag = channels
+        val scrollX = (parent.getChildAt(0) as? android.widget.HorizontalScrollView)?.scrollX ?: 0
+        parent.removeAllViews()
+        if (channels.isEmpty()) return
         val strip = row().apply { setPadding(0, dp(2), 0, dp(8)); gravity = Gravity.TOP }
-        all.take(30).forEach { channel ->
+        channels.forEach { channel ->
             val cell = column().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(4), 0, dp(4), 0)
@@ -623,6 +634,7 @@ class MainActivity : Activity() {
         parent.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(strip)
+            if (scrollX != 0) post { scrollTo(scrollX, 0) }
         }, LinearLayout.LayoutParams(-1, -2))
     }
 
@@ -655,6 +667,7 @@ class MainActivity : Activity() {
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
     private fun renderFeed(list: LinearLayout, videos: List<Video>) {
+        homeChannelStrip?.let(::favouriteStrip)
         list.removeAllViews()
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
@@ -695,7 +708,7 @@ class MainActivity : Activity() {
             } else if (shortsOk) {
                 val chunk = clips.subList(clipCursor, minOf(clipCursor + 4, clips.size)).toList()
                 clipCursor += 4
-                shortGrid(target, chunk, "Shorts", Screen.HOME, limit = 4) { show(Screen.SHORTS) }
+                shortCarousel(target, chunk)
             }
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
@@ -791,6 +804,7 @@ class MainActivity : Activity() {
                     })
                     batch.forEach { knownVideos.put(it.id, it); known += it.id }
                     feedExtra += batch
+                    if (list.isAttachedToWindow) homeChannelStrip?.let(::favouriteStrip)
                     stream += batch
                     loading = false
                     footer.removeAllViews()
@@ -3621,27 +3635,61 @@ class MainActivity : Activity() {
         compoundDrawablePadding = dp(4)
     }
 
-    internal fun shortGrid(parent: LinearLayout, videos: List<Video>, title: String?, from: Screen,
-                          limit: Int = 20, more: (() -> Unit)? = null) {
-        if (videos.isEmpty()) return
-        if (title != null) {
-            val head = row()
-            head.addView(icon(Glyph.SHORTS, accent), LinearLayout.LayoutParams(dp(26), dp(26)))
-            head.addView(label(title, 24, textColor, true).apply { setPadding(dp(8), 0, 0, 0) },
-                LinearLayout.LayoutParams(0, -2, 1f))
-            if (more != null) head.addView(button("Voir tout", action = more))
-            parent.addView(head)
+    private fun shortShelfHeader(parent: LinearLayout, title: String, more: (() -> Unit)? = null) {
+        val head = row()
+        head.addView(icon(Glyph.SHORTS, accent), LinearLayout.LayoutParams(dp(26), dp(26)))
+        head.addView(label(title, 24, textColor, true).apply { setPadding(dp(8), 0, 0, 0) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        if (more != null) head.addView(button("Voir tout", action = more))
+        parent.addView(head)
+    }
+
+    private fun openShortFromShelf(videos: List<Video>, index: Int, from: Screen) {
+        val playlist = videos.map { candidate ->
+            knownVideos.get(candidate.id)?.copy(explicitShort = candidate.explicitShort) ?: candidate
         }
+        openShorts(playlist, index, from)
+    }
+
+    private fun shortCarousel(parent: LinearLayout, videos: List<Video>) {
+        shortShelfHeader(parent, "Shorts") { show(Screen.SHORTS) }
+        val spacing = dp(8)
+        val line = row().apply { gravity = Gravity.TOP }
+        val tiles = videos.mapIndexed { index, video ->
+            shortTile(video) { openShortFromShelf(videos, index, Screen.HOME) }.also { tile ->
+                line.addView(tile, LinearLayout.LayoutParams(dp(120), -2).apply {
+                    if (index > 0) marginStart = spacing
+                })
+            }
+        }
+        val carousel = object : android.widget.HorizontalScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = MeasureSpec.getSize(widthMeasureSpec)
+                // Une vignette partielle invite à faire glisser la rangée sur téléphone.
+                val visibleTiles = if (width >= dp(600)) 3.35f else 2.3f
+                val tileWidth = ((width - (visibleTiles - 1) * spacing) / visibleTiles)
+                    .toInt().coerceIn(dp(96), dp(220))
+                tiles.forEach { it.layoutParams.width = tileWidth }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            isHorizontalScrollBarEnabled = false
+            addView(line, FrameLayout.LayoutParams(-2, -2))
+        }
+        parent.addView(carousel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        gap(parent)
+    }
+
+    internal fun shortGrid(parent: LinearLayout, videos: List<Video>, title: String?, from: Screen, limit: Int = 20) {
+        if (videos.isEmpty()) return
+        if (title != null) shortShelfHeader(parent, title)
         val columns = if (resources.configuration.screenWidthDp >= 720) 4 else 2
         videos.take(limit).chunked(columns).forEachIndexed { rowIndex, entries ->
             val line = row().apply { gravity = Gravity.TOP }
             for (slot in 0 until columns) {
                 val video = entries.getOrNull(slot)
                 val cell = if (video == null) View(this) else shortTile(video) {
-                    val playlist = videos.map { candidate ->
-                        knownVideos.get(candidate.id)?.copy(explicitShort = candidate.explicitShort) ?: candidate
-                    }
-                    openShorts(playlist, rowIndex * columns + slot, from)
+                    openShortFromShelf(videos, rowIndex * columns + slot, from)
                 }
                 line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (slot > 0) marginStart = dp(8)
@@ -3756,7 +3804,7 @@ class MainActivity : Activity() {
     }
 
     internal fun metadata(video: Video, withChannel: Boolean = true): String {
-        val published = runCatching { OffsetDateTime.parse(video.published).toInstant().toEpochMilli() }.getOrNull()
+        val published = video.publishedInstant?.toEpochMilli()
         val relative = published?.let(::relativeDate).orEmpty()
         val views = video.views?.let {
             val formatter = android.icu.text.CompactDecimalFormat.getInstance(Locale.FRENCH,
