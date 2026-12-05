@@ -2198,8 +2198,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderStorage(content: LinearLayout, rows: List<CacheRow>, personal: Long) {
+    private fun renderStorage(content: LinearLayout, all: List<CacheRow>, personal: Long) {
         content.removeAllViews()
+        // Du plus gros au plus petit ; les caches en mémoire vive (sans taille disque) ferment la liste.
+        val rows = all.sortedByDescending { it.bytes }
         val total = rows.sumOf { it.bytes }
         // En-tête : total en grand et barre segmentée aux couleurs de chaque catégorie.
         content.addView(label("Espace occupé par les caches", 13, muted, true).apply { setPadding(dp(2), dp(12), 0, 0) })
@@ -2227,7 +2229,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(38), dp(38)))
             val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
             val titleRow = row()
-            titleRow.addView(label(item.title, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END },
+            titleRow.addView(label(item.title, 15, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(0, -2, 1f))
             titleRow.addView(label(if (item.bytes > 0) Space.label(item.bytes) else "—", 14, item.color, true).apply { setPadding(dp(6), 0, 0, 0) })
             copy.addView(titleRow)
