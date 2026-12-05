@@ -15,7 +15,7 @@ l'index. Le fichier servi par `latest.apk` n'est jamais supprimé, même s'il
 sort de la fenêtre des 4.
 
 ```bash
-curl -H "X-Admin-Token: $ADMIN_TOKEN" "https://<hote-du-depot>/apk/index.json"
+curl "https://digtube.deloffre.fr/apk/index.json"
 ```
 
 Si tu veux refermer le dépôt : retirer `APK_PUBLIC`, définir `APK_CODE` et
@@ -29,9 +29,10 @@ redéployer. Sans ni l'un ni l'autre, le dépôt répond `503` « non configuré
 | `GET /apk/latest.json` | `{"versionCode": 1, "versionName": "0.1.0", "sha256": "…", "apkUrl": "…/apk/latest.apk", …}` |
 | `GET /apk/latest.apk` | le dernier APK |
 
-L'appli DigTube ne consulte pas encore ces routes : elles sont prêtes pour une
-vérification de mise à jour dans l'appli. En attendant, le téléchargement se
-fait depuis la landing ou depuis le dépôt.
+Depuis DigTube 0.3.1, **Réglages → Mises à jour** utilise ces routes à la
+demande. DigTube vérifie la taille, le SHA-256, le nom du paquet, la version
+et le certificat de signature avant de proposer l’installation. Si Android
+demande d’autoriser DigTube comme source, l’APK vérifié reste disponible au retour.
 
 **Le serveur retient toujours le plus grand numéro de version** (« 0.1.0 (1) » →
 code 1). Incrémenter le `versionCode` de `app/build.gradle.kts` à chaque
@@ -40,7 +41,7 @@ livraison.
 ## Dépôt manuel
 
 ```bash
-curl -X POST --data-binary @app-debug.apk \
+curl -X POST --data-binary @app-release.apk \
   -H "X-Admin-Token: $ADMIN_TOKEN" \
   -H "X-Filename: digtube-0.1.0.apk" \
   -H "X-Version: 0.1.0 (1)" \
@@ -56,7 +57,7 @@ l'index : le disque fait foi, l'index JSON n'est qu'un complément.
 Deux chemins, sans doublon :
 
 - `.github/workflows/android.yml` compile l'APK signé sur un tag `vX.Y.Z`,
-  crée la release GitHub puis envoie l'APK au dépôt. C'est le chemin normal.
+  dépose l’APK, vérifie les octets servis, puis publie la release GitHub.
 - `.github/workflows/apk-depot.yml` (manuel) republie l'APK d'une release
   existante : Actions → *Dépôt APK* → *Run workflow* → saisir le tag.
 
@@ -65,7 +66,7 @@ Configuration, une seule fois, sur le dépôt :
 | Type | Nom | Valeur |
 |---|---|---|
 | secret | `APK_HUB_TOKEN` | la valeur d'`ADMIN_TOKEN` du serveur |
-| variable | `APK_HUB_URL` | adresse du serveur (ex. `https://exemple.fr`) |
+| variable | `APK_HUB_URL` | `https://digtube.deloffre.fr` |
 
 Les secrets de signature (`DIGTUBE_RELEASE_KEYSTORE_BASE64`,
 `DIGTUBE_RELEASE_STORE_PASSWORD`) servent au build de release et doivent rester
@@ -74,7 +75,7 @@ une version déjà installée. Les APK de debug et de release ont des signatures
 distinctes, et seul l'APK de release part dans le dépôt.
 
 L'upload ne se déclenche que sur un tag `vX.Y.Z` égal au `versionName` de
-`app/build.gradle.kts`, après création de la release GitHub. Incrémenter
+`app/build.gradle.kts`. Incrémenter
 `versionCode` à chaque livraison : le serveur retient le plus grand.
 
 ## Limites
