@@ -1,11 +1,14 @@
 <resources>
-    <color name="ground">#FAF8F5</color>
-    <color name="surface">#F0EDE7</color>
-    <color name="ink">#1D2333</color>
-    <color name="muted">#545969</color>
-    <color name="accent">#3446A3</color>
+    <color name="ground">#F6F6FB</color>
+    <color name="surface">#ECEDF5</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#14161F</color>
+    <color name="muted">#5D6173</color>
+    <color name="accent">#5B3FE6</color>
+    <color name="accent_end">#E8457F</color>
     <color name="on_accent">#FFFFFF</color>
-    <color name="accent_surface">#E5E9FF</color>
-    <color name="line">#DCD9D3</color>
+    <color name="accent_surface">#ECE8FF</color>
+    <color name="heart">#F0306B</color>
+    <color name="line">#E2E3EC</color>
     <bool name="light_bars">true</bool>
 </resources>
