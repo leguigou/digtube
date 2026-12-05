@@ -21,12 +21,17 @@ data class Tuning(
     /** Demi-vie d’un J’aime en jours. 0 = un J’aime garde toujours le même poids. */
     val memoryDays: Int = 90,
     val hideLiked: Boolean = false,
-    val shortsInHome: Boolean = true
+    val shortsInHome: Boolean = true,
+    /** Force du signal négatif « Pas pour moi » (chaîne et sujets des vidéos écartées). */
+    val dislikes: Int = 60,
+    /** Poids de l’historique de visionnage (chaînes souvent regardées, sujets des vidéos vues). */
+    val history: Int = 30
 ) {
     fun encode(): JSONObject = JSONObject()
         .put("channelLikes", channelLikes).put("videoLikes", videoLikes).put("follows", follows)
         .put("keywords", keywords).put("freshness", freshness).put("discovery", discovery)
         .put("memoryDays", memoryDays).put("hideLiked", hideLiked).put("shortsInHome", shortsInHome)
+        .put("dislikes", dislikes).put("history", history)
 
     companion object {
         val MEMORY_CHOICES = listOf(7, 30, 90, 365, 0)
@@ -36,11 +41,12 @@ data class Tuning(
             val base = Tuning()
             fun weight(name: String, default: Int) = json.optInt(name, default).coerceIn(0, 100)
             return Tuning(
-                weight("channelLikes", base.channelLikes), weight("videoLikes", base.videoLikes),
-                weight("follows", base.follows), weight("keywords", base.keywords),
-                weight("freshness", base.freshness), weight("discovery", base.discovery),
-                json.optInt("memoryDays", base.memoryDays).takeIf { it in MEMORY_CHOICES } ?: base.memoryDays,
-                json.optBoolean("hideLiked", base.hideLiked), json.optBoolean("shortsInHome", base.shortsInHome)
+                channelLikes = weight("channelLikes", base.channelLikes), videoLikes = weight("videoLikes", base.videoLikes),
+                follows = weight("follows", base.follows), keywords = weight("keywords", base.keywords),
+                freshness = weight("freshness", base.freshness), discovery = weight("discovery", base.discovery),
+                memoryDays = json.optInt("memoryDays", base.memoryDays).takeIf { it in MEMORY_CHOICES } ?: base.memoryDays,
+                hideLiked = json.optBoolean("hideLiked", base.hideLiked), shortsInHome = json.optBoolean("shortsInHome", base.shortsInHome),
+                dislikes = weight("dislikes", base.dislikes), history = weight("history", base.history)
             )
         }
     }
@@ -60,8 +66,32 @@ class Recommender(
     private val likedChannels: List<LikedChannel>,
     private val followed: Set<String>,
     val tuning: Tuning,
+    private val disliked: List<Pair<Video, Long>> = emptyList(),
+    private val watched: List<Watched> = emptyList(),
     private val now: Long = System.currentTimeMillis()
 ) {
+    private val dislikedIds = disliked.map { it.first.id }.toSet()
+    private val watchedIds = watched.map { it.video.id }.toSet()
+
+    /** Chaînes écartées : chaque « Pas pour moi » compte, atténué avec le temps (2 suffisent pour le maximum). */
+    private val channelHate: Map<String, Double> = disliked.filter { it.first.channelId.isNotBlank() }
+        .groupBy { it.first.channelId }.mapValues { (_, list) -> (list.sumOf { decay(it.second) } / 2.0).coerceAtMost(1.0) }
+
+    /** Chaînes souvent regardées : lectures récentes (3 au plus par vidéo), rapportées à la chaîne la plus vue. */
+    private val watchLove: Map<String, Double> = run {
+        val raw = watched.filter { it.video.channelId.isNotBlank() }.groupBy { it.video.channelId }
+            .mapValues { (_, list) -> list.sumOf { decay(it.at) * it.count.coerceAtMost(3) } }
+        val top = raw.values.maxOrNull() ?: return@run emptyMap()
+        raw.mapValues { it.value / top }
+    }
+
+    /** Mots des vidéos écartées, sauf ceux qui reviennent aussi dans tes J’aime. */
+    private val dislikedWords: Map<String, Double> by lazy {
+        val weights = mutableMapOf<String, Double>()
+        disliked.forEach { (video, at) -> words(video.title).forEach { weights[it] = (weights[it] ?: 0.0) + decay(at) } }
+        val top = weights.values.maxOrNull() ?: return@lazy emptyMap()
+        weights.mapValues { (word, value) -> value / top * (1.0 - (interests[word] ?: 0.0)) }.filterValues { it > .05 }
+    }
     private val channelLove: Map<String, Double> = likedChannels.associate { it.id to decay(it.at) }
     private val videoLove: Map<String, Double> = likedVideos.filter { it.channelId.isNotBlank() }
         .groupBy(Video::channelId).mapValues { (_, videos) -> videos.sumOf { decay(likedAt[it.id] ?: 0) } }
@@ -77,6 +107,12 @@ class Recommender(
         likedChannels.forEach { channel ->
             words(channel.name).forEach { weights[it] = (weights[it] ?: 0.0) + .5 * decay(channel.at) }
         }
+        // Les vidéos regardées comptent aussi, plus légèrement, selon le poids « Historique ».
+        val seen = tuning.history / 100.0 * .4
+        if (seen > 0) watched.forEach { entry ->
+            val weight = seen * decay(entry.at) * entry.count.coerceAtMost(3) / 3.0
+            words(entry.video.title).forEach { weights[it] = (weights[it] ?: 0.0) + weight }
+        }
         val top = weights.values.maxOrNull() ?: return@run emptyMap()
         weights.filterValues { it > 0 }.mapValues { it.value / top }
     }
@@ -84,13 +120,25 @@ class Recommender(
     fun topInterests(count: Int = 3): List<String> =
         interests.entries.sortedByDescending { it.value }.take(count).map { it.key }
 
-    fun knows(channelId: String) = channelId in channelLove || channelId in videoLove || channelId in followed
+    fun knows(channelId: String) = channelId in channelLove || channelId in videoLove || channelId in followed ||
+        (watchLove[channelId] ?: 0.0) > .2
 
     fun channelScore(channelId: String): Double {
         val liked = channelLove[channelId] ?: 0.0
         val videos = ((videoLove[channelId] ?: 0.0) / 3.0).coerceAtMost(1.0)
         val follow = if (channelId in followed) 1.0 else 0.0
-        return (tuning.channelLikes * liked + tuning.videoLikes * videos + tuning.follows * follow) / 100.0
+        val seen = watchLove[channelId] ?: 0.0
+        val hate = channelHate[channelId] ?: 0.0
+        return (tuning.channelLikes * liked + tuning.videoLikes * videos + tuning.follows * follow +
+            tuning.history * seen - tuning.dislikes * 1.5 * hate) / 100.0
+    }
+
+    /** Proximité du titre avec les vidéos marquées « Pas pour moi » (0 à 1). */
+    fun dislikeScore(title: String): Double {
+        if (dislikedWords.isEmpty()) return 0.0
+        val tokens = words(title)
+        if (tokens.isEmpty()) return 0.0
+        return (tokens.sumOf { dislikedWords[it] ?: 0.0 } / sqrt(tokens.size.toDouble())).coerceAtMost(1.0)
     }
 
     fun keywordScore(title: String): Double {
@@ -102,9 +150,12 @@ class Recommender(
 
     fun score(video: Video): Double {
         val fresh = age(video.published)?.let { exp(-it / 10.0) } ?: 0.0
+        // Une vidéo déjà vue laisse la place aux nouveautés (légèrement, selon le poids « Historique »).
+        val already = if (video.id in watchedIds) .35 * tuning.history / 100.0 else 0.0
         return channelScore(video.channelId) +
             tuning.keywords / 100.0 * keywordScore(video.title) +
-            tuning.freshness / 100.0 * fresh
+            tuning.freshness / 100.0 * fresh -
+            tuning.dislikes / 100.0 * .8 * dislikeScore(video.title) - already
     }
 
     /** Explication courte affichée sous une vidéo recommandée. */
@@ -112,7 +163,8 @@ class Recommender(
         val parts = listOf(
             "Chaîne que tu aimes" to tuning.channelLikes * (channelLove[video.channelId] ?: 0.0),
             "Tu as aimé ses vidéos" to tuning.videoLikes * ((videoLove[video.channelId] ?: 0.0) / 3.0).coerceAtMost(1.0),
-            "Sujet qui te plaît" to tuning.keywords * keywordScore(video.title)
+            "Sujet qui te plaît" to tuning.keywords * keywordScore(video.title),
+            "Chaîne que tu regardes souvent" to tuning.history * (watchLove[video.channelId] ?: 0.0)
         ).filter { it.second > 5 }
         return parts.maxByOrNull { it.second }?.first
             ?: if (tuning.discovery > 0 && !knows(video.channelId)) "Découverte" else null
@@ -126,7 +178,8 @@ class Recommender(
     }
 
     fun rank(videos: List<Video>): List<Video> {
-        val pool = videos.distinctBy(Video::id).filterNot { tuning.hideLiked && it.id in likedIds }
+        // Les vidéos marquées « Pas pour moi » ne sont jamais proposées.
+        val pool = videos.distinctBy(Video::id).filterNot { it.id in dislikedIds || (tuning.hideLiked && it.id in likedIds) }
         val ranked = pool.sortedWith(compareByDescending<Video> { mixed(it) }.thenByDescending { it.published })
         if (tuning.discovery == 0) return ranked
         val (known, unknown) = ranked.partition { knows(it.channelId) }
@@ -147,7 +200,7 @@ class Recommender(
 
     /** Classe des chaînes candidates (vues dans le fil, la recherche ou tes J’aime) que tu ne suis pas encore. */
     fun suggestChannels(candidates: List<Video>, extra: List<ChannelProfile> = emptyList()): List<Channel> {
-        val excluded = followed + channelLove.keys
+        val excluded = followed + channelLove.keys + channelHate.filterValues { it >= .5 }.keys
         val names = mutableMapOf<String, String>()
         val scores = mutableMapOf<String, Double>()
         fun add(id: String, name: String, value: Double) {
@@ -156,6 +209,7 @@ class Recommender(
             scores[id] = (scores[id] ?: 0.0) + value
         }
         likedVideos.forEach { add(it.channelId, it.channel, 1.0 + tuning.videoLikes / 100.0) }
+        watched.forEach { add(it.video.channelId, it.video.channel, tuning.history / 100.0 * (watchLove[it.video.channelId] ?: 0.0)) }
         candidates.forEach { add(it.channelId, it.channel, .1 + tuning.keywords / 100.0 * keywordScore(it.title)) }
         extra.forEach { add(it.id, it.name, .6 + tuning.keywords / 100.0 * keywordScore(it.name + " " + it.description)) }
         return scores.entries.sortedByDescending { it.value }.map { Channel(it.key, names[it.key] ?: it.key) }

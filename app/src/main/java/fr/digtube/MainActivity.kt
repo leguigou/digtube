@@ -1423,6 +1423,14 @@ class MainActivity : Activity() {
             updatePill(view, if (liked) Glyph.HEART_FILLED else Glyph.HEART, if (liked) "J’aime" else "J’aime", if (liked) heart else textColor)
             likeBurst(view, liked)
         })
+        actions.addView(pillAction(Glyph.DISLIKE, if (library.isDisliked(video.id)) "Écartée" else "Pas pour moi",
+            if (library.isDisliked(video.id)) accent else textColor) { view ->
+            val now = library.toggleDislike(current)
+            feedCache = null
+            updatePill(view, Glyph.DISLIKE, if (now) "Écartée" else "Pas pour moi", if (now) accent else textColor)
+            dislikeNudge(view, now)
+            notice(if (now) "Noté : moins de vidéos comme celle-ci." else "Vidéo rétablie.", short = true)
+        })
         actions.addView(pillAction(Glyph.SHARE, "Partager") { share(current) })
         actions.addView(pillAction(Glyph.EXTERNAL, "YouTube") { openExternal(videoUri(current)) })
         panel.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(actions) })
@@ -1503,6 +1511,20 @@ class MainActivity : Activity() {
             likeBurst(button, liked)
         }
         paintLike(likeButton, likeCaption)
+        fun paintDislike(button: FrameLayout, caption: TextView) {
+            val off = library.isDisliked(current.id)
+            (button.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.DISLIKE, if (off) getColor(R.color.slider) else white))
+            caption.text = if (off) "Écarté" else "Pas pour moi"
+        }
+        val (dislikeButton, dislikeCaption) = railAction(Glyph.DISLIKE, "Pas pour moi") { button, caption ->
+            val now = library.toggleDislike(current)
+            feedCache = null
+            paintDislike(button, caption)
+            paintLike(likeButton, likeCaption)
+            dislikeNudge(button, now)
+            notice(if (now) "Noté : moins de Shorts comme celui-ci." else "Short rétabli.", short = true)
+        }
+        paintDislike(dislikeButton, dislikeCaption)
         railAction(Glyph.SHARE, "Partager") { _, _ -> share(current) }
         railAction(Glyph.DOWNLOAD, "Enregistrer") { button, _ -> captureShort(web, overlay, current); pop(button) }
         val channelSlot = FrameLayout(this).apply {
@@ -2391,6 +2413,9 @@ class MainActivity : Activity() {
         slider("Chaînes suivies", "Poids des chaînes ajoutées à Mes chaînes.", tuning.follows) { tuning.copy(follows = it) }
         slider("Sujets", "Rapproche les titres des mots qui reviennent dans tes J’aime.", tuning.keywords) { tuning.copy(keywords = it) }
         slider("Nouveauté", "Fait remonter les vidéos récentes.", tuning.freshness) { tuning.copy(freshness = it) }
+        slider("Historique de visionnage", "Favorise les chaînes que tu regardes souvent et les sujets des vidéos vues ; " +
+            "les vidéos déjà vues laissent un peu la place aux nouveautés.", tuning.history) { tuning.copy(history = it) }
+        slider("Pas pour moi 👎", "Fait baisser les chaînes et les sujets des vidéos que tu as écartées.", tuning.dislikes) { tuning.copy(dislikes = it) }
         slider("Découverte", "Part de chaînes que tu ne connais pas encore (recherche avec la clé API).", tuning.discovery) {
             discoveryCache = null
             tuning.copy(discovery = it)
@@ -2647,6 +2672,8 @@ class MainActivity : Activity() {
         "watch" -> Glyph.PLAY to "Vidéo regardée"
         "watch_short" -> Glyph.SHORTS to "Short regardé"
         "save_short" -> Glyph.CHECK to "Short enregistré"
+        "dislike" -> Glyph.DISLIKE to "Marquée « Pas pour moi »"
+        "undislike" -> Glyph.DISLIKE to "Vidéo rétablie"
         "export_json", "export_csv" -> Glyph.DOWNLOAD to "Données exportées"
         "import" -> Glyph.UPLOAD to "Sauvegarde importée"
         "clear_watched", "clear_likes" -> Glyph.TRASH to "Historique effacé"
@@ -2755,10 +2782,11 @@ class MainActivity : Activity() {
 
     private fun likesHistory() {
         val chips = row().apply { setPadding(0, dp(6), 0, dp(6)) }
-        listOf("Tout", "Vidéos", "Chaînes").forEachIndexed { index, name ->
+        listOf("Tout", "Vidéos", "Chaînes", "👎 Pas pour moi · ${library.disliked().size}").forEachIndexed { index, name ->
             chips.addView(chip(name, historyFilter == index) { historyFilter = index; show(Screen.HISTORY) })
         }
-        body.addView(chips)
+        body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        if (historyFilter == 3) { dislikedHistory(); return }
         data class Entry(val at: Long, val video: Video?, val channel: LikedChannel?)
         val at = library.likedAt()
         val entries = buildList {
@@ -2782,6 +2810,34 @@ class MainActivity : Activity() {
                 compactRow(body, entry.video, Screen.HISTORY, showChannel = true, note = time?.let { "Aimée à $it" })
             } else if (entry.channel != null) {
                 channelRow(body, Channel(entry.channel.id, entry.channel.name), time?.let { "Aimée à $it" })
+            }
+        }
+    }
+
+    /** Vidéos écartées : masquées partout et utilisées comme signal négatif. Appui long pour rétablir. */
+    private fun dislikedHistory() {
+        val entries = library.disliked()
+        if (entries.isEmpty()) {
+            empty(body, Glyph.DISLIKE, "Aucune vidéo écartée. Utilise « Pas pour moi » (menu ⋮, lecteur ou Shorts) pour voir moins de contenus comme celui-ci.")
+            return
+        }
+        body.addView(label("Ces vidéos ne sont plus proposées et font baisser leur chaîne et leurs sujets. Appui long pour rétablir.",
+            12, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) })
+        var group = ""
+        entries.forEach { (video, at) ->
+            val title = historyGroup(at)
+            if (title != group) {
+                group = title
+                body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+            }
+            val time = if (at > 0) java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH).format(java.util.Date(at)) else null
+            compactRow(body, knownVideos.get(video.id) ?: video, Screen.HISTORY, showChannel = true, note = time?.let { "Écartée à $it" })
+            body.getChildAt(body.childCount - 1).setOnLongClickListener {
+                library.toggleDislike(video)
+                feedCache = null
+                notice("Vidéo rétablie.")
+                show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
+                true
             }
         }
     }
@@ -3086,6 +3142,13 @@ class MainActivity : Activity() {
                     library.toggleLike(video)
                     feedCache = null
                 },
+                (if (library.isDisliked(video.id)) "Rétablir cette vidéo" else "👎 Pas pour moi") to {
+                    val now = library.toggleDislike(video)
+                    feedCache = null
+                    notice(if (now) "Vidéo masquée : moins de contenus comme celui-ci. Annulable dans Historique › J’aime › Pas pour moi."
+                        else "Vidéo rétablie.")
+                    if (screen in listOf(Screen.HOME, Screen.SEARCH, Screen.SHORTS, Screen.CHANNEL)) show(screen, readingOrigin?.scrollY ?: 0)
+                },
                 "Partager" to { share(video) },
                 "Ouvrir sur YouTube" to { openExternal(videoUri(video)) }
             ))
@@ -3365,6 +3428,15 @@ class MainActivity : Activity() {
     /** Effet visuel du J’aime : rebond du cœur, onde en dégradé et pluie de petits cœurs et d’étincelles. */
     internal fun likeBurst(view: View, liked: Boolean) =
         LikeEffect.play(view, liked, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)), muted)
+
+    /** Petit hochement « non » du pouce quand on écarte une vidéo, simple rebond quand on la rétablit. */
+    private fun dislikeNudge(view: View, disliked: Boolean) {
+        view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        if (!disliked) { pop(view); return }
+        view.animate().cancel()
+        android.animation.ObjectAnimator.ofFloat(view, "translationX", 0f, -dp(6).toFloat(), dp(6).toFloat(),
+            -dp(4).toFloat(), dp(3).toFloat(), 0f).setDuration(380).start()
+    }
 
     internal fun pop(view: View) {
         view.animate().cancel()

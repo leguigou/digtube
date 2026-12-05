@@ -230,7 +230,7 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("backup_hash", value).apply() }
 
     /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
-    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning", "watched")
+    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning", "watched", "disliked")
         .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode()
 
     fun clearHistory() {
@@ -255,6 +255,7 @@ class Library(context: Context) {
         }))
         .put("followedChannels", JSONArray(objects("channels")))
         .put("savedShorts", JSONArray(objects("shorts")))
+        .put("dislikedVideos", JSONArray(objects("disliked")))
         .put("watchHistory", JSONArray(objects("watched").map { item ->
             JSONObject(item.toString()).put("watchedAt", java.time.Instant.ofEpochMilli(item.optLong("at")).toString())
         }))
@@ -305,6 +306,7 @@ class Library(context: Context) {
         merge("channels", list("followedChannels"), YouTubeLinks::isChannelId)
         merge("shorts", list("savedShorts"), YouTubeLinks::isVideoId)
         merge("watched", list("watchHistory"), YouTubeLinks::isVideoId)
+        merge("disliked", list("dislikedVideos"), YouTubeLinks::isVideoId)
         data.optJSONObject("recommendationSettings")?.let { tuning = Tuning.decode(it.toString()) }
         note("import", "$added éléments", "")
         return added
@@ -327,6 +329,8 @@ class Library(context: Context) {
     fun toggleLike(video: Video): Boolean {
         val old = liked()
         val add = old.none { it.id == video.id }
+        // Aimer une vidéo annule son « Pas pour moi ».
+        if (add && isDisliked(video.id)) save("disliked", objects("disliked").filterNot { it.optString("id") == video.id })
         val entries = objects("liked")
         save("liked", if (add) listOf(encode(video).put("at", System.currentTimeMillis())) + entries
             else entries.filterNot { it.optString("id") == video.id })
@@ -347,7 +351,23 @@ class Library(context: Context) {
         save("shorts", (listOf(video) + shorts()).distinctBy(Video::id).map(::encode))
     }
 
-    fun recommender() = Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning)
+    fun recommender() = Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning,
+        disliked(), watched())
+
+    /** Vidéos marquées « Pas pour moi », avec leur date : masquées et utilisées comme signal négatif. */
+    fun disliked(): List<Pair<Video, Long>> = objects("disliked").map { decode(it) to it.optLong("at") }
+    fun isDisliked(id: String) = objects("disliked").any { it.optString("id") == id }
+
+    fun toggleDislike(video: Video): Boolean {
+        val entries = objects("disliked")
+        val add = entries.none { it.optString("id") == video.id }
+        save("disliked", if (add) listOf(encode(video).put("at", System.currentTimeMillis())) + entries
+            else entries.filterNot { it.optString("id") == video.id })
+        // Écarter une vidéo retire aussi son J’aime.
+        if (add && isLiked(video.id)) save("liked", objects("liked").filterNot { it.optString("id") == video.id })
+        note(if (add) "dislike" else "undislike", video.title, video.id)
+        return add
+    }
 
     fun rank(videos: List<Video>): List<Video> = recommender().rank(videos)
 
