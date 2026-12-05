@@ -25,13 +25,14 @@ data class Tuning(
     /** Force du signal négatif des sujets marqués « Pas pour moi ». */
     val dislikes: Int = 60,
     /** Poids de l’historique de visionnage (chaînes souvent regardées, sujets des vidéos vues). */
-    val history: Int = 30
+    val history: Int = 30,
+    val inlinePreviews: Boolean = true
 ) {
     fun encode(): JSONObject = JSONObject()
         .put("channelLikes", channelLikes).put("videoLikes", videoLikes).put("follows", follows)
         .put("keywords", keywords).put("freshness", freshness).put("discovery", discovery)
         .put("memoryDays", memoryDays).put("hideLiked", hideLiked).put("shortsInHome", shortsInHome)
-        .put("dislikes", dislikes).put("history", history)
+        .put("dislikes", dislikes).put("history", history).put("inlinePreviews", inlinePreviews)
 
     companion object {
         val MEMORY_CHOICES = listOf(7, 30, 90, 365, 0)
@@ -46,7 +47,8 @@ data class Tuning(
                 freshness = weight("freshness", base.freshness), discovery = weight("discovery", base.discovery),
                 memoryDays = json.optInt("memoryDays", base.memoryDays).takeIf { it in MEMORY_CHOICES } ?: base.memoryDays,
                 hideLiked = json.optBoolean("hideLiked", base.hideLiked), shortsInHome = json.optBoolean("shortsInHome", base.shortsInHome),
-                dislikes = weight("dislikes", base.dislikes), history = weight("history", base.history)
+                dislikes = weight("dislikes", base.dislikes), history = weight("history", base.history),
+                inlinePreviews = json.optBoolean("inlinePreviews", base.inlinePreviews)
             )
         }
     }
