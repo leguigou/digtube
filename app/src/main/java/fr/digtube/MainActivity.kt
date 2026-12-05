@@ -1008,6 +1008,10 @@ class MainActivity : Activity() {
                         notice("La capture a échoué (code $result).")
                         return@request
                     }
+                    if (isBlank(bitmap)) {
+                        notice("Image noire : ce téléphone ne permet pas de capturer la vidéo depuis l’appli.")
+                        return@request
+                    }
                     images.execute {
                         val saved = runCatching { savePicture(bitmap, "DigTube-short-${video.id}-${System.currentTimeMillis()}.png") }
                         runOnUiThread {
@@ -1020,6 +1024,15 @@ class MainActivity : Activity() {
                 notice("La capture n’est pas disponible sur cet appareil.")
             }
         }, 180)
+    }
+
+    private fun isBlank(bitmap: android.graphics.Bitmap): Boolean {
+        var lit = 0
+        for (x in 1..12) for (y in 1..12) {
+            val pixel = bitmap.getPixel(bitmap.width * x / 13, bitmap.height * y / 13)
+            if (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel) > 60) lit++
+        }
+        return lit < 6
     }
 
     private fun savePicture(image: android.graphics.Bitmap, name: String) {
@@ -1443,10 +1456,20 @@ class MainActivity : Activity() {
         side.addView(videoMenu(video))
         line.addView(side)
         list.addView(line, LinearLayout.LayoutParams(-1, -2))
-        if (video.title.isBlank()) resolveVideo(video) { details ->
-            if (line.isAttachedToWindow) {
-                (copy.getChildAt(0) as TextView).text = details.label
-                line.contentDescription = details.label
+        if (video.title.isBlank()) {
+            // Les anciens J’aime ne gardaient que l’identifiant : on complète le titre en arrière-plan.
+            val catalog = Catalog(library.apiKey)
+            images.execute {
+                runCatching { catalog.details(video) }.getOrNull()?.let { details ->
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        val resolved = details.copy(explicitShort = video.explicitShort)
+                        knownVideos.put(resolved.id, resolved)
+                        library.enrichLike(resolved)
+                        (copy.getChildAt(0) as TextView).text = resolved.label
+                        line.contentDescription = resolved.label
+                    }
+                }
             }
         }
     }

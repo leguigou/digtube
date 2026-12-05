@@ -61,6 +61,8 @@ internal class ChannelPage(private val a: MainActivity) {
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
 
     fun render(body: LinearLayout) {
+        // Un nouvel affichage abandonne les chargements en cours : ils seront relancés.
+        loading.clear()
         header = a.column().also(body::addView)
         tabSlot = a.column().also(body::addView)
         content = a.column().also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) }
