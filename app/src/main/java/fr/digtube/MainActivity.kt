@@ -130,7 +130,7 @@ class MainActivity : Activity() {
         show(when {
             localVideo != null -> Screen.STUDIO
             awaitingConsent -> Screen.LIBRARY
-            returningFromInstallPermission -> Screen.SETTINGS
+            returningFromInstallPermission -> Screen.SETTINGS.also { settingsPage = SettingsPage.UPDATES }
             else -> Screen.HOME
         })
         localVideo?.let(studio::open)
@@ -187,12 +187,16 @@ class MainActivity : Activity() {
                 title.setPadding(dp(10), 0, 0, 0)
                 header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
                 header.addView(iconButton(Glyph.SEARCH, "Rechercher") { show(Screen.SEARCH) })
-                header.addView(iconButton(Glyph.SETTINGS, "Réglages") { show(Screen.SETTINGS) })
+                header.addView(iconButton(Glyph.SETTINGS, "Réglages") { openSettings() })
             } else {
                 if (next in listOf(Screen.SEARCH, Screen.SETTINGS, Screen.STUDIO, Screen.CHANNEL, Screen.HISTORY)) {
                     header.addView(iconButton(Glyph.BACK, "Retour") { onBackPressed() })
                 }
-                val title = if (next == Screen.CHANNEL) channelPage.title else next.title
+                val title = when {
+                    next == Screen.CHANNEL -> channelPage.title
+                    next == Screen.SETTINGS -> settingsPage?.title ?: next.title
+                    else -> next.title
+                }
                 header.addView(label(title, 21, textColor, true).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -219,6 +223,9 @@ class MainActivity : Activity() {
             hideOnScroll(scroll, bar)
         }
         page.addView(stack, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (next in listOf(Screen.HOME, Screen.SHORTS, Screen.CHANNELS, Screen.LIBRARY)) {
+            updatePanel.attachBanner(column().also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) })
+        }
         when (next) {
             Screen.HOME -> home()
             Screen.SEARCH -> search(false)
@@ -340,7 +347,7 @@ class MainActivity : Activity() {
         val more = iconButton(Glyph.MORE, "Options du fil")
         more.setOnClickListener {
             popup(more, listOf("Ouvrir un lien" to { openLink(false) }, "Ajouter une chaîne" to { addChannel() },
-                "Régler mes recommandations" to { show(Screen.SETTINGS) },
+                "Régler mes recommandations" to { openSettings(SettingsPage.RECOMMENDATIONS) },
                 "Actualiser" to { feedCache = null; discoveryCache = null; show(Screen.HOME) }))
         }
         heading.addView(more)
@@ -450,7 +457,7 @@ class MainActivity : Activity() {
         field.setOnEditorActionListener { _, _, _ -> find.performClick(); true }
         if (library.apiKey.isBlank()) {
             section(body, "Recherche YouTube", "Une clé YouTube Data API est requise pour la recherche. Les liens directs fonctionnent sans clé.")
-            body.addView(button("Configurer la clé") { show(Screen.SETTINGS) })
+            body.addView(button("Configurer la clé", true, Glyph.SETTINGS) { openSettings(SettingsPage.API) })
             return
         }
         if (currentQuery.isBlank()) return
@@ -502,8 +509,8 @@ class MainActivity : Activity() {
         listOf(
             Triple<Glyph, String, () -> Unit>(Glyph.HISTORY, "Mes J’aime", { show(Screen.HISTORY) }),
             Triple<Glyph, String, () -> Unit>(Glyph.STUDIO, "Atelier", { show(Screen.STUDIO) }),
-            Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Ouvrir un lien", { openLink(false) }),
-            Triple<Glyph, String, () -> Unit>(Glyph.SETTINGS, "Réglages", { show(Screen.SETTINGS) })
+            Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Lien", { openLink(false) }),
+            Triple<Glyph, String, () -> Unit>(Glyph.SETTINGS, "Réglages", { openSettings() })
         ).forEachIndexed { index, (glyph, name, action) ->
             tiles.addView(tile(glyph, name, action), LinearLayout.LayoutParams(0, -2, 1f).apply {
                 if (index > 0) marginStart = dp(8)
@@ -523,7 +530,7 @@ class MainActivity : Activity() {
             val video = knownVideos.get(it.id) ?: it
             compactRow(body, video, Screen.LIBRARY, showChannel = true)
         }
-        if (liked.size > 12) body.addView(button("Tout l’historique", glyph = Glyph.HISTORY) { show(Screen.HISTORY) })
+        if (liked.size > 12) body.addView(button("Voir l’historique", glyph = Glyph.HISTORY) { show(Screen.HISTORY) })
     }
 
     private fun youtubeAccountPanel() {
@@ -1234,55 +1241,124 @@ class MainActivity : Activity() {
         player = null
     }
 
+    /** Rubriques des réglages, chacune sur sa propre page pour tout retrouver sans faire défiler. */
+    internal enum class SettingsPage(val title: String, val glyph: Glyph) {
+        RECOMMENDATIONS("Mes recommandations", Glyph.SPARK),
+        DATA("Historique et données", Glyph.HISTORY),
+        UPDATES("Mises à jour", Glyph.DOWNLOAD),
+        API("Clé YouTube Data API", Glyph.SEARCH),
+        ERASE("Effacer mes J’aime", Glyph.TRASH)
+    }
+
+    private var settingsPage: SettingsPage? = null
+    private var historyBack = Screen.LIBRARY
+
+    /** Ouvre les réglages sur leur menu ou directement sur une rubrique. */
+    internal fun openSettings(page: SettingsPage? = null) {
+        settingsPage = page
+        show(Screen.SETTINGS)
+    }
+
     private fun settings() {
-        settingsCard(Glyph.SPARK, "Mes recommandations", "Ton algorithme maison fonctionne uniquement sur ce téléphone. " +
-            "Règle l’importance de chaque critère.") { box -> tuningControls(box) }
-        settingsCard(Glyph.HISTORY, "Historique et données", "${library.liked().size} vidéos et ${library.likedChannels().size} chaînes aimées. " +
-            "Une sauvegarde automatique est tenue à jour dans Téléchargements › DigTube › $BACKUP_NAME.") { box ->
-            box.addView(button("Voir l’historique des J’aime", true, Glyph.HISTORY) { show(Screen.HISTORY) })
-            val exports = row()
-            exports.addView(button("Exporter (JSON)", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
-            exports.addView(button("Tableur (CSV)", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
-            box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(exports) })
-            box.addView(button("Importer une sauvegarde", glyph = Glyph.UPLOAD) { importData() })
-            box.addView(label("L’export contient tes J’aime (avec leur date), tes chaînes suivies, tes Shorts enregistrés et " +
-                "tes réglages. La clé API n’est jamais exportée.", 12, muted).apply { setPadding(dp(4), dp(6), dp(4), 0) })
+        when (settingsPage) {
+            null -> settingsMenu()
+            SettingsPage.RECOMMENDATIONS -> settingsCard(Glyph.SPARK, "Mes recommandations", "Ton algorithme maison fonctionne " +
+                "uniquement sur ce téléphone. Règle l’importance de chaque critère.") { box -> tuningControls(box) }
+            SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "${library.liked().size} vidéos et " +
+                "${library.likedChannels().size} chaînes aimées. Une sauvegarde automatique est tenue à jour dans " +
+                "Téléchargements › DigTube › $BACKUP_NAME.") { box ->
+                box.addView(button("Voir l’historique", true, Glyph.HISTORY) { historyBack = Screen.SETTINGS; show(Screen.HISTORY) })
+                val exports = row()
+                exports.addView(button("Exporter en JSON", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
+                exports.addView(button("Exporter en CSV", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
+                box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(exports) })
+                box.addView(button("Importer une sauvegarde", glyph = Glyph.UPLOAD) { importData() })
+                box.addView(label("L’export contient tes J’aime (avec leur date), tes chaînes suivies, tes Shorts enregistrés et " +
+                    "tes réglages. La clé API n’est jamais exportée. Le JSON se réimporte, le CSV s’ouvre dans un tableur.", 12, muted)
+                    .apply { setPadding(dp(4), dp(6), dp(4), 0) })
+            }
+            SettingsPage.UPDATES -> {
+                val updates = column()
+                settingsCard(Glyph.DOWNLOAD, "Mises à jour", null) { box -> box.addView(updates) }
+                updatePanel.attach(updates)
+            }
+            SettingsPage.API -> settingsCard(Glyph.SEARCH, "Clé YouTube Data API", "La clé sert à la recherche, aux tris, aux playlists " +
+                "et aux images des chaînes. Les liens vidéo directs fonctionnent sans clé.") { box ->
+                val key = input("Clé API", library.apiKey)
+                key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                box.addView(key)
+                val actions = row()
+                actions.addView(button("Enregistrer", true, Glyph.CHECK) {
+                    library.apiKey = key.text.toString()
+                    feedCache = null
+                    discoveryCache = null
+                    query = ""; shortQuery = ""
+                    searchResults = Page(emptyList()); shortResults = Page(emptyList())
+                    notice(if (library.apiKey.isBlank()) "Clé supprimée." else "Clé enregistrée.")
+                    openSettings()
+                })
+                actions.addView(button("Documentation", glyph = Glyph.EXTERNAL) {
+                    openExternal(Uri.parse("https://developers.google.com/youtube/v3/getting-started"))
+                })
+                box.addView(actions)
+            }
+            SettingsPage.ERASE -> settingsCard(Glyph.TRASH, "Effacer mes J’aime", "Supprime l’historique des vidéos et des chaînes " +
+                "aimées sur ce téléphone. Pense à exporter tes données avant.") { box ->
+                box.addView(button("Effacer l’historique", glyph = Glyph.TRASH) {
+                    AlertDialog.Builder(this).setTitle("Effacer tous tes J’aime ?")
+                        .setMessage("Pense à exporter tes données avant. Cette action ne peut pas être annulée.")
+                        .setNegativeButton("Annuler", null)
+                        .setPositiveButton("Effacer") { _, _ ->
+                            library.clearHistory()
+                            feedCache = null
+                            notice("Historique effacé.")
+                            openSettings()
+                        }.show()
+                })
+            }
         }
-        val updates = column()
-        settingsCard(Glyph.DOWNLOAD, "Mises à jour", null) { box -> box.addView(updates) }
-        updatePanel.attach(updates)
-        settingsCard(Glyph.SEARCH, "YouTube Data API", "La clé sert à la recherche, aux tris, aux playlists et aux images des chaînes. " +
-            "Les liens vidéo directs fonctionnent sans clé.") { box ->
-            val key = input("Clé API", library.apiKey)
-            key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            box.addView(key)
-            val actions = row()
-            actions.addView(button("Enregistrer", true, Glyph.CHECK) {
-                library.apiKey = key.text.toString()
-                feedCache = null
-                discoveryCache = null
-                query = ""; shortQuery = ""
-                searchResults = Page(emptyList()); shortResults = Page(emptyList())
-                show(Screen.HOME)
-            })
-            actions.addView(button("Documentation", glyph = Glyph.EXTERNAL) {
-                openExternal(Uri.parse("https://developers.google.com/youtube/v3/getting-started"))
-            })
-            box.addView(actions)
+    }
+
+    /** Menu des réglages : chaque rubrique avec un résumé de son état, visible d’un coup d’œil. */
+    private fun settingsMenu() {
+        val tuning = library.tuning
+        val memory = when (tuning.memoryDays) { 0 -> "illimitée"; 7 -> "1 semaine"; 30 -> "1 mois"; 90 -> "3 mois"; else -> "1 an" }
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+        val summaries = mapOf(
+            SettingsPage.RECOMMENDATIONS to "Découverte ${tuning.discovery} · mémoire $memory",
+            SettingsPage.DATA to "${library.liked().size} vidéos · ${library.likedChannels().size} chaînes · export et import",
+            SettingsPage.UPDATES to "Version installée $version",
+            SettingsPage.API to if (library.apiKey.isBlank()) "Aucune clé · fonctions limitées" else "Clé enregistrée",
+            SettingsPage.ERASE to "Supprimer l’historique de ce téléphone"
+        )
+        val box = column().apply {
+            background = rounded(card, 22)
+            elevation = dp(1).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-        settingsCard(Glyph.TRASH, "Effacer mes J’aime", "Supprime l’historique des vidéos et des chaînes aimées sur ce téléphone.") { box ->
-            box.addView(button("Effacer l’historique", glyph = Glyph.TRASH) {
-                AlertDialog.Builder(this).setTitle("Effacer tous tes J’aime ?")
-                    .setMessage("Pense à exporter tes données avant. Cette action ne peut pas être annulée.")
-                    .setNegativeButton("Annuler", null)
-                    .setPositiveButton("Effacer") { _, _ ->
-                        library.clearHistory()
-                        feedCache = null
-                        notice("Historique effacé.")
-                        show(Screen.SETTINGS)
-                    }.show()
-            })
+        SettingsPage.values().forEachIndexed { index, page ->
+            if (index > 0) box.addView(View(this).apply { setBackgroundColor(getColor(R.color.line)) },
+                LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(64), 0, dp(12), 0) })
+            val line = row().apply {
+                setPadding(dp(10), dp(12), dp(4), dp(12))
+                background = ripple(Color.TRANSPARENT, 16)
+                isFocusable = true
+                contentDescription = page.title
+                setOnClickListener { openSettings(page) }
+            }
+            val danger = page == SettingsPage.ERASE
+            line.addView(FrameLayout(this).apply {
+                background = rounded(if (danger) 0x1ff0306b else accentSurface, 12)
+                addView(icon(page.glyph, if (danger) heart else accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            val copy = column().apply { setPadding(dp(14), 0, dp(6), 0) }
+            copy.addView(label(page.title, 16, if (danger) heart else textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            copy.addView(label(summaries[page].orEmpty(), 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+            line.addView(icon(Glyph.CHEVRON, muted), LinearLayout.LayoutParams(dp(20), dp(20)))
+            box.addView(line)
         }
+        body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(8)) })
     }
 
     private fun settingsCard(glyph: Glyph, title: String, detail: String?, content: (LinearLayout) -> Unit) {
@@ -1367,7 +1443,7 @@ class MainActivity : Activity() {
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
         }
-        box.addView(button("Valeurs par défaut") { library.tuning = Tuning(); discoveryCache = null; show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0) })
+        box.addView(button("Valeurs par défaut", glyph = Glyph.HISTORY) { library.tuning = Tuning(); discoveryCache = null; show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0) })
     }
 
     private fun level(value: Int) = when {
@@ -1414,9 +1490,9 @@ class MainActivity : Activity() {
         }
         gap(body)
         val exports = row()
-        exports.addView(button("Exporter (JSON)", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
-        exports.addView(button("Tableur (CSV)", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
-        body.addView(exports)
+        exports.addView(button("Exporter en JSON", glyph = Glyph.DOWNLOAD) { exportData(json = true) })
+        exports.addView(button("Exporter en CSV", glyph = Glyph.DOWNLOAD) { exportData(json = false) })
+        body.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(exports) })
     }
 
     private fun historyGroup(at: Long): String {
@@ -1918,7 +1994,6 @@ class MainActivity : Activity() {
         }, null))
     }
     internal fun invalidateFeed() { feedCache = null }
-    internal fun openSettings() = show(Screen.SETTINGS)
 
     // ---------- Composants
 
@@ -2043,15 +2118,16 @@ class MainActivity : Activity() {
         elevation = dp(1).toFloat()
         setPadding(dp(4), dp(14), dp(4), dp(12))
         isFocusable = true
-        contentDescription = name
+        contentDescription = if (name == "Lien") "Ouvrir un lien YouTube" else name
         setOnClickListener { action() }
         addView(FrameLayout(context).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { cornerRadius = dp(14).toFloat() }
             addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(42), dp(42)))
-        addView(label(name, 12, textColor, true).apply {
+        addView(label(name, 13, textColor, true).apply {
             gravity = Gravity.CENTER
-            maxLines = 2
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(8), 0, 0)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
@@ -2244,7 +2320,8 @@ class MainActivity : Activity() {
             screen == Screen.WATCH || screen == Screen.SHORT_PLAYER -> show(watchBack, watchBackY)
             screen == Screen.STUDIO -> show(Screen.LIBRARY)
             screen == Screen.CHANNEL -> show(channelBack, channelBackY)
-            screen == Screen.HISTORY -> show(Screen.LIBRARY)
+            screen == Screen.SETTINGS && settingsPage != null -> openSettings()
+            screen == Screen.HISTORY -> show(historyBack).also { historyBack = Screen.LIBRARY }
             screen != Screen.HOME -> show(Screen.HOME)
             else -> super.onBackPressed()
         }

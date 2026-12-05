@@ -632,7 +632,7 @@ internal class ChannelPage(private val a: MainActivity) {
 
     private fun keyNeeded(box: LinearLayout, message: String) {
         a.empty(box, Glyph.SEARCH, message)
-        box.addView(a.button("Ouvrir les réglages", true, Glyph.SETTINGS) { a.openSettings() })
+        box.addView(a.button("Ouvrir les réglages", true, Glyph.SETTINGS) { a.openSettings(MainActivity.SettingsPage.API) })
     }
 
     private fun loadingLabel(box: LinearLayout, text: String) {

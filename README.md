@@ -30,6 +30,8 @@ Sur GitHub, [Android DigTube](https://github.com/leguigou/digtube/actions/workfl
 
 ## Mises à jour de DigTube
 
+Au lancement, DigTube vérifie le dépôt en arrière-plan. Si une version plus récente existe, un bandeau s’affiche sous la barre du haut de l’Accueil, des Shorts, des Abonnements et de Vous. **Mettre à jour** télécharge et vérifie l’APK, puis ouvre l’installateur Android. La croix masque le bandeau jusqu’au prochain lancement.
+
 Ouvre **Réglages → Mises à jour**, puis touche **Vérifier les mises à jour**. Lorsqu’une version plus récente est disponible, DigTube la télécharge depuis le [dépôt APK](https://digtube.deloffre.fr/apk/), vérifie l’empreinte SHA-256, le paquet Android, la version et la signature, puis propose l’installation. À la première mise à jour, Android peut demander d’autoriser DigTube comme source d’installation. Reviens ensuite dans DigTube et confirme l’installation.
 
 Les APK installés depuis les Releases GitHub et depuis le dépôt DigTube utilisent la même signature de distribution. Chaque tag de version envoie l’APK au dépôt avec la variable GitHub `APK_HUB_URL` et le secret `APK_HUB_TOKEN`. Le workflow vérifie les fichiers accessibles publiquement avant de publier la release GitHub.
