@@ -36,6 +36,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250107")
     implementation("androidx.core:core:1.13.1")
     implementation("com.google.android.gms:play-services-auth:22.0.0")
 }

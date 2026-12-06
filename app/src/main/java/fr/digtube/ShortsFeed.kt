@@ -74,13 +74,18 @@ internal fun parseShortCards(data: JSONObject, channel: Channel?): List<Video> {
         val endpoint = card.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.optJSONObject("reelWatchEndpoint")
         val id = if (modern) endpoint?.optString("videoId").orEmpty() else card.optString("videoId")
         if (!YouTubeLinks.isVideoId(id)) return
+        val metadata = card.optJSONObject("belowThumbnailMetadata")
         val title = if (modern) text(card.optJSONObject("overlayMetadata")?.optJSONObject("primaryText"))
+            .ifBlank { text(metadata?.optJSONObject("primaryText")) }
             else text(card.optJSONObject("headline"))
+        val authorId = metadata?.optJSONObject("avatar")?.optJSONObject("avatarViewModel")?.optJSONObject("endpoint")
+            ?.optJSONObject("innertubeCommand")?.optJSONObject("browseEndpoint")?.optString("browseId")
+            ?.takeIf(YouTubeLinks::isChannelId)
         val thumbnail = card.optJSONObject("thumbnail")
             ?: card.optJSONObject("thumbnailViewModel")?.optJSONObject("thumbnailViewModel")?.optJSONObject("image")
         val sources = thumbnail?.optJSONArray("sources") ?: thumbnail?.optJSONArray("thumbnails")
         val url = sources?.optJSONObject(sources.length() - 1)?.optString("url").orEmpty()
-        found.putIfAbsent(id, Video(id, title, channel?.name.orEmpty(), channel?.id.orEmpty(),
+        found.putIfAbsent(id, Video(id, title, channel?.name.orEmpty(), channel?.id ?: authorId.orEmpty(),
             thumbnail = if (url.startsWith("//")) "https:$url" else url, explicitShort = true))
     }
     fun walk(node: Any?) {
