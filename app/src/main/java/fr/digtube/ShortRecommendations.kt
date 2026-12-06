@@ -1,0 +1,68 @@
+package fr.digtube
+
+/** Des requêtes publiques prédéfinies. L’historique sert uniquement à les choisir sur le téléphone. */
+internal fun shortTopics(interests: Map<String, Double>, seed: Long): Pair<List<String>, List<String>> {
+    val topics = linkedMapOf(
+        "poterie et céramique" to "ceramique poterie argile cuisson pottery clay sculpture",
+        "voyage et vanlife" to "voyage vanlife van voyages travel camping roadtrip randonnee",
+        "moto et auto" to "moto motos voiture cars rallye garage circuit automobile eicma",
+        "cuisine et pâtisserie" to "cuisine recette gateau food baking patisserie",
+        "sciences et expériences" to "science sciences experience physique chimie astronomie",
+        "création et bricolage" to "creation bricolage construction peinture dessin diy art",
+        "technologie et électronique" to "tech technologie electronique robot arduino code informatique",
+        "animaux et nature" to "nature animaux chat chien wild wildlife plantes",
+        "musique et instruments" to "musique music guitare piano chant concert drummer chanson",
+        "jeux vidéo" to "gaming gameplay jeux gta minecraft playstation jeuxvideo",
+        "sport et entraînement" to "sport fitness training yoga course gym entrainement",
+        "cinéma et séries" to "cinema film films acteur serie series movies theatre",
+        "photo et vidéo" to "photo portrait sony canon video camera photographie montage",
+        "humour et sketches" to "humour sketch sketches funny comedy blague parodie",
+        "culture et histoire" to "culture histoire historique musee patrimoine geopolitique"
+    )
+    val matches = topics.entries.shuffled(kotlin.random.Random(seed)).map { (topic, words) ->
+        topic to words.split(' ').sumOf { interests[it] ?: 0.0 }
+    }
+    val related = matches.filter { it.second > 0 }.sortedByDescending { it.second }.take(5).map { it.first }
+    val exploration = matches.filter { it.first !in related }.map { it.first }
+    return related to exploration
+}
+
+/** Réserve deux positions par dizaine quand des Shorts de découverte sont disponibles. */
+internal fun arrangeShorts(
+    ranked: List<Video>,
+    previous: List<Video>,
+    watched: Set<String>,
+    recent: Set<String>,
+    exploration: Set<String>,
+    knownChannels: Set<String>,
+    impressions: Map<String, Int>
+): List<Video> {
+    val ordered = ranked.sortedWith(compareBy<Video> { it.id in watched }.thenBy { it.id in recent }
+        .thenBy { impressions[it.id] ?: 0 }).toMutableList()
+    val result = ArrayList<Video>(ordered.size)
+    val creators = HashMap<String, Int>()
+    fun creator(video: Video) = video.channelId.ifBlank { video.channel.ifBlank { video.id } }
+    fun newDiscovery(video: Video) = video.id in exploration && video.channelId !in knownChannels &&
+        video.id !in recent && video.id !in watched
+    val currentBlock = previous.takeLast(previous.size % 10)
+    currentBlock.forEach { creators.merge(creator(it), 1, Int::plus) }
+    var exposed = previous.size
+    var discoveries = currentBlock.count(::newDiscovery)
+    while (ordered.isNotEmpty()) {
+        val slot = exposed % 10
+        if (slot == 0) {
+            creators.clear()
+            discoveries = 0
+        }
+        fun underLimit(video: Video) = (creators[creator(video)] ?: 0) < 2
+        val discoveryDue = (slot >= 3 && discoveries == 0) || (slot >= 8 && discoveries < 2)
+        val pick = (if (discoveryDue) ordered.indexOfFirst { underLimit(it) && newDiscovery(it) } else -1)
+            .takeIf { it >= 0 } ?: ordered.indexOfFirst(::underLimit).takeIf { it >= 0 } ?: 0
+        val video = ordered.removeAt(pick)
+        result.add(video)
+        creators.merge(creator(video), 1, Int::plus)
+        if (newDiscovery(video)) discoveries++
+        exposed++
+    }
+    return result
+}

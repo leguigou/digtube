@@ -79,7 +79,10 @@ enum class ChannelSort(val label: String) { RECENT("Les plus récentes"), POPULA
 data class LikedChannel(val id: String, val name: String, val avatar: String, val at: Long)
 
 /** Une vidéo vue : dernier visionnage, premier visionnage et nombre de lectures. */
-data class Watched(val video: Video, val short: Boolean, val at: Long, val first: Long, val count: Int)
+data class Watched(
+    val video: Video, val short: Boolean, val at: Long, val first: Long, val count: Int,
+    val engagement: Double = 0.0, val quickSkips: Double = 0.0
+)
 
 /** Une action récente (J’aime, abonnement, lecture, export…) et ce sur quoi elle porte. */
 data class ActivityEntry(val at: Long, val kind: String, val title: String, val target: String)
@@ -194,13 +197,16 @@ class Library(context: Context) {
         return add
     }
 
-    /** Historique de visionnage, le plus récent d’abord. */
+    /** Historique de visionnage, le plus récent d’abord. Les anciens compteurs restent lisibles. */
     fun watched(): List<Watched> = objects("watched").map {
-        Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")), it.optInt("count", 1))
+        val playback = it.optJSONObject("playback")
+        Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")),
+            it.optInt("count", 1), playback?.optDouble("engagement", 0.0) ?: 0.0,
+            playback?.optDouble("quickSkips", 0.0) ?: 0.0)
     }
 
-    fun recordWatch(video: Video, short: Boolean) {
-        if (!YouTubeLinks.isVideoId(video.id)) return
+    fun recordWatch(video: Video, short: Boolean): Int? {
+        if (!YouTubeLinks.isVideoId(video.id)) return null
         val now = System.currentTimeMillis()
         val entries = objects("watched")
         val old = entries.firstOrNull { it.optString("id") == video.id }
@@ -212,11 +218,37 @@ class Library(context: Context) {
             channelId = video.channelId.ifBlank { known?.channelId.orEmpty() },
             thumbnail = video.thumbnail.ifBlank { known?.thumbnail.orEmpty() },
             explicitShort = short || video.explicitShort || known?.explicitShort == true)
-        val entry = encode(best).put("at", now).put("first", old?.optLong("first", now) ?: now)
-            .put("count", (old?.optInt("count", 1) ?: 0) + 1)
+        val count = (old?.optInt("count", 1) ?: 0) + 1
+        val entry = encode(best).put("at", now).put("first", old?.optLong("first", now) ?: now).put("count", count)
+        old?.optJSONObject("playback")?.let { entry.put("playback", it) }
         save("watched", (listOf(entry) + entries.filterNot { it.optString("id") == video.id }).take(1000))
         // Une relecture dans la même demi-heure n’encombre pas le journal d’activité.
         if (old == null || now - old.optLong("at") > 30 * 60_000L) note(if (best.explicitShort) "watch_short" else "watch", best.title, best.id)
+        return count
+    }
+
+    internal fun recordPlayback(id: String, count: Int, result: PlaybackResult) {
+        if (result.duration <= 0) return
+        val entries = objects("watched")
+        val entry = entries.firstOrNull { it.optString("id") == id && it.optInt("count") == count } ?: return
+        val old = entry.optJSONObject("playback")
+        // Plusieurs sauvegardes de la même lecture remplacent sa contribution.
+        val prior = if (old?.optInt("count") == count) old.optJSONObject("prior")
+            else old?.let { JSONObject().put("engagement", it.optDouble("engagement", 0.0))
+                .put("quickSkips", it.optDouble("quickSkips", 0.0)) }
+        fun blend(key: String, value: Double) = prior?.let { .6 * it.optDouble(key, 0.0) + .4 * value } ?: value
+        val updated = JSONObject()
+            .put("count", count)
+            .put("prior", prior)
+            .put("engagement", blend("engagement", result.interest))
+            .put("quickSkips", blend("quickSkips", if (result.quickSkip) 1.0 else 0.0))
+            .put("seconds", result.seconds)
+            .put("duration", result.duration)
+            .put("coverage", result.coverage)
+            .put("replays", result.replays)
+        if (old?.toString() == updated.toString()) return
+        entry.put("playback", updated)
+        save("watched", entries)
     }
 
     /** Complète une entrée de l’historique quand le titre et la chaîne sont connus après coup. */
@@ -235,7 +267,7 @@ class Library(context: Context) {
     fun removeWatch(id: String) = save("watched", objects("watched").filterNot { it.optString("id") == id })
 
     fun clearWatched() {
-        prefs.edit().remove("watched").remove("impressions").apply()
+        prefs.edit().remove("watched").remove("impressions").remove("short_exposures").apply()
         note("clear_watched", "Historique de visionnage", "")
     }
 
@@ -256,7 +288,19 @@ class Library(context: Context) {
         prefs.edit().putString("impressions", json.toString()).apply()
     }
 
-    fun clearImpressions() { prefs.edit().remove("impressions").apply() }
+    fun recentShorts(): Set<String> {
+        val since = System.currentTimeMillis() - 3 * 24 * 60 * 60_000L
+        return objects("short_exposures").filter { it.optLong("at") >= since }.mapTo(HashSet()) { it.optString("id") }
+    }
+
+    fun noteShortExposures(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val previous = objects("short_exposures").filterNot { it.optString("id") in ids }
+        save("short_exposures", (ids.map { JSONObject().put("id", it).put("at", now) } + previous).take(1000))
+    }
+
+    fun clearImpressions() { prefs.edit().remove("impressions").remove("short_exposures").apply() }
 
     /** Journal des dernières actions, la plus récente d’abord. */
     fun activity(): List<ActivityEntry> = objects("activity").map {
@@ -313,7 +357,10 @@ class Library(context: Context) {
         .put("savedShorts", JSONArray(objects("shorts")))
         .put("dislikedVideos", JSONArray(objects("disliked")))
         .put("watchHistory", JSONArray(objects("watched").map { item ->
-            JSONObject(item.toString()).put("watchedAt", java.time.Instant.ofEpochMilli(item.optLong("at")).toString())
+            JSONObject(item.toString()).apply {
+                remove("playback")
+                put("watchedAt", java.time.Instant.ofEpochMilli(item.optLong("at")).toString())
+            }
         }))
         .put("recommendationSettings", tuning.encode())
         .toString(2)
@@ -353,7 +400,11 @@ class Library(context: Context) {
             val current = objects(key)
             val known = current.map { it.optString("id") }.toMutableSet()
             val extra = incoming.filter { valid(it.optString("id")) && known.add(it.optString("id")) }
-                .map { JSONObject(it.toString()).apply { remove("likedAt"); remove("watchedAt") } }
+                .map { JSONObject(it.toString()).apply {
+                    remove("likedAt")
+                    remove("watchedAt")
+                    if (key == "watched") remove("playback")
+                } }
             added += extra.size
             save(key, if (key == "watched") (current + extra).sortedByDescending { it.optLong("at") }.take(1000) else current + extra)
         }

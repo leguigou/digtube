@@ -4,36 +4,57 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Une source conserve son propre curseur. Les pages suivantes attendent derrière les autres sources. */
-internal class ShortsFeed(private val key: String, channels: List<Channel>, topics: List<String>) {
-    private data class Source(val channel: Channel? = null, val topic: String = "", val cursor: String? = null,
-                              val buffered: List<Video> = emptyList())
-    data class Batch(val videos: List<Video>, val hasMore: Boolean, val failure: Throwable?)
+internal class ShortsFeed(private val key: String, channels: List<Channel>, topics: List<String>, discovery: List<String>) {
+    private data class Source(val channel: Channel? = null, val topic: String = "", val exploration: Boolean = false,
+                              val cursor: String? = null, val buffered: List<Video> = emptyList())
+    data class Batch(val videos: List<Video>, val exploration: Set<String>, val hasMore: Boolean, val failure: Throwable?)
 
     private val pending = ArrayDeque<Source>().apply {
-        repeat(maxOf(channels.size, topics.size)) { index ->
+        repeat(maxOf(channels.size, topics.size, discovery.size)) { index ->
             channels.getOrNull(index)?.let { add(Source(channel = it)) }
             topics.getOrNull(index)?.let { add(Source(topic = it)) }
+            discovery.getOrNull(index)?.let { add(Source(topic = it, exploration = true)) }
         }
     }
 
-    fun load(preferBuffered: Boolean): Batch {
-        val bufferedIndex = if (preferBuffered) pending.indexOfFirst { it.buffered.isNotEmpty() } else -1
-        val source = if (bufferedIndex >= 0) pending.removeAt(bufferedIndex) else pending.removeFirstOrNull()
-        if (source == null) return Batch(emptyList(), false, null)
+    fun load(preferBuffered: Boolean, sourceBudget: Int): Batch {
         val catalog = Catalog(key)
-        val result = runCatching {
-            if (source.buffered.isNotEmpty()) Page(source.buffered, source.cursor)
-            else page(catalog, source).let { it.copy(next = it.next?.takeIf { next -> next != source.cursor }) }
-        }
-        return result.fold(onSuccess = { page ->
+        val videos = ArrayList<Video>()
+        val exploration = HashSet<String>()
+        var failure: Throwable? = null
+        var sourcesRead = 0
+        val readCount = minOf(sourceBudget, pending.size)
+        val nextRound = ArrayList<Source>(readCount)
+
+        repeat(readCount) {
+            val bufferedIndex = if (preferBuffered) pending.indexOfFirst { it.buffered.isNotEmpty() } else -1
+            val source = if (bufferedIndex >= 0) pending.removeAt(bufferedIndex) else pending.removeFirst()
+            val page = try {
+                if (source.buffered.isNotEmpty()) Page(source.buffered, source.cursor)
+                else page(catalog, source).let { it.copy(next = it.next?.takeIf { next -> next != source.cursor }) }
+            } catch (error: Exception) {
+                if ((error as? GoogleHttpFailure)?.status == 429) {
+                    pending.addFirst(source)
+                    pending.addAll(nextRound)
+                    return Batch(videos, exploration, true, error)
+                }
+                nextRound.add(source)
+                failure = error
+                return@repeat
+            }
+            sourcesRead++
             val held = page.items.drop(12)
-            if (held.isNotEmpty() || page.next != null) pending.addLast(source.copy(cursor = page.next, buffered = held))
-            Batch(page.items.take(12), pending.isNotEmpty(), null)
-        }, onFailure = { error ->
-            // Une limite serveur suspend la file. Après une autre erreur, les autres sources pourront avancer en premier.
-            if ((error as? GoogleHttpFailure)?.status == 429) pending.addFirst(source) else pending.addLast(source)
-            Batch(emptyList(), true, error)
-        })
+            if (held.isNotEmpty() || page.next != null) {
+                nextRound.add(source.copy(cursor = page.next, buffered = held))
+            }
+            val items = page.items.take(12)
+            if (source.exploration) items.mapTo(exploration, Video::id)
+            videos.addAll(items)
+        }
+        pending.addAll(nextRound)
+
+        // Des sources distinctes peuvent encore répondre si l’une d’elles est temporairement indisponible.
+        return Batch(videos, exploration, pending.isNotEmpty(), failure.takeIf { sourcesRead == 0 })
     }
 
     private fun page(catalog: Catalog, source: Source): Page<Video> {

@@ -128,7 +128,11 @@ class MainActivity : Activity() {
     private var query = ""
     private var shortResults = Page<Video>(emptyList())
     private var shortQuery = ""
-    private class ShortSession(val source: ShortsFeed, val items: MutableList<Video>) {
+    private class ShortSession(val source: ShortsFeed, val seeds: List<Video>, val knownChannels: Set<String>,
+                               val recent: Set<String>) {
+        val items = mutableListOf<Video>()
+        val discoveryIds = HashSet<String>()
+        var initialized = false
         var loading = false
         var hasMore = true
         var failure: Throwable? = null
@@ -136,11 +140,19 @@ class MainActivity : Activity() {
     }
     private var shortSession: ShortSession? = null
     private var shortSessionChanged: (() -> Unit)? = null
+    private val shortExposedThisLaunch = HashSet<String>()
+    private val shortExposureViews = LinkedHashMap<View, String>()
+    private var shortExposurePending = false
+    private var recentShortExposures: Set<String> = emptySet()
     private var shortPlayerSession: ShortSession? = null
     private var pendingShortAdvance: Int? = null
     private var shortPlaylist = emptyList<Video>()
     private var shortIndex = 0
     private var player: WebView? = null
+    private var playbackWatch: PlaybackWatch? = null
+    private var playbackVideo: Video? = null
+    private var playbackEntry: Int? = null
+    private var inForeground = false
     private var fullscreen: View? = null
     private var chromeCallback: WebChromeClient.CustomViewCallback? = null
     private lateinit var studio: Studio
@@ -230,6 +242,7 @@ class MainActivity : Activity() {
         onNearBottom = null
         homePostsChanged = null
         shortSessionChanged = null
+        shortExposureViews.clear()
         if (next != Screen.SHORT_PLAYER) {
             shortPlayerSession = null
             pendingShortAdvance = null
@@ -368,6 +381,7 @@ class MainActivity : Activity() {
     private fun startFeedRotation() {
         Recommender.shuffleSeed = System.nanoTime()
         feedImpressions = library.impressions()
+        recentShortExposures = library.recentShorts()
     }
 
     /**
@@ -437,6 +451,7 @@ class MainActivity : Activity() {
         }
         scroll.setOnScrollChangeListener { _, _, y, _, oldY ->
             val dy = y - oldY
+            recordVisibleShorts()
             if (dy > 0) checkNearBottom()
             bar.elevation = if (y > dp(4)) dp(3).toFloat() else 0f
             when {
@@ -781,7 +796,7 @@ class MainActivity : Activity() {
         val known = keep.map(Video::id).toHashSet()
         val stream = ArrayList(keep)
         recommender.rank(feedExtra).forEach { if (known.add(it.id)) stream += it }
-        val clips = rotateShorts(savedShorts(videos), watchedIds, seen)
+        val clips = rotateShorts(savedShorts(videos), watchedIds, seen, recentShortExposures)
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
 
         val postSlots = ArrayList<LinearLayout>()
@@ -1350,17 +1365,19 @@ class MainActivity : Activity() {
 
     private fun shorts() {
         val session = shortSession ?: run {
-            val followed = library.channels() + account.profile?.subscriptions?.items.orEmpty() +
-                library.likedChannels().map { Channel(it.id, it.name) }
-            val names = followed.associateBy(Channel::id)
-            val channels = (sources() + followed.map(Channel::id)).filter(YouTubeLinks::isChannelId)
-                .distinct().map { names[it] ?: Channel(it, "") }
+            val followed = library.channels() + account.profile?.subscriptions?.items.orEmpty()
             val rec = library.recommender()
-            val topics = if (rec.tuning.discovery == 0) emptyList() else
-                listOf("sciences", "voyages", "création", "culture", "cuisine", "nature", "technologie", "musique")
-                    .shuffled(kotlin.random.Random(Recommender.shuffleSeed))
-            ShortSession(ShortsFeed(library.apiKey, channels, topics),
-                orderRankedShorts(savedShorts(feedCache.orEmpty())).toMutableList()).also { shortSession = it }
+            val familiar = library.likedChannels().map { Channel(it.id, it.name) } +
+                library.liked().map { Channel(it.channelId, it.channel) } +
+                library.watched().filter { rec.tuning.history > 0 && it.engagement >= .4 }
+                    .map { Channel(it.video.channelId, it.video.channel) }
+            val channels = (followed + familiar).filter { YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
+                .sortedByDescending { rec.channelScore(it.id) }
+            val (related, exploration) = if (rec.tuning.discovery == 0) emptyList<String>() to emptyList()
+                else shortTopics(rec.interests, Recommender.shuffleSeed)
+            ShortSession(ShortsFeed(library.apiKey, channels, related, exploration),
+                savedShorts(feedCache.orEmpty()), channels.mapTo(HashSet(), Channel::id),
+                recentShortExposures).also { shortSession = it }
         }
         body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
             openExternal(Uri.parse("https://www.youtube.com/shorts"))
@@ -1372,11 +1389,13 @@ class MainActivity : Activity() {
             val next = session.items.drop(displayed)
             val offset = displayed
             displayed += next.size
-            if (next.isNotEmpty()) shortGrid(grid, next, null, Screen.SHORTS, limit = next.size, onPlay = { index ->
-                openShorts(session.items.toList(), offset + index, Screen.SHORTS)
-                shortPlayerSession = session
-                if (offset + index >= session.items.size - 4) loadShortPage(session)
-            })
+            if (next.isNotEmpty()) {
+                shortGrid(grid, next, null, Screen.SHORTS, limit = next.size, onPlay = { index ->
+                    openShorts(session.items.toList(), offset + index, Screen.SHORTS)
+                    shortPlayerSession = session
+                    if (offset + index >= session.items.size - 4) loadShortPage(session)
+                })
+            }
             status.removeAllViews()
             when {
                 session.loading -> status.addView(label("Recherche de Shorts…", 14, muted))
@@ -1400,8 +1419,36 @@ class MainActivity : Activity() {
         if (session.items.size < 12) loadShortPage(session)
     }
 
-    private fun orderRankedShorts(videos: List<Video>): List<Video> =
-        rotateShorts(videos, library.watched().mapTo(HashSet()) { it.video.id }, feedImpressions)
+    private fun noteShortExposures(ids: Set<String>) {
+        library.noteShortExposures(ids.filter(shortExposedThisLaunch::add).toSet())
+    }
+
+    private fun recordVisibleShorts() {
+        if (shortExposureViews.isEmpty() || !inForeground) return
+        val ids = HashSet<String>()
+        val visible = android.graphics.Rect()
+        val iterator = shortExposureViews.iterator()
+        while (iterator.hasNext()) {
+            val (tile, id) = iterator.next()
+            if (id in shortExposedThisLaunch) {
+                iterator.remove()
+            } else if (tile.isShown && tile.height > 0 && tile.width > 0 && tile.getGlobalVisibleRect(visible) &&
+                visible.height() * 2 >= tile.height && visible.width() * 2 >= tile.width) {
+                ids.add(id)
+                iterator.remove()
+            }
+        }
+        noteShortExposures(ids)
+    }
+
+    private fun scheduleShortExposures() {
+        if (shortExposurePending) return
+        shortExposurePending = true
+        frame.post {
+            shortExposurePending = false
+            recordVisibleShorts()
+        }
+    }
 
     private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
         if (session.loading || !session.hasMore || (!retry && session.failure != null)) return
@@ -1412,8 +1459,9 @@ class MainActivity : Activity() {
         session.loading = true
         session.failure = null
         if (shortSession === session) shortSessionChanged?.invoke()
+        val sourceBudget = if (session.initialized) 1 else 4
         shortWorker.execute {
-            val result = session.source.load(preferBuffered)
+            val result = session.source.load(preferBuffered, sourceBudget)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 session.loading = false
@@ -1422,7 +1470,15 @@ class MainActivity : Activity() {
                 val http = result.failure as? GoogleHttpFailure
                 if (http?.status == 429) session.retryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
                 val known = session.items.mapTo(HashSet(), Video::id)
-                session.items += orderRankedShorts(library.rank(result.videos)).filter { known.add(it.id) }
+                val candidates = (result.videos + if (session.initialized) emptyList() else session.seeds)
+                    .filter { known.add(it.id) }
+                session.discoveryIds.addAll(result.exploration)
+                val savedIds = library.shorts().mapTo(HashSet(), Video::id)
+                val ranked = library.recommender().rank(candidates) { it.id !in savedIds }
+                session.items += arrangeShorts(ranked, session.items,
+                    library.watched().mapTo(HashSet()) { it.video.id }, session.recent,
+                    session.discoveryIds, session.knownChannels, feedImpressions)
+                session.initialized = true
                 if (shortSession === session) shortSessionChanged?.invoke()
                 if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
                     pendingShortAdvance = null
@@ -1672,6 +1728,8 @@ class MainActivity : Activity() {
             }
             MotionEvent.ACTION_UP -> {
                 val drag = playerDrag
+                if (drag == null && playerGesture && abs(event.rawX - touchX) < dp(16) &&
+                    abs(event.rawY - touchY) < dp(16)) playbackWatch?.touch(playbackTime())
                 playerGesture = false
                 playerDrag = null
                 when (drag) {
@@ -2024,6 +2082,11 @@ class MainActivity : Activity() {
                     if (message.message().startsWith("DigTubePlayback:")) return true
                 }
                 if (player == web && message.sourceId() == pageUrl) {
+                    val signal = message.message()
+                    if (signal.startsWith("DigTubeWatch:")) {
+                        if (inForeground) acceptPlayback(signal.removePrefix("DigTubeWatch:"))
+                        return true
+                    }
                     val paused = when (message.message()) {
                         "DigTubePlayback:paused" -> true
                         "DigTubePlayback:other", "DigTubePlayback:unavailable" -> false
@@ -2069,8 +2132,10 @@ class MainActivity : Activity() {
         }
         if (screen != Screen.WATCH && screen != Screen.SHORT_PLAYER) watchBackY = readingOrigin?.scrollY ?: 0
         watchBack = from
-        library.recordWatch(knownVideos.get(video.id)?.takeIf { video.title.isBlank() } ?: video, short || video.explicitShort)
         show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
+        playbackVideo = video.copy(explicitShort = short || video.explicitShort)
+        playbackWatch = PlaybackWatch()
+        if (short) noteShortExposures(setOf(video.id))
         val pageUrl = playerUrl(video.id, startAt = startAt)
         val web = createPlayer(pageUrl)
         player = web
@@ -2662,7 +2727,34 @@ class MainActivity : Activity() {
         if (hasFocus && (screen == Screen.SHORT_PLAYER || fullscreen != null)) applyPlayerSystemBars()
     }
 
+    private fun playbackTime(): Double = android.os.SystemClock.elapsedRealtime() / 1000.0
+
+    private fun acceptPlayback(signal: String) {
+        val tracker = playbackWatch ?: return
+        val video = playbackVideo ?: return
+        val (kind, position, duration, rate) = signal.split('|', limit = 5).takeIf { it.size == 4 } ?: return
+        val state = PlaybackWatch.State.entries.firstOrNull { it.name == kind } ?: return
+        val started = tracker.started
+        tracker.accept(state, playbackTime(), position.toDoubleOrNull() ?: return,
+            duration.toDoubleOrNull() ?: return, rate.toDoubleOrNull() ?: return)
+        if (!started && tracker.started) {
+            playbackEntry = library.recordWatch(knownVideos.get(video.id) ?: video, video.explicitShort)
+        }
+        if (state == PlaybackWatch.State.ENDED) checkpointPlayback()
+    }
+
+    private fun checkpointPlayback() {
+        val tracker = playbackWatch ?: return
+        val video = playbackVideo ?: return
+        val entry = playbackEntry ?: return
+        library.recordPlayback(video.id, entry, tracker.result())
+    }
+
     private fun leavePlayer() {
+        checkpointPlayback()
+        playbackWatch = null
+        playbackVideo = null
+        playbackEntry = null
         exitFullscreen()
         player?.let {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
@@ -3568,7 +3660,13 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Effacer tout l’historique de visionnage ?")
                 .setMessage("Tes J’aime et tes abonnements ne sont pas touchés. Cette action ne peut pas être annulée.")
                 .setNegativeButton("Annuler", null)
-                .setPositiveButton("Effacer") { _, _ -> library.clearWatched(); show(Screen.HISTORY) }.show()
+                .setPositiveButton("Effacer") { _, _ ->
+                    library.clearWatched()
+                    shortExposedThisLaunch.clear()
+                    shortSession = null
+                    startFeedRotation()
+                    show(Screen.HISTORY)
+                }.show()
         })
     }
 
@@ -4055,6 +4153,7 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(line, FrameLayout.LayoutParams(-2, -2))
         }
+        carousel.setOnScrollChangeListener { _, _, _, _, _ -> recordVisibleShorts() }
         parent.addView(carousel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         gap(parent)
     }
@@ -4089,6 +4188,19 @@ class MainActivity : Activity() {
             isFocusable = true
             contentDescription = video.label
             setOnClickListener { play() }
+        }
+        if ((screen == Screen.HOME || screen == Screen.SHORTS) && video.id !in shortExposedThisLaunch) {
+            tile.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    if (video.id in shortExposedThisLaunch) return
+                    shortExposureViews[view] = video.id
+                    scheduleShortExposures()
+                }
+
+                override fun onViewDetachedFromWindow(view: View) {
+                    shortExposureViews.remove(view)
+                }
+            })
         }
         tile.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         val shade = View(this).apply {
@@ -4935,8 +5047,11 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         feedPreview.resume(false)
+        inForeground = false
+        playbackWatch?.interrupt()
+        checkpointPlayback()
         backupIfChanged()
-        player?.evaluateJavascript("window.digtubePause && window.digtubePause()", null)
+        player?.evaluateJavascript("window.digtubeWatchEnabled = false; window.digtubePause && window.digtubePause()", null)
         player?.onPause()
         studio.pause()
     }
@@ -4944,7 +5059,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         feedPreview.resume(true)
+        inForeground = true
+        scheduleShortExposures()
         player?.onResume()
+        player?.evaluateJavascript("window.digtubeWatchEnabled = true", null)
         if (screen == Screen.SETTINGS) updatePanel.consumePermissionReturn()
     }
 

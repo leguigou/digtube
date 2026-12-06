@@ -18,9 +18,10 @@ internal enum class ChannelSuggestionReason(val label: String) {
 }
 
 /** Garde le classement des goûts à égalité et fait passer chaque créateur avant ses répétitions. */
-internal fun rotateShorts(ranked: List<Video>, watched: Set<String>, impressions: Map<String, Int>): List<Video> {
+internal fun rotateShorts(ranked: List<Video>, watched: Set<String>, impressions: Map<String, Int>,
+                          recent: Set<String> = emptySet()): List<Video> {
     val appearances = HashMap<Pair<Boolean, String>, Int>()
-    return ranked.sortedBy { impressions[it.id] ?: 0 }.map { video ->
+    return ranked.sortedWith(compareBy<Video> { it.id in recent }.thenBy { impressions[it.id] ?: 0 }).map { video ->
         val seen = video.id in watched
         val channel = video.channelId.ifBlank { video.channel.ifBlank { video.id } }
         val round = appearances.merge(seen to channel, 1, Int::plus) ?: 1
@@ -97,12 +98,30 @@ class Recommender(
     private val dislikedIds = disliked.map { it.first.id }.toSet()
     private val watchedIds = watched.map { it.video.id }.toSet()
 
-    /** Chaînes souvent regardées : lectures récentes (3 au plus par vidéo), rapportées à la chaîne la plus vue. */
-    private val watchLove: Map<String, Double> = run {
-        val raw = watched.filter { it.video.channelId.isNotBlank() }.groupBy { it.video.channelId }
-            .mapValues { (_, list) -> list.sumOf { decay(it.at) * it.count.coerceAtMost(3) } }
-        val top = raw.values.maxOrNull() ?: return@run emptyMap()
-        raw.mapValues { it.value / top }
+    /** Les lectures approfondies favorisent la chaîne. Les passages rapides agissent uniquement sur les sujets. */
+    private val watchLove: Map<String, Double> = watched
+        .filter { it.video.channelId.isNotBlank() && it.video.id !in dislikedIds && it.engagement > 0 }
+        .groupBy { it.video.channelId }
+        .mapValues { (_, list) -> (list.sumOf { decay(it.at) * it.engagement } / 3).coerceIn(0.0, 1.0) }
+
+    private val skimmedTopics: Map<String, Double> by lazy {
+        val evidence = mutableMapOf<String, Pair<Int, Double>>()
+        watched.asSequence().filter { it.short && it.quickSkips >= .6 && it.video.id !in likedIds }.forEach { entry ->
+            words(entry.video.title).forEach { word ->
+                val (examples, weight) = evidence[word] ?: (0 to 0.0)
+                evidence[word] = (examples + 1) to (weight + decay(entry.at) * entry.quickSkips)
+            }
+        }
+        evidence.filterValues { it.first >= 2 }.mapValues { (_, value) -> (value.second / 3).coerceAtMost(1.0) }
+    }
+
+    private fun skimPenalty(video: Video): Double {
+        if (!video.explicitShort || tuning.history == 0) return 0.0
+        val tokens = words(video.title)
+        if (tokens.isEmpty()) return 0.0
+        val skipped = tokens.sumOf { skimmedTopics[it] ?: 0.0 }
+        val liked = tokens.sumOf { interests[it] ?: 0.0 }
+        return .15 * tuning.history / 100.0 * ((skipped - liked) / sqrt(tokens.size.toDouble())).coerceIn(0.0, 1.0)
     }
 
     private data class DislikedTitle(val words: Set<String>, val strength: Double)
@@ -134,10 +153,10 @@ class Recommender(
         // Les vidéos regardées comptent aussi, plus légèrement, selon le poids « Historique ».
         val seen = tuning.history / 100.0 * .4
         if (seen > 0) watched.filterNot { it.video.id in dislikedIds }.forEach { entry ->
-            val weight = seen * decay(entry.at) * entry.count.coerceAtMost(3) / 3.0
+            val weight = seen * decay(entry.at) * entry.engagement
             words(entry.video.title).forEach { weights[it] = (weights[it] ?: 0.0) + weight }
         }
-        val top = weights.values.maxOrNull() ?: return@run emptyMap()
+        val top = (weights.values.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
         weights.filterValues { it > 0 }.mapValues { it.value / top }
     }
 
@@ -216,7 +235,7 @@ class Recommender(
             if (video.id in dislikedIds || (tuning.hideLiked && liked)) return@mapNotNull null
             val penalty = if (liked) 0.0 else tuning.dislikes / 100.0 * dislikeScore(video.title)
             if (penalty >= .45 && filterSimilar(video)) return@mapNotNull null
-            video to mixed(video, penalty)
+            video to mixed(video, penalty + if (liked) 0.0 else skimPenalty(video))
         }.sortedWith(compareByDescending<Pair<Video, Double>> { it.second }.thenByDescending { it.first.published })
             .map { it.first }
         if (tuning.discovery == 0) return ranked
