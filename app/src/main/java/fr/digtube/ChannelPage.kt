@@ -609,7 +609,7 @@ internal class ChannelPage(private val a: MainActivity) {
     }
 
     private fun shortGrid(box: LinearLayout, videos: List<Video>, limit: Int) {
-        a.shortGrid(box, videos.map { it.copy(explicitShort = true) }, null, MainActivity.Screen.CHANNEL, limit = limit)
+        a.shortGrid(box, videos, null, MainActivity.Screen.CHANNEL, limit = limit)
     }
 
     private fun chips(names: List<String>, selected: Int, choose: (Int) -> Unit): View {

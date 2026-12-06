@@ -40,25 +40,16 @@ internal class ShortsFeed(private val key: String, channels: List<Channel>, topi
 
     private fun page(catalog: Catalog, source: Source): Page<Video> {
         val channel = source.channel ?: return Page(catalog.discoverShorts(source.topic))
-        if (key.isBlank()) return Page(publicOrRss(catalog, channel))
-        val id = "UUSH" + channel.id.substring(2)
-        return try {
-            val page = catalog.playlistVideos(id, source.cursor)
-            page.copy(items = page.items.map { it.copy(explicitShort = true) })
-        } catch (error: GoogleHttpFailure) {
-            if (source.cursor != null || error.status !in listOf(400, 403, 404)) throw error
-            Page(publicOrRss(catalog, channel))
-        }
+        val page = catalog.channelShorts(channel.id, false, source.cursor)
+        return page.copy(items = page.items.map { video ->
+            if (video.channel.isBlank() && channel.name.isNotBlank()) video.copy(channel = channel.name) else video
+        })
     }
-
-    private fun publicOrRss(catalog: Catalog, channel: Channel): List<Video> =
-        try {
-            catalog.publicChannelShorts(channel).ifEmpty { catalog.feed(channel.id).second.filter(Video::explicitShort) }
-        } catch (error: GoogleHttpFailure) {
-            if (error.status != 404) throw error
-            emptyList()
-        }
 }
+
+/** Une source YouTube peut signaler un Short dont le flux RSS ne donne qu’un lien de lecture générique. */
+internal fun markShorts(videos: List<Video>, shortIds: Set<String>): List<Video> =
+    videos.map { if (!it.explicitShort && it.id in shortIds) it.copy(explicitShort = true) else it }
 
 /** Lit uniquement les cartes que la page publique présente comme des Shorts. */
 internal fun parseShortCards(data: JSONObject, channel: Channel?): List<Video> {
