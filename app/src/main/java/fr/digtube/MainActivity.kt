@@ -128,11 +128,14 @@ class MainActivity : Activity() {
     private var query = ""
     private var shortResults = Page<Video>(emptyList())
     private var shortQuery = ""
-    private class ShortSession(val source: ShortsFeed, val seeds: List<Video>, val knownChannels: Set<String>,
+    private class ShortSession(val source: ShortsFeed, seeds: List<Video>, val knownChannels: Set<String>,
                                val recent: Set<String>) {
         val items = mutableListOf<Video>()
+        val published = HashSet<String>()
+        val pending = seeds.associateByTo(LinkedHashMap(), Video::id)
         val discoveryIds = HashSet<String>()
-        var initialized = false
+        var sourcesRead = 0
+        val warmingUp get() = sourcesRead < 3
         var loading = false
         var hasMore = true
         var failure: Throwable? = null
@@ -1377,7 +1380,10 @@ class MainActivity : Activity() {
                 else shortTopics(rec.interests, Recommender.shuffleSeed)
             ShortSession(ShortsFeed(library.apiKey, channels, related, exploration),
                 savedShorts(feedCache.orEmpty()), channels.mapTo(HashSet(), Channel::id),
-                recentShortExposures).also { shortSession = it }
+                recentShortExposures).also {
+                shortSession = it
+                publishShorts(it, limit = 2)
+            }
         }
         body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
             openExternal(Uri.parse("https://www.youtube.com/shorts"))
@@ -1450,6 +1456,19 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun publishShorts(session: ShortSession, limit: Int? = null) {
+        if (session.pending.isEmpty() || limit == 0) return
+        val savedIds = library.shorts().mapTo(HashSet(), Video::id)
+        val ranked = library.recommender().rank(session.pending.values.toList()) { it.id !in savedIds }
+        val ordered = arrangeShorts(ranked, session.items,
+            library.watched().mapTo(HashSet()) { it.video.id }, session.recent,
+            session.discoveryIds, session.knownChannels, feedImpressions)
+        val next = if (limit == null) ordered else ordered.take(limit)
+        session.items += next
+        next.mapTo(session.published, Video::id)
+        if (limit == null) session.pending.clear() else next.forEach { session.pending.remove(it.id) }
+    }
+
     private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
         if (session.loading || !session.hasMore || (!retry && session.failure != null)) return
         if (System.currentTimeMillis() < session.retryAt) {
@@ -1459,9 +1478,9 @@ class MainActivity : Activity() {
         session.loading = true
         session.failure = null
         if (shortSession === session) shortSessionChanged?.invoke()
-        val sourceBudget = if (session.initialized) 1 else 4
+        val useBuffered = preferBuffered && !session.warmingUp
         shortWorker.execute {
-            val result = session.source.load(preferBuffered, sourceBudget)
+            val result = session.source.load(useBuffered)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 session.loading = false
@@ -1469,17 +1488,19 @@ class MainActivity : Activity() {
                 session.hasMore = result.hasMore
                 val http = result.failure as? GoogleHttpFailure
                 if (http?.status == 429) session.retryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
-                val known = session.items.mapTo(HashSet(), Video::id)
-                val candidates = (result.videos + if (session.initialized) emptyList() else session.seeds)
-                    .filter { known.add(it.id) }
+                if (http?.status != 429) session.sourcesRead++
+                result.videos.filterNot { it.id in session.published }.forEach { session.pending.putIfAbsent(it.id, it) }
                 session.discoveryIds.addAll(result.exploration)
-                val savedIds = library.shorts().mapTo(HashSet(), Video::id)
-                val ranked = library.recommender().rank(candidates) { it.id !in savedIds }
-                session.items += arrangeShorts(ranked, session.items,
-                    library.watched().mapTo(HashSet()) { it.video.id }, session.recent,
-                    session.discoveryIds, session.knownChannels, feedImpressions)
-                session.initialized = true
+                val warmUp = session.warmingUp && session.hasMore && http?.status != 429
+                // Deux Shorts peuvent déjà être montrés pendant que les autres sources alimentent la première dizaine.
+                publishShorts(session, limit = if (warmUp) (2 - session.items.size).coerceAtLeast(0) else null)
                 if (shortSession === session) shortSessionChanged?.invoke()
+                val activeGrid = screen == Screen.SHORTS && shortSession === session && shortQuery.isBlank()
+                val activePlayer = screen == Screen.SHORT_PLAYER && shortPlayerSession === session
+                if (warmUp && (activeGrid || activePlayer)) {
+                    loadShortPage(session, retry = true)
+                    return@runOnUiThread
+                }
                 if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
                     pendingShortAdvance = null
                     if (shortIndex + 1 in session.items.indices || session.hasMore && session.failure == null) moveShort(1)
