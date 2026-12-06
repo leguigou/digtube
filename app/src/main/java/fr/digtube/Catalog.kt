@@ -911,25 +911,6 @@ class Catalog(private val key: String) {
         return found.distinctBy { it.optString("postId") }.map(::post)
     }
 
-    private fun initialPageData(page: String): JSONObject? {
-        val assignment = Regex("""(?:\bvar\s+ytInitialData|\bwindow\s*\[\s*["']ytInitialData["']\s*])\s*=\s*(?=[{'"])""")
-        val value = assignment.find(page)?.let { page.substring(it.range.last + 1) } ?: return null
-        return try {
-            if (value.startsWith("{")) {
-                org.json.JSONTokener(value).nextValue() as? JSONObject
-            } else {
-                // La page mobile enveloppe son JSON dans une chaîne JavaScript avec des échappements \xNN.
-                val escapes = Regex("""\\(?:x([a-fA-F0-9]{2})|[\s\S])""")
-                val normalized = escapes.replace(value) { escape ->
-                    escape.groups[1]?.let { "\\u00${it.value}" } ?: escape.value
-                }
-                (org.json.JSONTokener(normalized).nextValue() as? String)?.let(::JSONObject)
-            }
-        } catch (_: org.json.JSONException) {
-            null
-        }
-    }
-
     private fun post(item: JSONObject): Post {
         fun text(node: JSONObject?): String = node?.optString("simpleText")?.ifBlank { null }
             ?: node?.optJSONArray("runs")?.let { runs -> (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() } }
