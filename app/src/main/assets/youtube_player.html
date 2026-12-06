@@ -40,8 +40,8 @@
       else player.unMute();
       return true;
     };
-    window.digtubePreviewCaptions = function (enabled) {
-      if (!preview || !player || typeof player.loadModule !== "function" ||
+    window.digtubeCaptions = function (enabled) {
+      if (!player || typeof player.loadModule !== "function" ||
           typeof player.unloadModule !== "function") return false;
       if (enabled) {
         if (typeof player.getOption === "function") {
@@ -53,6 +53,14 @@
         player.unloadModule("captions");
       }
       return true;
+    };
+    window.digtubePlaybackRates = function () {
+      if (!player || typeof player.getAvailablePlaybackRates !== "function" ||
+          typeof player.getPlaybackRate !== "function") return [];
+      return [player.getPlaybackRate()].concat(player.getAvailablePlaybackRates());
+    };
+    window.digtubeSetPlaybackRate = function (rate) {
+      if (player && typeof player.setPlaybackRate === "function") player.setPlaybackRate(rate);
     };
     window.digtubeSeek = function (seconds) {
       if (!player || typeof player.getPlayerState !== "function" || player.getPlayerState() !== YT.PlayerState.PAUSED) return;
@@ -86,7 +94,7 @@
             if (event.data === YT.PlayerState.PLAYING) {
               if (!previewStarted) {
                 previewStarted = true;
-                window.digtubePreviewCaptions(false);
+                window.digtubeCaptions(false);
               }
               console.info("DigTubePlayback:previewStarted");
             }

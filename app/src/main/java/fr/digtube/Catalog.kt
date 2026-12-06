@@ -22,7 +22,8 @@ data class Video(
     val published: String = "",
     val seconds: Long? = null,
     val explicitShort: Boolean = false,
-    val views: Long? = null
+    val views: Long? = null,
+    val description: String = ""
 ) {
     val label get() = title.ifBlank { "Vidéo YouTube · $id" }
     val publishedInstant get() = if (published.isBlank()) null else try {
@@ -643,6 +644,23 @@ class Catalog(private val key: String) {
         }
     }
 
+    fun publicChannelShorts(channel: Channel): List<Video> {
+        require(YouTubeLinks.isChannelId(channel.id))
+        return publicShorts("https://www.youtube.com/channel/${channel.id}/shorts?hl=fr", channel)
+    }
+
+    fun discoverShorts(term: String): List<Video> {
+        val url = Uri.parse("https://www.youtube.com/results").buildUpon()
+            .appendQueryParameter("search_query", "$term Shorts").appendQueryParameter("hl", "fr").build()
+        return publicShorts(url.toString(), null)
+    }
+
+    private fun publicShorts(url: String, channel: Channel?): List<Video> {
+        val data = initialPageData(publicPage(url, limit = 4_000_000))
+            ?: error("Les Shorts publics sont temporairement indisponibles.")
+        return parseShortCards(data, channel)
+    }
+
     fun channelLive(id: String): Pair<List<Video>, List<Video>> {
         require(YouTubeLinks.isChannelId(id))
         check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour voir les directs." }
@@ -737,17 +755,20 @@ class Catalog(private val key: String) {
             videoCount = stats?.optString("videoCount")?.toLongOrNull())
     }
 
-    fun discoverChannels(interests: List<String>): List<ChannelProfile> {
+    fun discoverChannels(interests: List<String>, cursor: String?): Page<ChannelProfile> {
         check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour découvrir des chaînes." }
-        if (interests.isEmpty()) return emptyList()
-        val data = api("search", "part" to "snippet", "type" to "channel", "q" to interests.joinToString("|"), "maxResults" to "15")
-        return items(data).mapNotNull { item ->
+        if (interests.isEmpty()) return Page(emptyList())
+        val args = mutableListOf("part" to "snippet", "type" to "channel", "q" to interests.joinToString("|"), "maxResults" to "15")
+        cursor?.let { args += "pageToken" to it }
+        val data = api("search", *args.toTypedArray())
+        val channels = items(data).mapNotNull { item ->
             val id = item.optJSONObject("id")?.optString("channelId").orEmpty()
             val snippet = item.optJSONObject("snippet") ?: return@mapNotNull null
             if (!YouTubeLinks.isChannelId(id)) null
             else ChannelProfile(id, decodeEntities(snippet.optString("title")), description = snippet.optString("description"),
                 avatar = avatarOf(snippet))
         }
+        return Page(channels, data.optString("nextPageToken").ifBlank { null })
     }
 
     private fun searchVideos(cursor: String?, vararg filters: Pair<String, String>): Page<Video> {
@@ -861,7 +882,8 @@ class Catalog(private val key: String) {
         // Évite la page de consentement aux cookies, sans accepter de suivi.
         connection.setRequestProperty("Cookie", "SOCS=CAI")
         try {
-            if (connection.responseCode !in 200..299) throw GoogleHttpFailure(connection.responseCode)
+            val status = connection.responseCode
+            if (status !in 200..299) throw googleFailure(status, connection)
             return connection.inputStream.use { stream ->
                 val buffer = ByteArray(limit)
                 var total = 0
@@ -915,7 +937,8 @@ class Catalog(private val key: String) {
         return Video(item.getString("id"), decodeEntities(snippet.getString("title")),
             decodeEntities(snippet.optString("channelTitle")), snippet.optString("channelId"), image,
             snippet.optString("publishedAt"), runCatching { Duration.parse(duration).seconds }.getOrNull(),
-            views = item.optJSONObject("statistics")?.optString("viewCount")?.toLongOrNull())
+            views = item.optJSONObject("statistics")?.optString("viewCount")?.toLongOrNull(),
+            description = snippet.optString("description"))
     }
 
     private fun api(endpoint: String, vararg args: Pair<String, String>): JSONObject {
@@ -933,7 +956,8 @@ class Catalog(private val key: String) {
         android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
 }
 
-internal class GoogleHttpFailure(val status: Int, val reason: String? = null, val detail: String? = null) :
+internal class GoogleHttpFailure(val status: Int, val reason: String? = null, val detail: String? = null,
+                                 val retryAt: Long? = null) :
     IllegalStateException("YouTube a répondu avec le code $status.")
 
 private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHttpFailure {
@@ -959,7 +983,13 @@ private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHtt
         ?: error?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason")?.ifBlank { null }
         ?: error?.optString("status")?.ifBlank { null }
     val message = error?.optString("message")?.ifBlank { null }
-    return GoogleHttpFailure(status, reason, message)
+    val now = System.currentTimeMillis()
+    val retry = if (status == 429) connection.getHeaderField("Retry-After")?.trim()?.let { value ->
+        value.toLongOrNull()?.coerceIn(0, (Long.MAX_VALUE - now) / 1000)?.let { now + it * 1000 }
+            ?: runCatching { java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().toEpochMilli() }.getOrNull()
+    } else null
+    return GoogleHttpFailure(status, reason, message, retry)
 }
 
 /**
