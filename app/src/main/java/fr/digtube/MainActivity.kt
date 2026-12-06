@@ -720,7 +720,7 @@ class MainActivity : Activity() {
             isFocusable = true
             contentDescription = "Voir tous mes abonnements"
             background = ripple(Color.TRANSPARENT, 14)
-            setOnClickListener { channelsTab = 0; show(Screen.CHANNELS) }
+            setOnClickListener { channelsTab = ChannelsTab.FOLLOWED; show(Screen.CHANNELS) }
             addView(FrameLayout(context).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
                 addView(icon(Glyph.CHEVRON, accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
@@ -1555,7 +1555,7 @@ class MainActivity : Activity() {
             account.message?.let { content.addView(label(it, 14, muted).apply { setPadding(0, dp(6), 0, 0) }) }
             accountDetail(content)
         } else {
-            actions.addView(button("Mes abonnements", true, Glyph.CHANNELS) { channelsTab = 2; show(Screen.CHANNELS) },
+            actions.addView(button("Mes abonnements", true, Glyph.CHANNELS) { channelsTab = ChannelsTab.YOUTUBE; show(Screen.CHANNELS) },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, dp(4), dp(10), dp(4)) })
             // Déconnexion : bouton rond compact avec confirmation, pour ne pas casser la mise en page.
             actions.addView(FrameLayout(this).apply {
@@ -1696,7 +1696,11 @@ class MainActivity : Activity() {
         if (playerPaused) player?.evaluateJavascript("window.digtubeSeek && window.digtubeSeek($seconds)", null)
     }
 
-    private var channelsTab = 0
+    private enum class ChannelsTab(val title: String) {
+        FOLLOWED("Suivies"), LIKED("Aimées"), SUGGESTED("Pour toi"), YOUTUBE("YouTube")
+    }
+
+    private var channelsTab = ChannelsTab.FOLLOWED
     private var channelsSort = 0
     private var channelDiscoveryTopics = emptyList<String>()
     private var channelDiscoveryCursor: String? = null
@@ -1709,17 +1713,17 @@ class MainActivity : Activity() {
     private fun channels() {
         val followed = library.channels()
         val loved = library.likedChannels()
-        val tabs = mutableListOf("Abonnements · ${followed.size}", "♥ Aimées · ${loved.size}")
-        if (account.profile != null) tabs += "YouTube"
-        if (channelsTab >= tabs.size) channelsTab = 0
-        segmented(tabs, channelsTab) { channelsTab = it; show(Screen.CHANNELS) }
+        val tabs = ChannelsTab.entries.filter { it != ChannelsTab.YOUTUBE || account.profile != null }
+        if (channelsTab !in tabs) channelsTab = ChannelsTab.FOLLOWED
+        segmented(tabs.map(ChannelsTab::title), tabs.indexOf(channelsTab)) { channelsTab = tabs[it]; show(Screen.CHANNELS) }
         when (channelsTab) {
-            0 -> subscriptions(followed)
-            1 -> {
+            ChannelsTab.FOLLOWED -> subscriptions(followed)
+            ChannelsTab.LIKED -> {
                 if (loved.isEmpty()) empty(body, Glyph.HEART, "Touche ♥ sur une chaîne pour la retrouver ici.")
                 loved.forEach { channelRow(body, Channel(it.id, it.name)) }
             }
-            else -> youtubeSubscriptions()
+            ChannelsTab.SUGGESTED -> suggestions()
+            ChannelsTab.YOUTUBE -> youtubeSubscriptions()
         }
     }
 
@@ -1784,7 +1788,10 @@ class MainActivity : Activity() {
             }
         }
         gap(body)
-        suggestions()
+        body.addView(button("Voir mes recommandations", glyph = Glyph.SPARK) {
+            channelsTab = ChannelsTab.SUGGESTED
+            show(Screen.CHANNELS)
+        })
     }
 
     /** Ligne de chaîne : image de profil et nom cliquables, cœur et bouton Suivre. */
@@ -1812,8 +1819,11 @@ class MainActivity : Activity() {
 
     private fun suggestions() {
         val recommender = library.recommender()
-        val pool = feedCache.orEmpty() + discoveryCache.orEmpty() + searchResults.items + knownVideos.snapshot().values
-        val suggested = recommender.suggestChannels(pool, suggestedChannels)
+        val pool = feedCache.orEmpty() + discoveryCache.orEmpty() + searchResults.items + knownVideos.snapshot().values +
+            shortSession?.items.orEmpty()
+        val dismissed = library.dismissedChannels()
+        val excluded = (dismissed + account.profile?.subscriptions?.items.orEmpty()).mapTo(HashSet(), Channel::id)
+        val suggested = recommender.suggestChannels(pool, suggestedChannels, excluded)
         val interests = recommender.topInterests()
         if (channelDiscoveryTopics != interests && !channelDiscoveryBusy) {
             channelDiscoveryTopics = interests
@@ -1821,16 +1831,27 @@ class MainActivity : Activity() {
             channelDiscoveryDone = false
         }
         sectionHeader(body, "Chaînes recommandées", null, null)
-        body.addView(label("Choisies par ton algorithme maison à partir de tes J’aime.", 13, muted))
+        body.addView(label("Selon ce que tu regardes et ce que tu aimes dans DigTube.", 13, muted).apply {
+            setPadding(0, 0, 0, dp(8))
+        })
         if (suggested.isEmpty()) {
-            empty(body, Glyph.SPARK, "Aime quelques vidéos pour recevoir des suggestions de chaînes.")
+            empty(body, Glyph.SPARK, "Regarde ou aime des vidéos pour recevoir des suggestions de chaînes.")
         }
-        suggested.take(channelSuggestionsShown).forEach { channelRow(body, it, "Suggestion") }
+        suggested.take(channelSuggestionsShown).forEach { suggestionCard(body, it) }
+        if (dismissed.isNotEmpty()) body.addView(button("Chaînes écartées") {
+            AlertDialog.Builder(this).setTitle("Rétablir une chaîne")
+                .setItems(dismissed.map { it.name.ifBlank { it.id } }.toTypedArray()) { _, index ->
+                    library.restoreChannelSuggestion(dismissed[index].id)
+                    show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+                    notice("Chaîne rétablie dans les suggestions.", short = true)
+                }
+                .setNegativeButton("Fermer", null).show()
+        })
         val online = library.apiKey.isNotBlank() && interests.isNotEmpty() && !channelDiscoveryDone
         if (channelDiscoveryRetryAt > System.currentTimeMillis()) body.addView(label(
             "YouTube limite temporairement la découverte. Tes suggestions restent disponibles.", 14, muted))
         if (!online && suggested.size <= channelSuggestionsShown) return
-        body.addView(button("Découvrir d’autres chaînes", glyph = Glyph.SPARK) {
+        body.addView(button(if (suggested.size > channelSuggestionsShown) "Plus de suggestions" else "Découvrir sur YouTube", glyph = Glyph.SPARK) {
             if (suggested.size > channelSuggestionsShown) {
                 channelSuggestionsShown += 8
                 show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
@@ -1849,7 +1870,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     channelDiscoveryBusy = false
-                    val relevant = screen == Screen.CHANNELS && channelsTab == 0
+                    val relevant = screen == Screen.CHANNELS && channelsTab == ChannelsTab.SUGGESTED
                     result.onSuccess { page ->
                         suggestedChannels = (suggestedChannels + page.items).distinctBy(ChannelProfile::id)
                         channelDiscoveryCursor = page.next?.takeIf { it != cursor }
@@ -1865,6 +1886,59 @@ class MainActivity : Activity() {
                 }
             }
         })
+    }
+
+    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion) {
+        val channel = suggestion.channel
+        val box = column().apply {
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(card, 18)
+        }
+        val head = row().apply {
+            background = ripple(Color.TRANSPARENT, 12)
+            isFocusable = true
+            setOnClickListener { openChannel(channel) }
+        }
+        head.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
+        val copy = column().apply { setPadding(dp(10), 0, dp(4), 0) }
+        copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(suggestion.reason.label, 13, muted))
+        head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(head)
+
+        fun applyChoice(message: String, action: () -> Unit) {
+            action()
+            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+            notice(message, short = true)
+        }
+
+        val actions = row().apply { setPadding(0, dp(8), 0, 0) }
+        val subscribe = button("S’abonner", true) {
+            applyChoice("Chaîne suivie dans DigTube.") {
+                library.follow(channel)
+                feedCache = null
+                shortSession = null
+            }
+        }
+        val interested = button("Intéressé") {
+            applyChoice("Ajoutée à tes chaînes aimées.") {
+                if (!library.isChannelLiked(channel.id)) library.toggleChannelLike(channel, avatarUrls[channel.id].orEmpty())
+                feedCache = null
+            }
+        }
+        val dismiss = button("Pas pour moi") {
+            applyChoice("Chaîne écartée des suggestions.") { library.dismissChannelSuggestion(channel) }
+        }
+        listOf(subscribe, interested, dismiss).forEachIndexed { index, action ->
+            action.textSize = 13f
+            action.maxLines = 2
+            action.setPadding(dp(4), dp(2), dp(4), dp(2))
+            actions.addView(action, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (index > 0) marginStart = dp(6)
+            })
+        }
+        box.addView(actions)
+        parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
     private fun youtubeSubscriptions() {
@@ -2429,6 +2503,7 @@ class MainActivity : Activity() {
                 val resolved = details.copy(explicitShort = video.explicitShort)
                 knownVideos.put(resolved.id, resolved)
                 library.enrichLike(resolved)
+                library.enrichWatch(resolved)
                 update(resolved)
             }
         }

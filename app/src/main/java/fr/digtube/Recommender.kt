@@ -7,6 +7,16 @@ import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+internal data class ChannelSuggestion(val channel: Channel, val reason: ChannelSuggestionReason)
+
+internal enum class ChannelSuggestionReason(val label: String) {
+    WATCHED("D’après ton historique"),
+    LIKED("Tu as aimé ses vidéos"),
+    RELATED("Proche de tes sujets"),
+    DISCOVERY("Découverte DigTube"),
+    YOUTUBE("Trouvée sur YouTube")
+}
+
 /** Garde le classement des goûts à égalité et fait passer chaque créateur avant ses répétitions. */
 internal fun rotateShorts(ranked: List<Video>, watched: Set<String>, impressions: Map<String, Int>): List<Video> {
     val appearances = HashMap<Pair<Boolean, String>, Int>()
@@ -226,21 +236,41 @@ class Recommender(
         return result
     }
 
-    /** Classe des chaînes candidates (vues dans le fil, la recherche ou tes J’aime) que tu ne suis pas encore. */
-    fun suggestChannels(candidates: List<Video>, extra: List<ChannelProfile> = emptyList()): List<Channel> {
-        val excluded = followed + channelLove.keys
+    internal fun suggestChannels(candidates: List<Video>, extra: List<ChannelProfile> = emptyList(),
+                                 excludedChannels: Set<String> = emptySet()): List<ChannelSuggestion> {
+        val excluded = followed + channelLove.keys + excludedChannels
         val names = mutableMapOf<String, String>()
         val scores = mutableMapOf<String, Double>()
-        fun add(id: String, name: String, value: Double) {
+        val reasons = mutableMapOf<String, Pair<ChannelSuggestionReason, Double>>()
+        fun add(id: String, name: String, reason: ChannelSuggestionReason, value: Double) {
             if (!YouTubeLinks.isChannelId(id) || id in excluded) return
-            if (name.isNotBlank()) names[id] = name
+            if (name.isNotBlank()) names.putIfAbsent(id, name)
             scores[id] = (scores[id] ?: 0.0) + value
+            if (value > (reasons[id]?.second ?: 0.0)) reasons[id] = reason to value
         }
-        likedVideos.forEach { add(it.channelId, it.channel, 1.0 + tuning.videoLikes / 100.0) }
-        watched.forEach { add(it.video.channelId, it.video.channel, tuning.history / 100.0 * (watchLove[it.video.channelId] ?: 0.0)) }
-        candidates.forEach { add(it.channelId, it.channel, .1 + tuning.keywords / 100.0 * keywordScore(it.title)) }
-        extra.forEach { add(it.id, it.name, .6 + tuning.keywords / 100.0 * keywordScore(it.name + " " + it.description)) }
-        return scores.entries.sortedByDescending { it.value }.map { Channel(it.key, names[it.key] ?: it.key) }
+        if (tuning.history > 0) watched.asSequence().filterNot { it.video.id in dislikedIds }
+            .groupBy { it.video.channelId }.forEach { (id, entries) ->
+                val affinity = watchLove[id] ?: return@forEach
+                val name = entries.firstNotNullOfOrNull { it.video.channel.ifBlank { null } }.orEmpty()
+                add(id, name, ChannelSuggestionReason.WATCHED, tuning.history / 100.0 * (1.0 + affinity))
+            }
+        likedVideos.groupBy(Video::channelId).forEach { (id, videos) ->
+            val name = videos.firstNotNullOfOrNull { it.channel.ifBlank { null } }.orEmpty()
+            add(id, name, ChannelSuggestionReason.LIKED, 1.0 + tuning.videoLikes / 100.0)
+        }
+        candidates.asSequence().filterNot { it.id in dislikedIds }.distinctBy(Video::id).groupBy(Video::channelId)
+            .forEach { (id, videos) ->
+                val best = videos.maxOf { tuning.keywords / 100.0 * keywordScore(it.title) }
+                val name = videos.firstNotNullOfOrNull { it.channel.ifBlank { null } }.orEmpty()
+                val reason = if (best > 0.0) ChannelSuggestionReason.RELATED else ChannelSuggestionReason.DISCOVERY
+                add(id, name, reason, .1 + best)
+            }
+        extra.distinctBy(ChannelProfile::id).forEach {
+            add(it.id, it.name, ChannelSuggestionReason.YOUTUBE, .6 + tuning.keywords / 100.0 * keywordScore(it.name + " " + it.description))
+        }
+        return scores.entries.sortedByDescending { it.value }.map { (id, _) ->
+            ChannelSuggestion(Channel(id, names[id] ?: id), reasons.getValue(id).first)
+        }
     }
 
     private fun decay(at: Long): Double {

@@ -171,6 +171,19 @@ class Library(context: Context) {
 
     fun isChannelLiked(id: String) = objects("liked_channels").any { it.optString("id") == id }
 
+    fun dismissedChannels(): List<Channel> = objects("dismissed_channels")
+        .map { Channel(it.getString("id"), it.optString("name")) }
+
+    fun dismissChannelSuggestion(channel: Channel) {
+        val entries = dismissedChannels()
+        if (entries.any { it.id == channel.id }) return
+        save("dismissed_channels", (listOf(channel) + entries).map(::encodeFollowedChannel))
+    }
+
+    fun restoreChannelSuggestion(id: String) {
+        save("dismissed_channels", dismissedChannels().filterNot { it.id == id }.map(::encodeFollowedChannel))
+    }
+
     fun toggleChannelLike(channel: Channel, avatar: String = ""): Boolean {
         val old = likedChannels()
         val add = old.none { it.id == channel.id }
@@ -211,9 +224,11 @@ class Library(context: Context) {
         if (video.title.isBlank()) return
         val entries = objects("watched")
         val target = entries.firstOrNull { it.optString("id") == video.id } ?: return
-        if (target.optString("title").isNotBlank()) return
-        target.put("title", video.title).put("channel", video.channel).put("channelId", video.channelId)
-            .put("thumbnail", video.thumbnail)
+        val fields = mapOf("title" to video.title, "channel" to video.channel, "channelId" to video.channelId,
+            "thumbnail" to video.thumbnail)
+        val missing = fields.filter { (key, value) -> target.optString(key).isBlank() && value.isNotBlank() }
+        if (missing.isEmpty()) return
+        missing.forEach { (key, value) -> target.put(key, value) }
         save("watched", entries)
     }
 
@@ -258,7 +273,8 @@ class Library(context: Context) {
 
     /** Vrai tant qu’aucune donnée personnelle n’est enregistrée (première installation ou réinstallation). */
     fun isEmpty() = objects("liked").isEmpty() && objects("liked_channels").isEmpty() &&
-        objects("channels").isEmpty() && objects("shorts").isEmpty() && objects("watched").isEmpty() && !prefs.contains("tuning")
+        objects("channels").isEmpty() && objects("dismissed_channels").isEmpty() &&
+        objects("shorts").isEmpty() && objects("watched").isEmpty() && !prefs.contains("tuning")
 
     var restoreOffered: Boolean
         get() = prefs.getBoolean("restore_offered", false)
@@ -269,7 +285,7 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("backup_hash", value).apply() }
 
     /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
-    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "shorts", "tuning", "watched", "disliked")
+    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "dismissed_channels", "shorts", "tuning", "watched", "disliked")
         .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode()
 
     fun clearHistory() {
@@ -293,6 +309,7 @@ class Library(context: Context) {
             JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", java.time.Instant.ofEpochMilli(it.optLong("at")).toString()) }
         }))
         .put("followedChannels", JSONArray(objects("channels")))
+        .put("dismissedChannels", JSONArray(objects("dismissed_channels")))
         .put("savedShorts", JSONArray(objects("shorts")))
         .put("dislikedVideos", JSONArray(objects("disliked")))
         .put("watchHistory", JSONArray(objects("watched").map { item ->
@@ -343,6 +360,7 @@ class Library(context: Context) {
         merge("liked", list("likedVideos"), YouTubeLinks::isVideoId)
         merge("liked_channels", list("likedChannels"), YouTubeLinks::isChannelId)
         merge("channels", list("followedChannels"), YouTubeLinks::isChannelId)
+        merge("dismissed_channels", list("dismissedChannels"), YouTubeLinks::isChannelId)
         merge("shorts", list("savedShorts"), YouTubeLinks::isVideoId)
         merge("watched", list("watchHistory"), YouTubeLinks::isVideoId)
         merge("disliked", list("dislikedVideos"), YouTubeLinks::isVideoId)
@@ -354,6 +372,7 @@ class Library(context: Context) {
     fun follow(channel: Channel) {
         if (channels().none { it.id == channel.id }) note("follow", channel.name, channel.id)
         saveChannels((channels() + channel).distinctBy(Channel::id))
+        if (dismissedChannels().any { it.id == channel.id }) restoreChannelSuggestion(channel.id)
     }
 
     fun unfollow(id: String) {
@@ -361,9 +380,9 @@ class Library(context: Context) {
         saveChannels(channels().filterNot { it.id == id })
     }
 
-    private fun saveChannels(channels: List<Channel>) {
-        save("channels", channels.map { JSONObject().put("id", it.id).put("name", it.name) })
-    }
+    private fun saveChannels(channels: List<Channel>) = save("channels", channels.map(::encodeFollowedChannel))
+
+    private fun encodeFollowedChannel(channel: Channel) = JSONObject().put("id", channel.id).put("name", channel.name)
 
     fun toggleLike(video: Video): Boolean {
         val old = liked()
@@ -440,6 +459,9 @@ class Catalog(private val key: String) {
         if (filter == "id" && key.isBlank()) {
             val (name, _) = feed(value)
             return Channel(value, name.ifBlank { value })
+        }
+        if (filter == "forHandle" && key.isBlank()) {
+            return publicHandleProfile(value)?.channel ?: error("Chaîne publique introuvable.")
         }
         val channel = items(api("channels", "part" to "snippet", filter to value)).firstOrNull()
             ?: error("Chaîne publique introuvable.")
@@ -524,8 +546,15 @@ class Catalog(private val key: String) {
         return connect(url) { stream ->
             val data = JSONObject(stream.bufferedReader().readText())
             val channel = YouTubeLinks.channel(data.optString("author_url"))
+            val channelId = when (channel?.first) {
+                "id" -> channel.second
+                "forHandle" -> video.channelId.ifBlank {
+                    runCatching { publicHandleProfile(channel.second)?.id }.getOrNull().orEmpty()
+                }
+                else -> video.channelId
+            }
             video.copy(title = data.optString("title"), channel = data.optString("author_name"),
-                channelId = channel?.takeIf { it.first == "id" }?.second ?: video.channelId,
+                channelId = channelId,
                 thumbnail = data.optString("thumbnail_url").ifBlank { video.thumbnail })
         }
     }
@@ -720,13 +749,10 @@ class Catalog(private val key: String) {
             val (filter, value) = direct
             if (key.isNotBlank()) {
                 items(api("channels", "part" to "snippet,statistics", filter to value)).firstOrNull()?.let { exact += channelProfile(it) }
+            } else if (filter == "id") {
+                exact += profile(value)
             } else {
-                val id = if (filter == "id") value else {
-                    val page = publicPage("https://www.youtube.com/" + Uri.encode(value, "@"), 600_000)
-                    Regex("\"(?:externalId|channelId)\":\"(UC[A-Za-z0-9_-]{22})\"").find(page)?.groupValues?.get(1)
-                        ?: Regex("youtube\\.com/channel/(UC[A-Za-z0-9_-]{22})").find(page)?.groupValues?.get(1)
-                }
-                if (id != null) exact += profile(id).let { if (it.handle.isBlank() && filter == "forHandle") it.copy(handle = value) else it }
+                publicHandleProfile(value)?.let(exact::add)
             }
         }
         if (key.isBlank() || !similar || (direct != null && direct.first == "id")) return exact
@@ -740,6 +766,17 @@ class Catalog(private val key: String) {
             ids.mapNotNull(byId::get)
         }.getOrDefault(emptyList())
         return exact + similar
+    }
+
+    private fun publicHandleProfile(handle: String): ChannelProfile? {
+        val page = publicPage("https://www.youtube.com/${Uri.encode(handle, "@")}/about", limit = 4_000_000)
+        val metadata = initialPageData(page)?.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer")
+            ?: return null
+        val id = metadata.optString("externalId").takeIf(YouTubeLinks::isChannelId) ?: return null
+        val avatars = metadata.optJSONObject("avatar")?.optJSONArray("thumbnails")
+        val avatar = avatars?.optJSONObject(avatars.length() - 1)?.optString("url").orEmpty()
+        return ChannelProfile(id, metadata.optString("title"), handle, metadata.optString("description"),
+            avatar = avatar.takeIf { it.startsWith("https://") }.orEmpty())
     }
 
     private fun channelProfile(item: JSONObject): ChannelProfile {
