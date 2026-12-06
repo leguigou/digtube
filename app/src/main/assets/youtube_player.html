@@ -29,6 +29,34 @@
     var previewStarted = false;
     var requestedTime = null;
     var lastSeek = 0;
+    var watchTimer = null;
+    window.digtubeWatchEnabled = !preview;
+    function reportWatch(state) {
+      if (!window.digtubeWatchEnabled || !player) return;
+      try {
+        if (new URL(player.getVideoUrl()).searchParams.get("v") !== id) return;
+      } catch (_) {
+        return;
+      }
+      var position = player.getCurrentTime();
+      var duration = player.getDuration();
+      var rate = player.getPlaybackRate();
+      if ([position, duration, rate].every(Number.isFinite) && duration > 0) {
+        console.info("DigTubeWatch:" + [state, position, duration, rate].join("|"));
+      }
+    }
+    function watchState(state) {
+      if (preview) return;
+      clearInterval(watchTimer);
+      if (state === YT.PlayerState.PLAYING) {
+        reportWatch("PLAYING");
+        watchTimer = setInterval(function () {
+          if (player.getPlayerState() === YT.PlayerState.PLAYING) reportWatch("SAMPLE");
+        }, 500);
+      } else {
+        reportWatch(state === YT.PlayerState.ENDED ? "ENDED" : "STOP");
+      }
+    }
     window.digtubePreviewTime = function () {
       if (!preview || !player || typeof player.getCurrentTime !== "function") return 0;
       var time = player.getCurrentTime();
@@ -90,6 +118,7 @@
           }
         },
         onStateChange: function (event) {
+          watchState(event.data);
           if (preview) {
             if (event.data === YT.PlayerState.PLAYING) {
               if (!previewStarted) {

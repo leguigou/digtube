@@ -61,7 +61,7 @@ jobs:
       - name: Compiler l’APK de débogage
         if: steps.mode.outputs.release != 'true'
         run: |
-          ./gradlew --no-daemon :app:lintDebug :app:assembleDebug
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
           mkdir -p out
           cp app/build/outputs/apk/debug/app-debug.apk out/DigTube-debug.apk
       - name: Compiler et signer l’APK de publication
@@ -78,7 +78,7 @@ jobs:
           trap 'rm -f -- "$DIGTUBE_RELEASE_KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$DIGTUBE_RELEASE_KEYSTORE"
           unset KEYSTORE_BASE64
-          ./gradlew --no-daemon :app:lintDebug :app:assembleRelease
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
           apk=app/build/outputs/apk/release/app-release.apk
           package=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | sed -n '1p')
           code=$(sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" <<< "$package")
