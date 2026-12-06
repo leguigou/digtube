@@ -6,13 +6,12 @@ import android.animation.Keyframe
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.Canvas
-import android.graphics.ColorFilter
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.SweepGradient
-import android.graphics.drawable.Drawable
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
@@ -25,20 +24,21 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Effet « constellation » du J’aime : le cœur s’écrase puis rebondit, une onde en dégradé violet → rose
- * se propage et une pluie de petits cœurs et d’étincelles jaillit en arc avant de retomber.
+ * Un grand cœur rose se soulève au-dessus du bouton, accompagné d’une onde et de quelques étincelles.
  * Quand on retire le J’aime, le cœur se dégonfle et laisse échapper quelques poussières grises.
  * L’effet est dessiné dans la surcouche de la fenêtre : il déborde librement des cartes et des listes.
  */
 internal object LikeEffect {
     fun play(view: View, liked: Boolean, palette: IntArray, muted: Int) {
-        bounce(view, liked)
         view.performHapticFeedback(if (liked) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
-        val root = view.rootView as? ViewGroup ?: return
+        if (!ValueAnimator.areAnimatorsEnabled()) return
+        bounce(view, liked)
+        val root = view.rootView.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (!view.isAttachedToWindow || root.width == 0) return
         val origin = IntArray(2).also(view::getLocationInWindow)
         val rootOrigin = IntArray(2).also(root::getLocationInWindow)
         val burst = Burst(
+            context = view.context,
             x = origin[0] - rootOrigin[0] + view.width / 2f,
             y = origin[1] - rootOrigin[1] + view.height / 2f,
             density = view.resources.displayMetrics.density,
@@ -46,14 +46,15 @@ internal object LikeEffect {
             palette = palette,
             muted = muted
         )
-        burst.setBounds(0, 0, root.width, root.height)
-        root.overlay.add(burst)
+        burst.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        burst.elevation = 12f * view.resources.displayMetrics.density
+        root.addView(burst, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (liked) 950 else 520
             interpolator = LinearInterpolator()
-            addUpdateListener { burst.progress = it.animatedValue as Float; burst.invalidateSelf() }
+            addUpdateListener { burst.progress = it.animatedValue as Float; burst.invalidate() }
             addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) { root.overlay.remove(burst) }
+                override fun onAnimationEnd(animation: Animator) { root.removeView(burst) }
             })
             start()
         }
@@ -80,16 +81,18 @@ internal object LikeEffect {
                            val shape: Int, val spin: Float, val delay: Float)
 
     private class Burst(
+        context: Context,
         private val x: Float,
         private val y: Float,
         private val density: Float,
         private val liked: Boolean,
         private val palette: IntArray,
         private val muted: Int
-    ) : Drawable() {
+    ) : View(context) {
         var progress = 0f
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+        private val wave = SweepGradient(x, y, palette + palette[0], null)
         private val heart = Path().apply {
             moveTo(0f, .9f)
             cubicTo(-1.25f, .05f, -.62f, -1f, 0f, -.36f)
@@ -106,13 +109,13 @@ internal object LikeEffect {
         }
         private val particles: List<Particle> = run {
             val random = Random(System.nanoTime())
-            val count = if (liked) 14 else 6
+            val count = if (liked) 16 else 6
             List(count) { index ->
                 val base = if (liked) index * 2 * PI.toFloat() / count else (PI.toFloat() * (.25f + .5f * index / (count - 1)))
                 Particle(
                     angle = base + random.nextFloat() * .45f - .22f,
-                    distance = (if (liked) 30 + random.nextInt(38) else 10 + random.nextInt(14)) * density,
-                    size = (if (liked) 4.5f + random.nextFloat() * 4.5f else 2f + random.nextFloat() * 1.5f) * density,
+                    distance = (if (liked) 34 + random.nextInt(46) else 10 + random.nextInt(14)) * density,
+                    size = (if (liked) 5.5f + random.nextFloat() * 4.5f else 2f + random.nextFloat() * 1.5f) * density,
                     color = if (liked) palette[index % palette.size] else muted,
                     shape = if (!liked) 2 else index % 3, // 0 cœur, 1 étincelle, 2 point
                     spin = (random.nextFloat() - .5f) * 540f,
@@ -123,7 +126,7 @@ internal object LikeEffect {
 
         private fun easeOut(t: Float) = 1f - (1f - t) * (1f - t) * (1f - t)
 
-        override fun draw(canvas: Canvas) {
+        override fun onDraw(canvas: Canvas) {
             val p = progress
             if (liked) {
                 // Éclair central.
@@ -137,10 +140,10 @@ internal object LikeEffect {
                 // Onde en dégradé qui s’élargit et s’affine.
                 if (p < .5f) {
                     val t = p / .5f
-                    stroke.shader = SweepGradient(x, y, palette + palette[0], null)
+                    stroke.shader = wave
                     stroke.strokeWidth = max(.5f, 7 * density * (1 - t))
                     stroke.alpha = (255 * (1 - t)).toInt()
-                    canvas.drawCircle(x, y, (8 + 42 * easeOut(t)) * density, stroke)
+                    canvas.drawCircle(x, y, (8 + 50 * easeOut(t)) * density, stroke)
                     stroke.shader = null
                 }
             } else if (p < .6f) {
@@ -175,14 +178,34 @@ internal object LikeEffect {
                 canvas.drawPath(if (particle.shape == 0) heart else sparkle, fill)
                 canvas.restore()
             }
+            if (liked && p < .86f) drawHeart(canvas, p)
         }
 
-        override fun setAlpha(alpha: Int) = Unit
-        override fun setColorFilter(colorFilter: ColorFilter?) = Unit
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity() = PixelFormat.TRANSLUCENT
+        private fun drawHeart(canvas: Canvas, progress: Float) {
+            val rise = easeOut((progress / .52f).coerceIn(0f, 1f))
+            val pop = easeOut((progress / .23f).coerceIn(0f, 1f))
+            val fade = ((progress - .52f) / .34f).coerceIn(0f, 1f)
+            val insetX = min(42f * density, width / 2f)
+            val insetY = min(42f * density, height / 2f)
+            val endX = x.coerceIn(insetX, width - insetX)
+            val endY = (y - 36f * density).coerceIn(insetY, height - insetY)
+            val size = (11f + 25f * pop - 7f * fade) * density
+            val alpha = (255 * (1f - fade)).toInt()
+
+            canvas.save()
+            canvas.translate(x + (endX - x) * rise, y + (endY - y) * rise)
+            canvas.scale(size, size)
+            fill.color = palette[2]
+            fill.alpha = alpha
+            canvas.drawPath(heart, fill)
+            stroke.color = Color.WHITE
+            stroke.alpha = alpha
+            stroke.strokeWidth = .065f
+            stroke.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(heart, stroke)
+            canvas.restore()
+        }
+
     }
 
-    @Suppress("unused")
-    private fun clamp(value: Float) = min(1f, max(0f, value))
 }

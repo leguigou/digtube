@@ -79,6 +79,10 @@ class MainActivity : Activity() {
     internal val line get() = getColor(R.color.line)
 
     private val worker = Executors.newSingleThreadExecutor()
+    private val shortWorker = Executors.newSingleThreadExecutor()
+    private val postReads = Executors.newSingleThreadExecutor()
+    private val postWorker = Executors.newFixedThreadPool(2)
+    private val channelPosts by lazy { ChannelPostsCache(java.io.File(cacheDir, "channel_posts")) }
     private val images = Executors.newFixedThreadPool(3)
     private val thumbnails = object : android.util.LruCache<String, android.graphics.Bitmap>(28 * 1024 * 1024) {
         override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount
@@ -113,12 +117,27 @@ class MainActivity : Activity() {
     private val impressedThisSession = HashSet<String>()
     private var feedImpressions: Map<String, Int> = emptyMap()
     private var onNearBottom: (() -> Unit)? = null
-    // Posts avec images de tes chaînes, glissés de temps en temps dans le fil (lus une fois par actualisation).
     private var feedPosts: List<Pair<Channel, Post>>? = null
+    private var feedPostOwners = emptyList<Channel>()
+    private val feedPostAttempts = HashMap<String, Long>()
+    private var feedPostRequest = 0
+    private var feedPostsCollecting = false
+    private var forceHomePosts = false
+    private var homePostsChanged: (() -> Unit)? = null
     private var searchResults = Page<Video>(emptyList())
     private var query = ""
     private var shortResults = Page<Video>(emptyList())
     private var shortQuery = ""
+    private class ShortSession(val source: ShortsFeed, val items: MutableList<Video>) {
+        var loading = false
+        var hasMore = true
+        var failure: Throwable? = null
+        var retryAt = 0L
+    }
+    private var shortSession: ShortSession? = null
+    private var shortSessionChanged: (() -> Unit)? = null
+    private var shortPlayerSession: ShortSession? = null
+    private var pendingShortAdvance: Int? = null
     private var shortPlaylist = emptyList<Video>()
     private var shortIndex = 0
     private var player: WebView? = null
@@ -133,8 +152,7 @@ class MainActivity : Activity() {
     private var playerDrag: PlayerDrag? = null
     private var playerPaused = false
     private var shortActions: View? = null
-    private var shortActionsToggle: TextView? = null
-    private var shortOptions: View? = null
+    private var shortChrome: View? = null
     private var shortFallback: View? = null
     private val playerPage by lazy { assets.open("youtube_player.html").bufferedReader().use { it.readText() } }
 
@@ -180,7 +198,8 @@ class MainActivity : Activity() {
         frame.setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val keyboard = insets.getInsets(WindowInsets.Type.ime())
-            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+            if (screen == Screen.SHORT_PLAYER) view.setPadding(0, 0, 0, keyboard.bottom)
+            else view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
             insets
         }
         setContentView(frame)
@@ -209,6 +228,12 @@ class MainActivity : Activity() {
         homeChannelStrip = null
         feedPreview.detach()
         onNearBottom = null
+        homePostsChanged = null
+        shortSessionChanged = null
+        if (next != Screen.SHORT_PLAYER) {
+            shortPlayerSession = null
+            pendingShortAdvance = null
+        }
         restoreScrollY = scrollY
         screen = next
         leavePlayer()
@@ -217,6 +242,7 @@ class MainActivity : Activity() {
         frame.removeAllViews()
         if (next == Screen.SHORT_PLAYER) frame.setBackgroundColor(Color.BLACK) else frame.background = backdrop()
         applyPlayerSystemBars()
+        frame.requestApplyInsets()
         if (next == Screen.SHORT_PLAYER) {
             readingOrigin = null
             return
@@ -332,6 +358,8 @@ class MainActivity : Activity() {
         feedCache = null
         discoveryCache = null
         resetFeedStream()
+        forceHomePosts = target == Screen.HOME
+        if (target == Screen.SHORTS) shortSession = null
         if (target == Screen.CHANNEL) channelPage.refresh()
         show(target)
         notice(if (target == Screen.CHANNEL) "Chaîne actualisée." else "Nouvelles recommandations en cours de chargement…")
@@ -437,28 +465,78 @@ class MainActivity : Activity() {
         feedExhausted = false
         impressedThisSession.clear()
         feedPosts = null
+        feedPostRequest++
+        feedPostsCollecting = false
     }
 
-    /**
-     * Lit les posts publics de trois de tes chaînes préférées et garde ceux qui ont des images.
-     * Lecture de la page youtube.com (pas d’API officielle) : peut cesser de fonctionner si YouTube la change.
-     */
     private fun loadFeedPosts() {
-        if (feedPosts != null) return
-        val names = (library.channels().map { it.id to it.name } + library.likedChannels().map { it.id to it.name } +
-            library.liked().map { it.channelId to it.channel }).filter { it.second.isNotBlank() }.toMap()
-        val owners = sources().filter { it in names }.take(3).map { Channel(it, names.getValue(it)) }
+        val owners = (library.likedChannels().map { Channel(it.id, it.name) } + library.channels() +
+            library.liked().map { Channel(it.channelId, it.channel) })
+            .filter { it.name.isNotBlank() && YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
+        if (feedPosts != null && feedPostOwners == owners) return
+        val request = ++feedPostRequest
+        val force = forceHomePosts
+        forceHomePosts = false
+        feedPostOwners = owners
         feedPosts = emptyList()
+        feedPostsCollecting = owners.isNotEmpty()
         if (owners.isEmpty()) return
-        val catalog = Catalog(library.apiKey)
-        Thread {
-            val found = owners.map { owner ->
-                runCatching { catalog.posts(owner.id) }.getOrDefault(emptyList()).filter { it.images.isNotEmpty() }.take(4).map { owner to it }
+        val attempts = feedPostAttempts.toMap()
+        postReads.execute {
+            val cached = owners.mapNotNull { owner -> channelPosts.cached(owner.id)?.let { owner.id to it } }.toMap()
+            val now = System.currentTimeMillis()
+            val refresh = owners.filter { force || cached[it.id]?.fresh(now) != true }
+                .sortedBy { maxOf(cached[it.id]?.fetchedAt ?: 0L, attempts[it.id] ?: 0L) }.take(6)
+            runOnUiThread {
+                if (isDestroyed || request != feedPostRequest) return@runOnUiThread
+                val entries = cached.toMutableMap()
+                fun publish() {
+                    feedPosts = mixChannelPosts(owners, entries)
+                    homePostsChanged?.invoke()
+                }
+                val queue = refresh.iterator()
+                var active = 0
+                var throttled = false
+                fun schedule() {
+                    if (throttled || !queue.hasNext()) return
+                    val owner = queue.next()
+                    feedPostAttempts[owner.id] = System.currentTimeMillis()
+                    active++
+                    postWorker.execute {
+                        val result = runCatching { channelPosts.load(owner.id, force) }
+                        runOnUiThread update@{
+                            if (isDestroyed || request != feedPostRequest) return@update
+                            active--
+                            result.getOrNull()?.let { entries[owner.id] = it }
+                            if ((result.exceptionOrNull() as? GoogleHttpFailure)?.status == 429) throttled = true
+                            schedule()
+                            feedPostsCollecting = active > 0
+                            publish()
+                        }
+                    }
+                }
+                repeat(2) { schedule() }
+                feedPostsCollecting = active > 0
+                publish()
             }
-            // Mélange chaîne par chaîne : un post de chacune, puis le suivant…
-            val mixed = (0 until (found.maxOfOrNull { it.size } ?: 0)).flatMap { index -> found.mapNotNull { it.getOrNull(index) } }
-            runOnUiThread { if (feedPosts?.isEmpty() == true) feedPosts = mixed }
-        }.start()
+        }
+    }
+
+    internal fun loadChannelPosts(id: String, force: Boolean, cached: (List<Post>) -> Unit, done: (Result<List<Post>>) -> Unit) {
+        val expected = generation
+        postReads.execute {
+            val entry = channelPosts.cached(id)
+            runOnUiThread {
+                if (isDestroyed || generation != expected) return@runOnUiThread
+                if (entry != null) cached(entry.posts)
+                postWorker.execute {
+                    val result = runCatching { channelPosts.load(id, force).posts }
+                    runOnUiThread {
+                        if (!isDestroyed && generation == expected) done(result)
+                    }
+                }
+            }
+        }
     }
 
     private fun restorePosition() {
@@ -578,6 +656,7 @@ class MainActivity : Activity() {
 
     private fun home() {
         // Pas de titre : le fil commence directement par la bande des chaînes (tirer vers le bas pour actualiser).
+        loadFeedPosts()
         homeChannelStrip = column().also {
             body.addView(it)
             favouriteStrip(it)
@@ -594,7 +673,6 @@ class MainActivity : Activity() {
             fetchFeed(status) { videos -> renderFeed(shelf, videos) }
         }
         loadDiscovery(shelf)
-        loadFeedPosts()
     }
 
     /** Ligne horizontale des chaînes aimées et suivies, avec leur image de profil. */
@@ -704,36 +782,59 @@ class MainActivity : Activity() {
         val stream = ArrayList(keep)
         recommender.rank(feedExtra).forEach { if (known.add(it.id)) stream += it }
         val clips = rotateShorts(savedShorts(videos), watchedIds, seen)
-        if (stream.isEmpty() && clips.isEmpty() && later.isEmpty()) {
-            section(list, "Ton fil", "Tu peux ajouter une chaîne ou ouvrir une vidéo YouTube directement.")
-            list.addView(button("Ajouter une chaîne", true) { addChannel() })
-            list.addView(button("Ouvrir un lien") { openLink(false) })
-            return
-        }
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
 
-        // Les emplacements alternent entre Shorts et posts. Les blocs Shorts alternent entre grille et carrousel.
-        var clipCursor = 0
-        var postCursor = 0
-        var slot = 0
-        var gridNext = refreshRound % 2 == 0
-        fun block(target: LinearLayout) {
-            val posts = feedPosts.orEmpty()
-            val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
-            val wantPost = slot++ % 2 == 1
-            if ((wantPost || !shortsOk) && postCursor < posts.size) {
-                val (owner, post) = posts[postCursor++]
+        val postSlots = ArrayList<LinearLayout>()
+        val shownPostIds = HashSet<String>()
+        val shownPostOwners = HashSet<String>()
+        var previousOwner: String? = null
+        fun fillPosts() {
+            val pool = feedPosts.orEmpty()
+            val scroll = readingOrigin
+            val top = if (scroll != null && scroll.scrollY > 0) IntArray(2).also(scroll::getLocationInWindow)[1] else null
+            postSlots.forEach { holder ->
+                if (holder.childCount > 0) return@forEach
+                // Ne pousse pas le contenu déjà visible quand une chaîne répond après un défilement.
+                if (top != null && holder.isLaidOut && IntArray(2).also(holder::getLocationInWindow)[1] < top) return@forEach
+                val candidate = if (feedPostsCollecting) {
+                    pool.firstOrNull { (owner, post) -> owner.id !in shownPostOwners && post.id !in shownPostIds }
+                } else {
+                    pool.firstOrNull { (owner, post) -> owner.id != previousOwner && post.id !in shownPostIds }
+                        ?: pool.firstOrNull { (_, post) -> post.id !in shownPostIds }
+                } ?: return
+                val (owner, post) = candidate
+                shownPostIds += post.id
+                shownPostOwners += owner.id
+                previousOwner = owner.id
                 val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
                 box.addView(label("Post · ${owner.name}", 12, accent, true).apply { setPadding(0, dp(12), 0, 0) })
                 channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
-                target.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
+                holder.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
+            }
+        }
+        homePostsChanged = ::fillPosts
+        fun reservePost(target: LinearLayout) {
+            if (feedPostOwners.isEmpty()) return
+            postSlots += column().also(target::addView)
+            fillPosts()
+        }
+
+        // Les emplacements alternent entre Shorts et posts. Les blocs Shorts alternent entre grille et carrousel.
+        var clipCursor = 0
+        var slot = 0
+        var gridNext = refreshRound % 2 == 0
+        fun block(target: LinearLayout) {
+            val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
+            val wantPost = slot++ % 2 == 1
+            if ((wantPost && feedPostOwners.isNotEmpty()) || !shortsOk) {
+                reservePost(target)
             } else if (shortsOk) {
                 val count = if (gridNext) HOME_SHORT_GRID_SIZE else HOME_SHORT_CAROUSEL_SIZE
                 val end = minOf(clipCursor + count, clips.size)
                 val chunk = clips.subList(clipCursor, end)
                 if (clipCursor == 0) impress(chunk.take(HOME_SHORT_GRID_SIZE))
                 if (gridNext) {
-                    shortGrid(target, chunk, "Shorts", Screen.HOME, columns = 2) { show(Screen.SHORTS) }
+                    shortGrid(target, chunk, "Shorts", Screen.HOME, columns = 2, more = { show(Screen.SHORTS) })
                 } else {
                     shortCarousel(target, chunk)
                 }
@@ -747,6 +848,13 @@ class MainActivity : Activity() {
         }
         stream.firstOrNull()?.let { card(list, it, Screen.HOME, recommender.reason(it)) }
         block(list)
+        if (stream.isEmpty() && clips.isEmpty() && later.isEmpty()) {
+            repeat(2) { reservePost(list) }
+            section(list, "Ton fil", "Tu peux ajouter une chaîne ou ouvrir une vidéo YouTube directement.")
+            list.addView(button("Ajouter une chaîne", true) { addChannel() })
+            list.addView(button("Ouvrir un lien") { openLink(false) })
+            return
+        }
         val cards = column()
         list.addView(cards)
         val footer = column()
@@ -756,9 +864,14 @@ class MainActivity : Activity() {
         impress(stream.take(rendered))
         var loading = false
         var laterShown = false
+        var tailPostsAdded = false
 
         fun end() {
             footer.removeAllViews()
+            if (!tailPostsAdded) {
+                tailPostsAdded = true
+                repeat(3) { reservePost(cards) }
+            }
             val hidden = library.dislikedIds()
             val remaining = later.filterNot { it.id in hidden }
             if (!laterShown && remaining.isNotEmpty()) {
@@ -1236,25 +1349,96 @@ class MainActivity : Activity() {
     }
 
     private fun shorts() {
-        val grid = column()
-        body.addView(grid)
-        fun render(videos: List<Video>) {
-            grid.removeAllViews()
-            val watchedIds = library.watched().mapTo(HashSet()) { it.video.id }
-            val clips = rotateShorts(savedShorts(videos), watchedIds, feedImpressions)
-            if (clips.isEmpty()) section(grid, "Mes Shorts", "Ajoute un lien ou suis une chaîne qui publie des Shorts.")
-            else shortGrid(grid, clips, "Shorts", Screen.SHORTS, limit = 20)
+        val session = shortSession ?: run {
+            val followed = library.channels() + account.profile?.subscriptions?.items.orEmpty() +
+                library.likedChannels().map { Channel(it.id, it.name) }
+            val names = followed.associateBy(Channel::id)
+            val channels = (sources() + followed.map(Channel::id)).filter(YouTubeLinks::isChannelId)
+                .distinct().map { names[it] ?: Channel(it, "") }
+            val rec = library.recommender()
+            val topics = if (rec.tuning.discovery == 0) emptyList() else
+                listOf("sciences", "voyages", "création", "culture", "cuisine", "nature", "technologie", "musique")
+                    .shuffled(kotlin.random.Random(Recommender.shuffleSeed))
+            ShortSession(ShortsFeed(library.apiKey, channels, topics),
+                orderRankedShorts(savedShorts(feedCache.orEmpty())).toMutableList()).also { shortSession = it }
         }
-        render(feedCache.orEmpty())
-        if (feedCache == null) {
-            val loading = funLoader(listOf("On rembobine les Shorts…", "On cherche du court et du bon…", "Presque prêt…"))
-            body.addView(loading)
-            fetchFeed(loading, ::render)
+        body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
+            openExternal(Uri.parse("https://www.youtube.com/shorts"))
+        })
+        val grid = column().also(body::addView)
+        val status = column().also(body::addView)
+        var displayed = 0
+        fun render() {
+            val next = session.items.drop(displayed)
+            val offset = displayed
+            displayed += next.size
+            if (next.isNotEmpty()) shortGrid(grid, next, null, Screen.SHORTS, limit = next.size, onPlay = { index ->
+                openShorts(session.items.toList(), offset + index, Screen.SHORTS)
+                shortPlayerSession = session
+                if (offset + index >= session.items.size - 4) loadShortPage(session)
+            })
+            status.removeAllViews()
+            when {
+                session.loading -> status.addView(label("Recherche de Shorts…", 14, muted))
+                session.failure != null -> {
+                    val limited = (session.failure as? GoogleHttpFailure)?.status == 429
+                    status.addView(label(if (limited) "YouTube limite temporairement les requêtes. Les Shorts chargés restent disponibles."
+                        else "La suite des Shorts est momentanément indisponible.", 14, muted))
+                    status.addView(button("Réessayer") { loadShortPage(session, retry = true) })
+                }
+                session.hasMore -> status.addView(button("Charger la suite") { loadShortPage(session, preferBuffered = true) })
+                session.items.isEmpty() -> status.addView(label("Aucun Short disponible pour le moment.", 14, muted))
+            }
         }
+        shortSessionChanged = ::render
+        onNearBottom = { if (shortQuery.isBlank()) loadShortPage(session, preferBuffered = true) }
+        render()
         body.addView(button("Ajouter un lien Shorts", true) { openLink(true) })
         gap(body)
         section(body, "Explorer les vidéos courtes", "Les résultats peuvent inclure des vidéos classiques de trois minutes ou moins.")
         search(true)
+        if (session.items.size < 12) loadShortPage(session)
+    }
+
+    private fun orderRankedShorts(videos: List<Video>): List<Video> =
+        rotateShorts(videos, library.watched().mapTo(HashSet()) { it.video.id }, feedImpressions)
+
+    private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
+        if (session.loading || !session.hasMore || (!retry && session.failure != null)) return
+        if (System.currentTimeMillis() < session.retryAt) {
+            if (retry) notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
+            return
+        }
+        session.loading = true
+        session.failure = null
+        if (shortSession === session) shortSessionChanged?.invoke()
+        shortWorker.execute {
+            val result = session.source.load(preferBuffered)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                session.loading = false
+                session.failure = result.failure
+                session.hasMore = result.hasMore
+                val http = result.failure as? GoogleHttpFailure
+                if (http?.status == 429) session.retryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
+                val known = session.items.mapTo(HashSet(), Video::id)
+                session.items += orderRankedShorts(library.rank(result.videos)).filter { known.add(it.id) }
+                if (shortSession === session) shortSessionChanged?.invoke()
+                if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
+                    pendingShortAdvance = null
+                    if (shortIndex + 1 in session.items.indices || session.hasMore && session.failure == null) moveShort(1)
+                    else if (session.failure != null) notice("La suite des Shorts est momentanément indisponible.")
+                    else notice("Tu as atteint la fin des Shorts disponibles.")
+                }
+                if (screen == Screen.SHORTS && shortSession === session && result.failure == null) {
+                    readingOrigin?.post {
+                        if (shortSession === session && screen == Screen.SHORTS && shortQuery.isBlank()) {
+                            if (session.items.size < 20) loadShortPage(session, preferBuffered = true) else checkNearBottom()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun personal() {
@@ -1409,19 +1593,35 @@ class MainActivity : Activity() {
     }
 
     internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen) {
+        shortPlayerSession = null
+        pendingShortAdvance = null
         shortPlaylist = videos
         shortIndex = index
         watch(videos[index], from, true)
     }
 
     private fun moveShort(delta: Int) {
+        val session = shortPlayerSession
+        if (session != null) shortPlaylist = session.items.toList()
         val next = shortIndex + delta
         if (next !in shortPlaylist.indices) {
+            if (delta > 0 && session?.hasMore == true) {
+                if (System.currentTimeMillis() < session.retryAt) {
+                    notice("YouTube limite temporairement les requêtes.")
+                    return
+                }
+                if (pendingShortAdvance != shortIndex) notice("Recherche du Short suivant…", short = true)
+                pendingShortAdvance = shortIndex
+                loadShortPage(session, retry = true, preferBuffered = true)
+                return
+            }
             notice(if (delta > 0) "Dernière vidéo de cette liste." else "Première vidéo de cette liste.")
             return
         }
+        pendingShortAdvance = null
         shortIndex = next
         watch(shortPlaylist[next], watchBack, true)
+        if (session != null && next >= shortPlaylist.size - 4) loadShortPage(session, preferBuffered = true)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -1498,6 +1698,12 @@ class MainActivity : Activity() {
 
     private var channelsTab = 0
     private var channelsSort = 0
+    private var channelDiscoveryTopics = emptyList<String>()
+    private var channelDiscoveryCursor: String? = null
+    private var channelDiscoveryDone = false
+    private var channelDiscoveryBusy = false
+    private var channelDiscoveryRetryAt = 0L
+    private var channelSuggestionsShown = 8
 
     /** Abonnements : onglets Mes abonnements / Chaînes aimées / YouTube, tri, filtre et désabonnement direct. */
     private fun channels() {
@@ -1607,23 +1813,58 @@ class MainActivity : Activity() {
     private fun suggestions() {
         val recommender = library.recommender()
         val pool = feedCache.orEmpty() + discoveryCache.orEmpty() + searchResults.items + knownVideos.snapshot().values
-        val suggested = recommender.suggestChannels(pool, suggestedChannels).take(8)
+        val suggested = recommender.suggestChannels(pool, suggestedChannels)
+        val interests = recommender.topInterests()
+        if (channelDiscoveryTopics != interests && !channelDiscoveryBusy) {
+            channelDiscoveryTopics = interests
+            channelDiscoveryCursor = null
+            channelDiscoveryDone = false
+        }
         sectionHeader(body, "Chaînes recommandées", null, null)
         body.addView(label("Choisies par ton algorithme maison à partir de tes J’aime.", 13, muted))
         if (suggested.isEmpty()) {
             empty(body, Glyph.SPARK, "Aime quelques vidéos pour recevoir des suggestions de chaînes.")
         }
-        suggested.forEach { channelRow(body, it, "Suggestion") }
-        if (library.apiKey.isNotBlank() && recommender.topInterests().isNotEmpty()) {
-            body.addView(button("Découvrir d’autres chaînes", glyph = Glyph.SPARK) {
-                val catalog = Catalog(library.apiKey)
-                task({ catalog.discoverChannels(recommender.topInterests()) }) { found ->
-                    suggestedChannels = found
-                    if (found.isEmpty()) notice("Aucune nouvelle chaîne trouvée.")
-                    show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+        suggested.take(channelSuggestionsShown).forEach { channelRow(body, it, "Suggestion") }
+        val online = library.apiKey.isNotBlank() && interests.isNotEmpty() && !channelDiscoveryDone
+        if (channelDiscoveryRetryAt > System.currentTimeMillis()) body.addView(label(
+            "YouTube limite temporairement la découverte. Tes suggestions restent disponibles.", 14, muted))
+        if (!online && suggested.size <= channelSuggestionsShown) return
+        body.addView(button("Découvrir d’autres chaînes", glyph = Glyph.SPARK) {
+            if (suggested.size > channelSuggestionsShown) {
+                channelSuggestionsShown += 8
+                show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+                return@button
+            }
+            if (channelDiscoveryRetryAt > System.currentTimeMillis()) {
+                notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
+                return@button
+            }
+            if (!online || channelDiscoveryBusy) return@button
+            channelDiscoveryBusy = true
+            val catalog = Catalog(library.apiKey)
+            val cursor = channelDiscoveryCursor
+            worker.execute {
+                val result = runCatching { catalog.discoverChannels(interests, cursor) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    channelDiscoveryBusy = false
+                    val relevant = screen == Screen.CHANNELS && channelsTab == 0
+                    result.onSuccess { page ->
+                        suggestedChannels = (suggestedChannels + page.items).distinctBy(ChannelProfile::id)
+                        channelDiscoveryCursor = page.next?.takeIf { it != cursor }
+                        channelDiscoveryDone = channelDiscoveryCursor == null
+                        channelSuggestionsShown += 8
+                        if (relevant && page.items.isEmpty()) notice("Aucune nouvelle chaîne trouvée.")
+                    }.onFailure { error ->
+                        val http = error as? GoogleHttpFailure
+                        if (http?.status == 429) channelDiscoveryRetryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
+                        else if (relevant) notice("Impossible de charger d’autres chaînes pour le moment.")
+                    }
+                    if (relevant) show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
                 }
-            })
-        }
+            }
+        })
     }
 
     private fun youtubeSubscriptions() {
@@ -1715,8 +1956,6 @@ class MainActivity : Activity() {
                         else -> return super.onConsoleMessage(message)
                     }
                     playerPaused = paused
-                    shortActionsToggle?.visibility = if (paused) View.VISIBLE else View.GONE
-                    if (!paused) showShortActions(false)
                     shortFallback?.visibility = if (message.message() == "DigTubePlayback:unavailable") View.VISIBLE else View.GONE
                     return true
                 }
@@ -1843,57 +2082,48 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showShortActions(show: Boolean) {
-        shortActions?.visibility = if (show) View.VISIBLE else View.GONE
-        shortActionsToggle?.text = if (show) "Masquer les actions" else "Afficher les actions"
-        shortOptions?.visibility = if (show) View.VISIBLE else View.GONE
-    }
-
-    /** Les actions en pause se superposent au Short au-dessus de la barre de lecture. */
+    /** La vidéo occupe toute la surface. Les commandes se superposent au-dessus de la barre de lecture. */
     private fun showShortPlayer(web: WebView, video: Video) {
         val white = Color.WHITE
-        val stage = column().apply { setBackgroundColor(Color.BLACK) }
-        frame.addView(stage, FrameLayout.LayoutParams(-1, -1))
+        val playback = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        frame.addView(playback, FrameLayout.LayoutParams(-1, -1))
+        playback.addView(web, FrameLayout.LayoutParams(-1, -1))
+        val chrome = FrameLayout(this)
+        playback.addView(chrome, FrameLayout.LayoutParams(-1, -1))
+        shortChrome = chrome
 
         var current = video
-        val header = row().apply { setPadding(dp(6), dp(4), dp(6), 0) }
-        header.addView(iconButton(Glyph.BACK, "Retour", white) { onBackPressed() })
-        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        val toggle = label("Afficher les actions", 14, white, true).apply {
-            gravity = Gravity.CENTER
-            minHeight = dp(48)
-            setPadding(dp(16), 0, dp(16), 0)
-            background = ripple(0x332D303B, 24)
-            isFocusable = true
-            visibility = View.GONE
-            setOnClickListener { showShortActions(shortActions?.visibility != View.VISIBLE) }
+        val header = row().apply {
+            setPadding(dp(10), dp(8), dp(10), 0)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars())
+                view.setPadding(safe.left + dp(10), safe.top + dp(8), safe.right + dp(10), 0)
+                insets
+            }
         }
-        shortActionsToggle = toggle
-        header.addView(toggle)
-        val options = iconButton(Glyph.MORE, "Options du Short", white).apply { visibility = View.GONE }
-        shortOptions = options
-        header.addView(options)
+        header.addView(iconButton(Glyph.BACK, "Retour", white) { onBackPressed() }.apply {
+            background = ripple(0x70000000, 24)
+        })
+        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         val fallback = iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube", white) { openExternal(videoUri(current)) }
         fallback.visibility = View.GONE
         shortFallback = fallback
         header.addView(fallback)
-        stage.addView(header)
-        val playback = FrameLayout(this)
-        playback.addView(web, FrameLayout.LayoutParams(-1, -1))
-        stage.addView(playback, LinearLayout.LayoutParams(-1, 0, 1f))
+        val options = iconButton(Glyph.MORE, "Options du Short", white).apply { background = ripple(0x70000000, 24) }
+        header.addView(options)
+        chrome.addView(header, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         val rail = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
         }
         val controls = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            visibility = View.GONE
             addView(rail, FrameLayout.LayoutParams(-1, -2))
         }
         shortActions = controls
         val actionsWidth = dp(88)
-        playback.addView(controls, FrameLayout.LayoutParams(actionsWidth, -2, Gravity.END or Gravity.BOTTOM).apply {
+        chrome.addView(controls, FrameLayout.LayoutParams(actionsWidth, -2, Gravity.END or Gravity.BOTTOM).apply {
             marginEnd = dp(8)
-            topMargin = dp(52)
+            topMargin = dp(58)
             bottomMargin = dp(SHORT_TIMELINE_CLEARANCE_DP)
         })
         fun railAction(glyph: Glyph, text: String, ink: Int = white, action: (FrameLayout, TextView) -> Unit): Pair<FrameLayout, TextView> {
@@ -1929,28 +2159,14 @@ class MainActivity : Activity() {
             likeBurst(button, liked)
         }
         paintLike(likeButton, likeCaption)
-        fun paintDislike(button: FrameLayout, caption: TextView) {
-            val off = library.isDisliked(current.id)
-            (button.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.DISLIKE, if (off) getColor(R.color.slider) else white))
-            caption.text = if (off) "Écarté" else "Pas pour moi"
-        }
-        val (dislikeButton, dislikeCaption) = railAction(Glyph.DISLIKE, "Pas pour moi") { button, caption ->
-            val now = library.toggleDislike(current)
-            paintDislike(button, caption)
-            paintLike(likeButton, likeCaption)
-            dislikeNudge(button, now)
-            notice(if (now) "Noté : moins de Shorts comme celui-ci." else "Short rétabli.", short = true)
-        }
-        paintDislike(dislikeButton, dislikeCaption)
         railAction(Glyph.COMMENT, "Commentaires") { _, _ -> showShortComments(current) }
         railAction(Glyph.SHARE, "Partager") { _, _ -> share(current) }
-        railAction(Glyph.DOWNLOAD, "Enregistrer") { button, _ -> captureShort(web, current); pop(button) }
         val channelSlot = FrameLayout(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(white) }
             setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         rail.addView(channelSlot, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(18) })
-        val info = column().apply { setPadding(dp(16), dp(4), dp(16), dp(12)) }
+        val info = column().apply { setPadding(dp(16), dp(4), dp(8), dp(8)) }
         val creator = row()
         val handle = label("", 15, white, true).apply {
             maxLines = 1
@@ -1977,7 +2193,10 @@ class MainActivity : Activity() {
             setShadowLayer(dp(3).toFloat(), 0f, 0f, 0x99000000.toInt())
         }
         info.addView(title)
-        stage.addView(info)
+        chrome.addView(info, FrameLayout.LayoutParams(-1, -2, Gravity.START or Gravity.BOTTOM).apply {
+            marginEnd = actionsWidth + dp(8)
+            bottomMargin = dp(72)
+        })
 
         fun paintChannel() {
             val id = current.channelId
@@ -1999,19 +2218,44 @@ class MainActivity : Activity() {
         }
         paintChannel()
 
+        var captions = false
         options.setOnClickListener {
-            val actions = buildList<Pair<String, () -> Unit>> {
-                if (shortIndex > 0) add("Short précédent" to { moveShort(-1) })
-                if (shortIndex < shortPlaylist.lastIndex) add("Short suivant" to { moveShort(1) })
-                if (YouTubeLinks.isChannelId(current.channelId)) {
-                    add("Voir la chaîne" to { openChannel(Channel(current.channelId, current.channel)) })
+            optionSheet("Options du Short", buildList {
+                add(Triple(Glyph.LIST, "Description") {
+                    AlertDialog.Builder(this@MainActivity).setTitle(current.label)
+                        .setMessage(current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } })
+                        .setPositiveButton("Fermer", null).show()
+                })
+                add(Triple(Glyph.LIBRARY, "Garder dans mes Shorts") {
+                    library.saveShort(current)
+                    shortSession = null
+                    notice("Short enregistré sur ce téléphone.", short = true)
+                })
+                add(Triple(Glyph.CAPTIONS, if (captions) "Désactiver les sous-titres" else "Activer les sous-titres") {
+                    web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions(${!captions})") { value ->
+                        if (player == web) {
+                            if (value == "true") captions = !captions
+                            else notice("Sous-titres indisponibles pour ce Short.", short = true)
+                        }
+                    }
+                })
+                add(Triple(Glyph.PLAY, "Vitesse de lecture") { shortPlaybackSpeed(web) })
+                add(Triple(Glyph.DISLIKE, if (library.isDisliked(current.id)) "Rétablir ce Short" else "Pas pour moi") {
+                    val hidden = library.toggleDislike(current)
+                    paintLike(likeButton, likeCaption)
+                    notice(if (hidden) "Noté : moins de Shorts comme celui-ci." else "Short rétabli.", short = true)
+                })
+                if (playerPaused) {
+                    add(Triple(Glyph.HISTORY, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
+                    add(Triple(Glyph.PLAY, "Avancer de 0,25 s") { seekPausedVideo(.25) })
                 }
-                add("Reculer de 0,25 s" to { seekPausedVideo(-.25) })
-                add("Avancer de 0,25 s" to { seekPausedVideo(.25) })
-                add("Enregistrer une capture" to { captureShort(web, current) })
-                add("Ouvrir sur YouTube" to { openExternal(videoUri(current)) })
-            }
-            popup(options, actions)
+                add(Triple(Glyph.DOWNLOAD, "Enregistrer une capture") { captureShort(web, current) })
+                if (shortIndex > 0) add(Triple(Glyph.BACK, "Short précédent") { moveShort(-1) })
+                if (shortIndex < shortPlaylist.lastIndex || shortPlayerSession?.hasMore == true) {
+                    add(Triple(Glyph.CHEVRON, "Short suivant") { moveShort(1) })
+                }
+                add(Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(current)) })
+            })
         }
 
         resolveVideo(video) { details ->
@@ -2022,9 +2266,29 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun shortPlaybackSpeed(web: WebView) {
+        web.evaluateJavascript("window.digtubePlaybackRates && window.digtubePlaybackRates()") { values ->
+            if (player != web) return@evaluateJavascript
+            val rates = runCatching { org.json.JSONArray(values.orEmpty()) }.getOrNull()
+            if (rates == null || rates.length() < 2) {
+                notice("Vitesse de lecture indisponible pour ce Short.", short = true)
+                return@evaluateJavascript
+            }
+            val active = rates.optDouble(0)
+            optionSheet("Vitesse de lecture", (1 until rates.length()).mapNotNull { index ->
+                val rate = rates.optDouble(index)
+                if (!rate.isFinite() || rate !in .1..4.0) return@mapNotNull null
+                val title = if (rate == 1.0) "Normale" else "${rate.toString().replace('.', ',')}×"
+                Triple(if (active == rate) Glyph.CHECK else Glyph.PLAY, title) {
+                    if (player == web) web.evaluateJavascript("window.digtubeSetPlaybackRate($rate)", null)
+                }
+            })
+        }
+    }
+
     /** Capture la zone du lecteur dans Images/DigTube. */
     private fun captureShort(web: WebView, video: Video) {
-        val controls = shortActions ?: return
+        val controls = shortChrome ?: return
         if (controls.alpha == 0f) return
         controls.alpha = 0f
         // Laisser le calque disparaître à l’écran avant de copier le contenu de la fenêtre.
@@ -2332,8 +2596,7 @@ class MainActivity : Activity() {
         player = null
         playerPaused = false
         shortActions = null
-        shortActionsToggle = null
-        shortOptions = null
+        shortChrome = null
         shortFallback = null
         playerGesture = false
         playerDrag = null
@@ -2575,11 +2838,11 @@ class MainActivity : Activity() {
     private class CacheRow(val glyph: Glyph, val color: Int, val title: String, val detail: String,
                            val bytes: Long, val amount: String, val clear: (() -> Unit)?)
 
-    private fun playerCacheDirs() = cacheDir.listFiles().orEmpty().filter { it.name != "images" && it.name != "updates" }
+    private fun playerCacheDirs() = cacheDir.listFiles().orEmpty().filter { it.name !in setOf("images", "updates", "channel_posts") }
 
     /** Estimation rapide (disque) pour le résumé du menu des réglages. */
     private fun storageQuick(): Long = Space.size(java.io.File(cacheDir, "images")) + Space.size(java.io.File(cacheDir, "updates")) +
-        playerCacheDirs().sumOf(Space::size)
+        channelPosts.size() + playerCacheDirs().sumOf(Space::size)
 
     private fun storageControls(box: LinearLayout) {
         val content = column()
@@ -2592,6 +2855,7 @@ class MainActivity : Activity() {
         images.execute {
             val usage = ImageKind.values().associateWith(imageStore::usage)
             val player = playerCacheDirs().sumOf(Space::size)
+            val posts = channelPosts.size()
             val updates = Space.size(java.io.File(cacheDir, "updates"))
             val avatarIndex = Space.size(java.io.File(dataDir, "shared_prefs/channel_art.xml"))
             val personal = Space.size(java.io.File(dataDir, "shared_prefs/library.xml"))
@@ -2612,6 +2876,15 @@ class MainActivity : Activity() {
                     } },
                     images(ImageKind.MEDIA).let { (amount, bytes) -> CacheRow(Glyph.LIST, 0xFFF5A524.toInt(), "Bannières et images de posts",
                         "Bannières des chaînes, images des posts et des playlists.", bytes, amount) { imageStore.clear(ImageKind.MEDIA) } },
+                    CacheRow(Glyph.COMMENT, accent, "Posts des chaînes", "Textes et références des posts affichés dans les chaînes et l’accueil.",
+                        posts, "Cache des publications") {
+                        channelPosts.clear()
+                        feedPostAttempts.clear()
+                        feedPostRequest++
+                        feedPosts = null
+                        feedPostsCollecting = false
+                        channelPage.refresh()
+                    },
                     CacheRow(Glyph.PLAY, 0xFF4F7DFF.toInt(), "Lecteur vidéo", "Données temporaires du lecteur YouTube intégré.",
                         player, "Cache du navigateur intégré") {
                         runCatching { android.webkit.WebView(this).apply { clearCache(true); destroy() } }
@@ -3713,7 +3986,7 @@ class MainActivity : Activity() {
 
     internal fun shortGrid(parent: LinearLayout, videos: List<Video>, title: String?, from: Screen, limit: Int = 20,
                            columns: Int = if (resources.configuration.screenWidthDp >= 720) 4 else 2,
-                           more: (() -> Unit)? = null) {
+                           more: (() -> Unit)? = null, onPlay: ((Int) -> Unit)? = null) {
         if (videos.isEmpty()) return
         if (title != null) shortShelfHeader(parent, title, more)
         videos.take(limit).chunked(columns).forEachIndexed { rowIndex, entries ->
@@ -3721,7 +3994,8 @@ class MainActivity : Activity() {
             for (slot in 0 until columns) {
                 val video = entries.getOrNull(slot)
                 val cell = if (video == null) View(this) else shortTile(video) {
-                    openShortFromShelf(videos, rowIndex * columns + slot, from)
+                    val index = rowIndex * columns + slot
+                    if (onPlay != null) onPlay(index) else openShortFromShelf(videos, index, from)
                 }
                 line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (slot > 0) marginStart = dp(8)
@@ -3806,18 +4080,18 @@ class MainActivity : Activity() {
     private fun videoMenu(video: Video, card: View): View {
         val menu = iconButton(Glyph.MORE, "Options pour ${video.label}")
         menu.setOnClickListener {
-            popup(menu, listOf(
-                (if (library.isLiked(video.id)) "Retirer des J’aime" else "Ajouter aux J’aime") to {
+            optionSheet("Options de la vidéo", listOf(
+                Triple(Glyph.HEART, if (library.isLiked(video.id)) "Retirer des J’aime" else "Ajouter aux J’aime") {
                     library.toggleLike(video)
                     feedCache = null
                 },
-                (if (library.isDisliked(video.id)) "Rétablir cette vidéo" else "👎 Pas pour moi") to {
+                Triple(Glyph.DISLIKE, if (library.isDisliked(video.id)) "Rétablir cette vidéo" else "Pas pour moi") {
                     val now = library.toggleDislike(video)
                     if (now && screen != Screen.HISTORY && screen != Screen.LIBRARY) removeVideoCard(card)
                     notice(if (now) "Vidéo écartée. Annulable dans Historique › J’aime › Pas pour moi." else "Vidéo rétablie.", short = true)
                 },
-                "Partager" to { share(video) },
-                "Ouvrir sur YouTube" to { openExternal(videoUri(video)) }
+                Triple(Glyph.SHARE, "Partager") { share(video) },
+                Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
             ))
         }
         return menu
@@ -4219,6 +4493,43 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun optionSheet(title: String, options: List<Triple<Glyph, String, () -> Unit>>) {
+        val dialog = android.app.Dialog(this)
+        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
+        val sheet = column().apply {
+            background = rounded(card, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(8))
+            elevation = dp(6).toFloat()
+        }
+        sheet.addView(label(title, 18, textColor, true).apply {
+            setPadding(dp(12), dp(5), 0, dp(9))
+            isAccessibilityHeading = true
+        })
+        val list = column()
+        options.forEach { (glyph, name, action) ->
+            val item = row().apply {
+                minimumHeight = dp(52)
+                background = ripple(Color.TRANSPARENT, 14)
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                isFocusable = true
+                setOnClickListener { dialog.dismiss(); action() }
+            }
+            item.addView(icon(glyph, accent), LinearLayout.LayoutParams(dp(23), dp(23)))
+            item.addView(label(name, 16, textColor).apply { setPadding(dp(16), 0, 0, 0) })
+            list.addView(item, LinearLayout.LayoutParams(-1, -2))
+        }
+        sheet.addView(ScrollView(this).apply { addView(list) },
+            LinearLayout.LayoutParams(-1, minOf(dp(56) * options.size, (frame.height * .63f).toInt())))
+        shell.addView(sheet)
+        dialog.setContentView(shell)
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM)
+        }
+    }
+
     internal fun popup(anchor: View, options: List<Pair<String, () -> Unit>>) {
         val menu = PopupMenu(this, anchor)
         options.forEachIndexed { index, option -> menu.menu.add(0, index, index, option.first) }
@@ -4569,6 +4880,9 @@ class MainActivity : Activity() {
         account.close()
         updatePanel.close()
         worker.shutdownNow()
+        shortWorker.shutdownNow()
+        postReads.shutdownNow()
+        postWorker.shutdownNow()
         images.shutdownNow()
         super.onDestroy()
     }

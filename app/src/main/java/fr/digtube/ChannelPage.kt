@@ -34,6 +34,7 @@ internal class ChannelPage(private val a: MainActivity) {
     private var live: Pair<List<Video>, List<Video>>? = null
     private var query = ""
     private var posts: List<Post>? = null
+    private var forcePostsRefresh = false
     private val openedPosts = HashSet<String>()
 
     private var header: LinearLayout? = null
@@ -59,6 +60,7 @@ internal class ChannelPage(private val a: MainActivity) {
         live = null
         query = ""
         posts = null
+        forcePostsRefresh = false
         openedPosts.clear()
     }
 
@@ -73,6 +75,7 @@ internal class ChannelPage(private val a: MainActivity) {
         playlist = null
         live = null
         posts = null
+        forcePostsRefresh = true
     }
 
     /** Nombre de pages d’onglets gardées en mémoire (pour Réglages › Stockage). */
@@ -370,18 +373,31 @@ internal class ChannelPage(private val a: MainActivity) {
             }
             if (key !in loading) {
                 loading += key
-                val catalog = Catalog(a.library.apiKey)
                 val id = channel.id
-                a.loadQuietly({ catalog.posts(id) }, failed = { failure ->
+                val force = forcePostsRefresh
+                forcePostsRefresh = false
+                a.loadChannelPosts(id, force, cached = { cached ->
+                    if (id == channel.id) {
+                        posts = cached
+                        if (tab == 5) renderContent()
+                    }
+                }) { result ->
+                    if (id != channel.id) return@loadChannelPosts
                     loading -= key
-                    errors[key] = failure.message?.takeIf { failure is IllegalStateException }
-                        ?: "Les posts n’ont pas pu être chargés. Vérifie ta connexion."
-                    if (id == channel.id && tab == 5) renderContent()
-                }) { found ->
-                    loading -= key
-                    if (id != channel.id) return@loadQuietly
-                    posts = found
-                    if (tab == 5) renderContent()
+                    result.onSuccess { found ->
+                        if (posts != found) {
+                            posts = found
+                            if (tab == 5) renderContent()
+                        }
+                    }.onFailure { failure ->
+                        if (posts == null) {
+                            errors[key] = if ((failure as? GoogleHttpFailure)?.status == 429)
+                                "YouTube limite temporairement la lecture des posts. Réessaie dans un instant."
+                            else failure.message?.takeIf { failure is IllegalStateException }
+                                ?: "Les posts n’ont pas pu être chargés. Vérifie ta connexion."
+                            if (tab == 5) renderContent()
+                        }
+                    }
                 }
             }
             return loadingLabel(box, "Chargement des posts…")

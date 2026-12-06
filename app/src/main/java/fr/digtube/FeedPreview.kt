@@ -134,7 +134,7 @@ internal class FeedPreview(
     fun toggleCaptions(cover: FrameLayout, unavailable: () -> Unit) {
         val current = playing?.takeIf { it.candidate.cover === cover } ?: return
         val enabled = !current.controls.captions
-        current.web.evaluateJavascript("window.digtubePreviewCaptions && window.digtubePreviewCaptions($enabled)") { value ->
+        current.web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions($enabled)") { value ->
             if (playing !== current) return@evaluateJavascript
             if (value == "true") {
                 current.controls = current.controls.copy(captions = enabled)
