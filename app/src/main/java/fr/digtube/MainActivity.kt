@@ -787,7 +787,10 @@ class MainActivity : Activity() {
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
         val seen = feedImpressions
-        val pool = (videos + discoveryCache.orEmpty()).filterNot(Video::explicitShort)
+        val all = videos + discoveryCache.orEmpty() + feedExtra
+        val shortIds = all.filter(Video::explicitShort).mapTo(HashSet(), Video::id)
+        library.shorts().mapTo(shortIds, Video::id)
+        val pool = (videos + discoveryCache.orEmpty()).filterNot { it.id in shortIds }
         val ranked = recommender.rank(pool.sortedByDescending(Video::published)).withIndex()
             .sortedBy { (index, video) -> index + 3 * (seen[video.id] ?: 0).coerceIn(0, 3) }
             .map { it.value }
@@ -798,8 +801,9 @@ class MainActivity : Activity() {
             (fresh + stale.filterNot { it.id in watchedIds }) to stale.filter { it.id in watchedIds }
         val known = keep.map(Video::id).toHashSet()
         val stream = ArrayList(keep)
-        recommender.rank(feedExtra).forEach { if (known.add(it.id)) stream += it }
-        val clips = rotateShorts(savedShorts(videos), watchedIds, seen, recentShortExposures)
+        recommender.rank(feedExtra.filterNot { it.id in shortIds }).forEach { if (known.add(it.id)) stream += it }
+        val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
+        val clipIds = clips.mapTo(HashSet(), Video::id)
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
 
         val postSlots = ArrayList<LinearLayout>()
@@ -888,6 +892,7 @@ class MainActivity : Activity() {
             footer.removeAllViews()
             if (!tailPostsAdded) {
                 tailPostsAdded = true
+                if (recommender.tuning.shortsInHome && clipCursor < clips.size) block(cards)
                 repeat(3) { reservePost(cards) }
             }
             val hidden = library.dislikedIds()
@@ -960,11 +965,16 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     feedOlder.putAll(nextCursors)
+                    found.filter(Video::explicitShort).mapTo(shortIds, Video::id)
+                    val newClips = library.rank(found.filter(Video::explicitShort)).filter { clipIds.add(it.id) }
+                    clips += rotateShorts(newClips, watchedIds, seen, recentShortExposures)
                     val batch = library.rank(found.distinctBy(Video::id).filter { video ->
-                        !video.explicitShort && video.id !in watchedIds && video.id !in known
+                        video.id !in shortIds && video.id !in watchedIds && video.id !in known
                     })
+                    remember(newClips)
                     batch.forEach { knownVideos.put(it.id, it); known += it.id }
                     feedExtra += batch
+                    feedExtra += newClips
                     if (list.isAttachedToWindow) homeChannelStrip?.let(::favouriteStrip)
                     stream += batch
                     loading = false
@@ -985,18 +995,22 @@ class MainActivity : Activity() {
             autofocus = !short && currentQuery.isBlank()) { term -> find(term, short, false) }
         if (!short && currentQuery.isBlank()) searchIdeas(field)
         if (!short && currentQuery.isNotBlank() && channelQuery == currentQuery && channelResults.isNotEmpty()) channelMatches(currentQuery)
-        if (library.apiKey.isBlank()) {
+        if (!short && library.apiKey.isBlank()) {
             section(body, "Recherche YouTube", "La recherche de vidéos par mots-clés demande une clé YouTube Data API. " +
                 "Les @pseudos de chaînes et les liens directs fonctionnent sans clé.")
             body.addView(button("Configurer la clé", true, Glyph.SETTINGS) { openSettings(SettingsPage.API) })
             return
         }
         if (currentQuery.isBlank()) return
-        section(body, if (short) "Vidéos courtes" else "Résultats", "Source · YouTube")
+        section(body, if (short) "Shorts trouvés" else "Résultats", "Source · YouTube")
         if (currentResults.items.isEmpty()) body.addView(label("Aucun résultat sur cette page.", 15, muted))
         val ranked = library.recommender().rank(currentResults.items) { false }
-        if (short) shortGrid(body, ranked, null, Screen.SHORTS)
-        else ranked.forEach { card(body, it, Screen.SEARCH) }
+        if (short) shortGrid(body, ranked, null, Screen.SHORTS, limit = ranked.size)
+        else {
+            val (clips, videos) = ranked.partition(Video::explicitShort)
+            if (clips.isNotEmpty()) shortGrid(body, clips, "Shorts", Screen.SEARCH, limit = clips.size)
+            videos.forEach { card(body, it, Screen.SEARCH) }
+        }
         if (currentResults.next != null) body.addView(button("Charger la suite") { find(currentQuery, short, true) })
     }
 
@@ -1420,7 +1434,7 @@ class MainActivity : Activity() {
         render()
         body.addView(button("Ajouter un lien Shorts", true) { openLink(true) })
         gap(body)
-        section(body, "Explorer les vidéos courtes", "Les résultats peuvent inclure des vidéos classiques de trois minutes ou moins.")
+        section(body, "Rechercher des Shorts", null)
         search(true)
         if (session.items.size < 12) loadShortPage(session)
     }

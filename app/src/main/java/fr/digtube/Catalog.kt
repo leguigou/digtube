@@ -560,28 +560,44 @@ class Catalog(private val key: String) {
 
     fun uploads(id: String): List<Video> {
         val publicFeed = runCatching { feed(id).second }
-        if (key.isBlank()) return publicFeed.getOrThrow()
+        if (key.isBlank()) return classifyUploads(id, publicFeed.getOrThrow())
         publicFeed.getOrNull()?.let { published ->
             val extras = runCatching { videos(published.map(Video::id)) }.getOrDefault(emptyList()).associateBy(Video::id)
-            return published.map { entry -> extras[entry.id]?.copy(explicitShort = entry.explicitShort) ?: entry }
+            return classifyUploads(id, published.map { entry ->
+                extras[entry.id]?.copy(explicitShort = entry.explicitShort) ?: entry
+            })
         }
         val channel = items(api("channels", "part" to "contentDetails", "id" to id)).firstOrNull()
             ?: error("Chaîne publique introuvable.")
         val playlist = channel.getJSONObject("contentDetails").getJSONObject("relatedPlaylists").getString("uploads")
         val response = api("playlistItems", "part" to "contentDetails", "playlistId" to playlist, "maxResults" to "20")
-        return videos(items(response).map { it.getJSONObject("contentDetails").getString("videoId") })
+        return classifyUploads(id, videos(items(response).map { it.getJSONObject("contentDetails").getString("videoId") }))
+    }
+
+    private fun classifyUploads(id: String, candidates: List<Video>): List<Video> {
+        if (candidates.none { !it.explicitShort && (it.seconds == null || it.seconds <= 180) }) return candidates
+        val marked = runCatching { publicChannelShorts(Channel(id, "")).mapTo(HashSet(), Video::id) }
+            .getOrDefault(emptySet())
+        return markShorts(candidates, marked)
+    }
+
+    private fun classifySearchVideos(candidates: List<Video>, query: String): List<Video> {
+        if (candidates.none { it.seconds == null || it.seconds in 1L..180L }) return candidates
+        val marked = candidates.mapNotNull { it.channelId.takeIf(YouTubeLinks::isChannelId) }.distinct()
+            .flatMap { cachedChannelShorts(it).orEmpty() }.mapTo(HashSet(), Video::id)
+        runCatching { discoverShorts(query) }.getOrNull()?.mapTo(marked, Video::id)
+        return markShorts(candidates, marked)
     }
 
     fun search(query: String, short: Boolean, cursor: String?): Page<Video> {
+        if (short) return Page(discoverShorts(query))
         val args = mutableListOf("part" to "snippet", "type" to "video", "q" to query,
             "videoEmbeddable" to "true", "maxResults" to "20")
-        if (short) args += "videoDuration" to "short"
         if (cursor != null) args += "pageToken" to cursor
         val found = api("search", *args.toTypedArray())
         val ids = items(found).map { it.getJSONObject("id").getString("videoId") }
         val candidates = videos(ids)
-        return Page(if (short) candidates.filter { it.seconds in 1L..180L } else candidates,
-            found.optString("nextPageToken").ifBlank { null })
+        return Page(classifySearchVideos(candidates, query), found.optString("nextPageToken").ifBlank { null })
     }
 
     fun details(video: Video): Video? {
@@ -689,44 +705,67 @@ class Catalog(private val key: String) {
 
     fun channelVideos(id: String, sort: ChannelSort, cursor: String?): Page<Video> {
         require(YouTubeLinks.isChannelId(id))
+        fun onlyVideos(page: Page<Video>) =
+            page.copy(items = classifyUploads(id, page.items).filterNot(Video::explicitShort))
         if (key.isBlank()) {
             check(sort == ChannelSort.RECENT) { "Ajoute une clé YouTube Data API dans Réglages pour trier les vidéos." }
-            return Page(feed(id).second.filterNot(Video::explicitShort))
+            return onlyVideos(Page(feed(id).second))
         }
         return when (sort) {
             // UULF = vidéos longues seulement (sans les Shorts) ; repli sur toutes les mises en ligne.
             ChannelSort.RECENT -> runCatching { playlistVideos("UULF" + id.substring(2), cursor) }
-                .getOrElse { playlistVideos("UU" + id.substring(2), cursor) }
-            ChannelSort.POPULAR -> searchVideos(cursor, "channelId" to id, "order" to "viewCount")
+                .getOrElse { onlyVideos(playlistVideos("UU" + id.substring(2), cursor)) }
+            ChannelSort.POPULAR -> onlyVideos(searchVideos(cursor, "channelId" to id, "order" to "viewCount"))
             ChannelSort.OLDEST -> {
                 val ids = oldest.getOrPut(id) { uploadIds("UU" + id.substring(2), pages = 10).reversed() }
                 val start = cursor?.toIntOrNull() ?: 0
                 val slice = ids.drop(start).take(25)
-                Page(videos(slice), (start + 25).takeIf { it < ids.size }?.toString())
+                onlyVideos(Page(videos(slice), (start + 25).takeIf { it < ids.size }?.toString()))
             }
         }
     }
 
-    /** Shorts de la chaîne : liste dédiée de YouTube si elle existe, sinon vidéos de trois minutes ou moins. */
+    /** Shorts issus des listes dédiées et des liens explicites de YouTube. */
     fun channelShorts(id: String, popular: Boolean, cursor: String?): Page<Video> {
         require(YouTubeLinks.isChannelId(id))
         if (key.isBlank()) {
             check(!popular) { "Ajoute une clé YouTube Data API dans Réglages pour trier les Shorts." }
-            return Page(feed(id).second.filter(Video::explicitShort))
+            return Page(channelShortsWithoutApi(id))
         }
         val playlist = (if (popular) "UUPS" else "UUSH") + id.substring(2)
         return runCatching { playlistVideos(playlist, cursor) }.map { page ->
             page.copy(items = page.items.map { it.copy(explicitShort = true) })
-        }.getOrElse {
-            val page = searchVideos(cursor, "channelId" to id, "videoDuration" to "short",
-                "order" to if (popular) "viewCount" else "date")
-            page.copy(items = page.items.filter { it.seconds in 1L..180L }.map { it.copy(explicitShort = true) })
+        }.getOrElse { failure ->
+            if (cursor != null || (failure as? GoogleHttpFailure)?.status !in listOf(400, 403, 404)) throw failure
+            val shorts = channelShortsWithoutApi(id)
+            Page(if (popular) shorts.sortedByDescending(Video::views) else shorts)
         }
+    }
+
+    private fun channelShortsWithoutApi(id: String): List<Video> {
+        val public = runCatching { publicChannelShorts(Channel(id, "")) }
+        val fromTab = public.getOrNull().orEmpty()
+        if (fromTab.isNotEmpty()) return fromTab
+        val failure = public.exceptionOrNull() as? GoogleHttpFailure
+        if (failure?.status == 429) throw failure
+        val fromFeed = runCatching { feed(id).second.filter(Video::explicitShort) }.getOrDefault(emptyList())
+        return fromFeed.ifEmpty {
+            if (failure?.status == 404) emptyList() else public.getOrThrow()
+        }
+    }
+
+    private fun cachedChannelShorts(id: String): List<Video>? = shortTabs.get(id)?.let { (at, items) ->
+        items.takeIf { android.os.SystemClock.elapsedRealtime() - at < 10 * 60_000L }
     }
 
     fun publicChannelShorts(channel: Channel): List<Video> {
         require(YouTubeLinks.isChannelId(channel.id))
-        return publicShorts("https://www.youtube.com/channel/${channel.id}/shorts?hl=fr", channel)
+        val items = cachedChannelShorts(channel.id) ?: run {
+            publicShorts("https://www.youtube.com/channel/${channel.id}/shorts?hl=fr", Channel(channel.id, "")).also {
+                shortTabs.put(channel.id, android.os.SystemClock.elapsedRealtime() to it)
+            }
+        }
+        return if (channel.name.isBlank()) items else items.map { it.copy(channel = channel.name) }
     }
 
     fun discoverShorts(term: String): List<Video> {
@@ -738,7 +777,9 @@ class Catalog(private val key: String) {
     private fun publicShorts(url: String, channel: Channel?): List<Video> {
         val data = initialPageData(publicPage(url, limit = 4_000_000))
             ?: error("Les Shorts publics sont temporairement indisponibles.")
-        return parseShortCards(data, channel)
+        val name = data.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer")?.optString("title")
+        val owner = channel?.let { if (it.name.isBlank() && !name.isNullOrBlank()) it.copy(name = name) else it }
+        return parseShortCards(data, owner)
     }
 
     fun channelLive(id: String): Pair<List<Video>, List<Video>> {
@@ -780,7 +821,8 @@ class Catalog(private val key: String) {
     /** Vidéos proches de tes centres d’intérêt (100 unités de quota). */
     fun discover(interests: List<String>): List<Video> {
         if (key.isBlank() || interests.isEmpty()) return emptyList()
-        return searchVideos(null, "q" to interests.joinToString("|"), "order" to "relevance").items
+        val query = interests.joinToString("|")
+        return classifySearchVideos(searchVideos(null, "q" to query, "order" to "relevance").items, query)
     }
 
     /** Chaînes proches de tes centres d’intérêt (100 unités de quota). */
@@ -969,6 +1011,7 @@ class Catalog(private val key: String) {
     }
 
     companion object {
+        private val shortTabs = android.util.LruCache<String, Pair<Long, List<Video>>>(128)
         private val oldest = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
         /** Suggestions de saisie de YouTube (service public de Google, sans clé, non officiel). */
