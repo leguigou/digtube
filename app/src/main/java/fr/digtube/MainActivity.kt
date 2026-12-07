@@ -3988,6 +3988,7 @@ class MainActivity : Activity() {
         toggle("Afficher les Shorts dans l’accueil", tuning.shortsInHome) { tuning.copy(shortsInHome = it) }
         toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
         toggle("Afficher mes chaînes en haut de l’accueil", library.homeChannels) { library.homeChannels = it; tuning }
+        toggle("Vidéos sur toute la largeur (sans coins arrondis)", library.wideVideos) { library.wideVideos = it; tuning }
         val interests = library.recommender().topInterests(6)
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
@@ -4556,9 +4557,11 @@ class MainActivity : Activity() {
             if (previews) feedPreview.open(video) { seconds -> watch(video, from, startAt = seconds) }
             else watch(video, from)
         }
-        val cover = MediaFrame(16f / 9f, minHeight = if (previews) dp(200) else 0, maxHeight = dp(360)).apply {
-            background = rounded(surface, 20)
-            clipToOutline = true
+        // Option « toute la largeur » : la vignette déborde des marges de 16 dp de la page, angles droits.
+        val wide = library.wideVideos && (from == Screen.HOME || from == Screen.SEARCH)
+        val cover = MediaFrame(16f / 9f, minHeight = if (previews) dp(200) else 0, maxHeight = dp(if (wide) 420 else 360)).apply {
+            background = if (wide) android.graphics.drawable.ColorDrawable(surface) else rounded(surface, 20)
+            clipToOutline = !wide
             isFocusable = true
             contentDescription = video.label
             foreground = ripple(Color.TRANSPARENT, 20)
@@ -4566,7 +4569,15 @@ class MainActivity : Activity() {
         }
         cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
-        item.addView(cover, LinearLayout.LayoutParams(-1, -2))
+        item.addView(cover, LinearLayout.LayoutParams(-1, -2).apply { if (wide) { leftMargin = -dp(16); rightMargin = -dp(16) } })
+        if (wide) {
+            // Les conteneurs entre la carte et la page ne doivent pas rogner le débord.
+            item.clipChildren = false
+            item.post {
+                var parent = item.parent
+                while (parent is android.view.ViewGroup && parent !== body) { parent.clipChildren = false; parent = parent.parent }
+            }
+        }
         if (previews) previewControls(cover, video)
         val info = row().apply {
             gravity = Gravity.TOP
