@@ -491,6 +491,10 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("direct_quality", value).apply() }
 
     /** Passage automatique en picture-in-picture quand on quitte l’appli pendant une lecture. */
+    /** L’explication de « Masquer la chaîne » a déjà été vue et acceptée : on ne la redemande plus. */
+    var hideChannelExplained: Boolean
+        get() = prefs.getBoolean("hide_channel_explained", false)
+        set(value) { prefs.edit().putBoolean("hide_channel_explained", value).apply() }
     /** Bande des chaînes (avatars) en haut de l’accueil. */
     var homeChannels: Boolean
         get() = prefs.getBoolean("home_channels", true)
