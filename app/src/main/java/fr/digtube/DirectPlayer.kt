@@ -62,7 +62,11 @@ internal class DirectPlayer(
 ) {
     enum class Mode { WATCH, SHORT, PREVIEW }
 
-    val exo: ExoPlayer = ExoPlayer.Builder(a).build().apply {
+    val exo: ExoPlayer = ExoPlayer.Builder(a).apply {
+        // On garde 60 s déjà lues en mémoire : reculer image par image ne recharge pas la vidéo depuis le réseau.
+        if (mode != Mode.PREVIEW) setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBackBuffer(60_000, true).build())
+    }.build().apply {
         if (mode == Mode.SHORT) repeatMode = Player.REPEAT_MODE_ONE
         if (mode == Mode.PREVIEW) volume = 0f
     }
@@ -71,6 +75,8 @@ internal class DirectPlayer(
         setShowNextButton(false)
         setShowPreviousButton(false)
         keepScreenOn = mode != Mode.PREVIEW
+        // Pas d’apparition automatique des commandes (et du voile noir) à chaque recherche image par image.
+        controllerAutoShow = false
         setBackgroundColor(android.graphics.Color.BLACK)
         if (mode != Mode.WATCH) {
             useController = false
@@ -104,9 +110,12 @@ internal class DirectPlayer(
     fun step(frames: Int) {
         if (released || frames == 0) return
         exo.pause()
+        view.hideController()
         exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
-        val fps = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
-        val target = exo.currentPosition + Math.round(frames * 1000.0 / fps)
+        val fps = (exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f).toDouble()
+        // Calé sur la grille des images (pas de dérive d’arrondi) : on vise le début exact de l’image voulue.
+        val index = Math.round(exo.currentPosition * fps / 1000.0) + frames
+        val target = Math.ceil(index * 1000.0 / fps).toLong()
         exo.seekTo(target.coerceIn(0L, maxOf(0L, exo.duration)))
     }
     fun seekTo(seconds: Double) { if (!released) exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong()) }

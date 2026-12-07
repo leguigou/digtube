@@ -1882,13 +1882,15 @@ class MainActivity : Activity() {
                         cancel.recycle()
                     }
                 }
-                // Lecteur direct : chaque 14 dp de glissement = une image (vers la gauche : avancer, vers la droite : reculer).
+                // Lecteur direct : chaque cran de 40 dp = une seule image, avec un petit retour haptique
+                // (vers la gauche : avancer, vers la droite : reculer).
                 val stepper = direct
                 if (playerDrag == PlayerDrag.SEEK && stepper != null) {
-                    val target = ((touchX - event.rawX) / dp(14)).toInt()
+                    val target = ((touchX - event.rawX) / dp(40)).toInt()
                     if (target != framesStepped) {
                         stepper.step(target - framesStepped)
                         framesStepped = target
+                        web.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                     }
                 }
                 if (playerDrag != null) return true
