@@ -11,17 +11,54 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import kotlin.math.abs
 
+/** Lecteur d’aperçu : lecteur YouTube intégré (WebView) ou flux direct (ExoPlayer). */
+internal interface PreviewSurface {
+    val view: View
+    val captionsAvailable: Boolean
+    fun load()
+    fun position(done: (Double) -> Unit)
+    fun mute(muted: Boolean, done: (Boolean) -> Unit)
+    fun captions(enabled: Boolean, done: (Boolean) -> Unit)
+    fun destroy()
+}
+
+/** Aperçu par le lecteur YouTube intégré : commandes envoyées en JavaScript à la page du lecteur. */
+internal class WebPreviewSurface(private val web: WebView, private val start: (WebView) -> Unit) : PreviewSurface {
+    override val view: View get() = web
+    override val captionsAvailable = true
+    override fun load() = start(web)
+    override fun position(done: (Double) -> Unit) =
+        web.evaluateJavascript("window.digtubePreviewTime ? window.digtubePreviewTime() : 0") { value ->
+            done(value?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
+        }
+    override fun mute(muted: Boolean, done: (Boolean) -> Unit) =
+        web.evaluateJavascript("window.digtubePreviewMute && window.digtubePreviewMute($muted)") { done(it == "true") }
+    override fun captions(enabled: Boolean, done: (Boolean) -> Unit) =
+        web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions($enabled)") { done(it == "true") }
+    override fun destroy() = web.destroy()
+}
+
+/** Aperçu en flux direct : image seule, sans titre ni logo YouTube par-dessus. */
+internal class DirectPreviewSurface(private val player: DirectPlayer) : PreviewSurface {
+    override val view: View get() = player.view
+    override val captionsAvailable = false
+    override fun load() = player.start()
+    override fun position(done: (Double) -> Unit) = done(player.position)
+    override fun mute(muted: Boolean, done: (Boolean) -> Unit) { player.muted = muted; done(true) }
+    override fun captions(enabled: Boolean, done: (Boolean) -> Unit) = done(false)
+    override fun destroy() = player.release()
+}
+
 internal class FeedPreview(
     private val minimumSize: Int,
-    private val createPlayer: (Video, (Boolean) -> Unit) -> WebView,
-    private val loadPlayer: (WebView, Video) -> Unit
+    private val createSurface: (Video, (Boolean) -> Unit) -> PreviewSurface
 ) {
-    data class Controls(val muted: Boolean = true, val captions: Boolean = false)
+    data class Controls(val muted: Boolean = true, val captions: Boolean = false, val captionsAvailable: Boolean = true)
 
     private data class Candidate(val video: Video, val cover: FrameLayout, val renderControls: (Controls?) -> Unit)
     private data class Playback(
         val candidate: Candidate,
-        val web: WebView,
+        val surface: PreviewSurface,
         val foreground: Drawable?,
         var started: Boolean = false,
         var controls: Controls = Controls()
@@ -115,16 +152,14 @@ internal class FeedPreview(
         val timeout = Runnable { finish(0.0) }
         opening = timeout
         handler.postDelayed(timeout, 500)
-        current.web.evaluateJavascript("window.digtubePreviewTime ? window.digtubePreviewTime() : 0") { value ->
-            if (opening == timeout) finish(value?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
-        }
+        current.surface.position { value -> if (opening == timeout) finish(value) }
     }
 
     fun toggleSound(cover: FrameLayout) {
         val current = playing?.takeIf { it.candidate.cover === cover } ?: return
         val muted = !current.controls.muted
-        current.web.evaluateJavascript("window.digtubePreviewMute && window.digtubePreviewMute($muted)") { value ->
-            if (playing === current && value == "true") {
+        current.surface.mute(muted) { done ->
+            if (playing === current && done) {
                 current.controls = current.controls.copy(muted = muted)
                 current.candidate.renderControls(current.controls)
             }
@@ -134,9 +169,9 @@ internal class FeedPreview(
     fun toggleCaptions(cover: FrameLayout, unavailable: () -> Unit) {
         val current = playing?.takeIf { it.candidate.cover === cover } ?: return
         val enabled = !current.controls.captions
-        current.web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions($enabled)") { value ->
-            if (playing !== current) return@evaluateJavascript
-            if (value == "true") {
+        current.surface.captions(enabled) { done ->
+            if (playing !== current) return@captions
+            if (done) {
                 current.controls = current.controls.copy(captions = enabled)
                 current.candidate.renderControls(current.controls)
             } else {
@@ -190,21 +225,22 @@ internal class FeedPreview(
     @Suppress("ClickableViewAccessibility")
     private fun play(candidate: Candidate) {
         val cover = candidate.cover
-        lateinit var web: WebView
-        web = createPlayer(candidate.video) { active ->
+        lateinit var surface: PreviewSurface
+        surface = createSurface(candidate.video) { active ->
             handler.post {
-                val current = playing?.takeIf { it.web === web } ?: return@post
+                val current = playing?.takeIf { it.surface === surface } ?: return@post
                 if (active && !current.started) {
                     current.started = true
                     cover.foreground = null
-                    web.alpha = 1f
+                    surface.view.alpha = 1f
                     candidate.renderControls(current.controls)
                 } else if (!active && opening == null) {
                     stop()
                 }
             }
         }
-        playing = Playback(candidate, web, cover.foreground)
+        val web = surface.view
+        playing = Playback(candidate, surface, cover.foreground, controls = Controls(captionsAvailable = surface.captionsAvailable))
         // The thumbnail stays visible while the YouTube player loads underneath.
         web.alpha = 0f
         web.isFocusable = false
@@ -212,15 +248,15 @@ internal class FeedPreview(
         // La vignette reste le point d’ouverture et le ScrollView peut encore intercepter le défilement.
         web.setOnTouchListener { _, event -> cover.onTouchEvent(event) }
         cover.addView(web, FrameLayout.LayoutParams(-1, -1))
-        loadPlayer(web, candidate.video)
+        surface.load()
     }
 
     private fun stop() {
         val current = playing ?: return
         playing = null
         current.candidate.renderControls(null)
-        current.candidate.cover.removeView(current.web)
+        current.candidate.cover.removeView(current.surface.view)
         current.candidate.cover.foreground = current.foreground
-        current.web.destroy()
+        current.surface.destroy()
     }
 }

@@ -89,7 +89,7 @@ data class Watched(
 
 /** Une action récente (J’aime, abonnement, lecture, export…) et ce sur quoi elle porte. */
 data class ActivityEntry(val at: Long, val kind: String, val title: String, val target: String)
-data class PublicComment(val author: String, val text: String)
+data class PublicComment(val author: String, val text: String, val likes: Long? = null, val date: String = "", val replies: Int = 0)
 data class Page<T>(val items: List<T>, val next: String? = null)
 
 object YouTubeLinks {

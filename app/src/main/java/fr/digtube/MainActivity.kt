@@ -177,6 +177,11 @@ class MainActivity : Activity() {
     private var shortActions: View? = null
     private var shortChrome: View? = null
     private var shortFallback: View? = null
+    /** Lecteur Short en flux direct : position/durée toutes les secondes et nombre de J’aime YouTube. */
+    private var shortTick: ((Double, Double) -> Unit)? = null
+    private var shortInfo: ((Long) -> Unit)? = null
+    /** Vidéo pour laquelle le flux direct a échoué : on la relit avec le lecteur YouTube intégré. */
+    private var directRefused: String? = null
     private val playerPage by lazy { assets.open("youtube_player.html").bufferedReader().use { it.readText() } }
 
     private fun playerUrl(videoId: String, preview: Boolean = false, startAt: Double = 0.0): String =
@@ -184,10 +189,17 @@ class MainActivity : Activity() {
             (if (preview) "&preview=1" else if (startAt > 0) "&start=$startAt" else "")
 
     private val feedPreview by lazy {
-        FeedPreview(dp(200),
-            createPlayer = { video, finished -> createPlayer(playerUrl(video.id, preview = true), finished) },
-            loadPlayer = { web, video -> loadPlayer(web, playerUrl(video.id, preview = true)) }
-        )
+        FeedPreview(dp(200)) { video, active ->
+            if (library.directPlayback) {
+                // Flux direct : la vidéo seule, sans titre, logo ni bandeau YouTube par-dessus.
+                DirectPreviewSurface(DirectPlayer(this, video, 0.0, minOf(library.directQuality, 480),
+                    onFailure = { active(false) }, onTick = {}, onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
+                    mode = DirectPlayer.Mode.PREVIEW, onStarted = { active(true) }, onEnded = { active(false) }))
+            } else {
+                val url = playerUrl(video.id, preview = true)
+                WebPreviewSurface(createPlayer(url, active)) { web -> loadPlayer(web, url) }
+            }
+        }
     }
 
     internal enum class Screen(val title: String) {
@@ -1752,7 +1764,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        val web = player
+        val web: View? = direct?.view?.takeIf { screen == Screen.SHORT_PLAYER } ?: player
         if (fullscreen != null || web == null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1822,7 +1834,9 @@ class MainActivity : Activity() {
     }
 
     private fun seekPausedVideo(seconds: Double) {
-        if (playerPaused) player?.evaluateJavascript("window.digtubeSeek && window.digtubeSeek($seconds)", null)
+        if (!playerPaused) return
+        direct?.let { it.seekTo(it.position + seconds); return }
+        player?.evaluateJavascript("window.digtubeSeek && window.digtubeSeek($seconds)", null)
     }
 
     private enum class ChannelsTab(val title: String) {
@@ -2245,9 +2259,36 @@ class MainActivity : Activity() {
         if (short) noteShortExposures(setOf(video.id))
         val pageUrl = playerUrl(video.id, startAt = startAt)
         if (short) {
+            if (library.directPlayback && directRefused != video.id) {
+                lateinit var shortPlayer: DirectPlayer
+                shortPlayer = DirectPlayer(this, video, startAt, library.directQuality,
+                    onFailure = { message ->
+                        frame.post {
+                            if (direct === shortPlayer && screen == Screen.SHORT_PLAYER) {
+                                directRefused = video.id
+                                notice("$message Retour au lecteur YouTube.", short = true)
+                                watch(video, watchBack, true, startAt)
+                            }
+                        }
+                    },
+                    onTick = { signal ->
+                        if (direct === shortPlayer) {
+                            playerPaused = !signal.startsWith("PLAYING")
+                            if (inForeground || isInPictureInPictureMode) acceptPlayback(signal)
+                            shortTick?.invoke(shortPlayer.position, shortPlayer.duration)
+                        }
+                    },
+                    onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
+                    mode = DirectPlayer.Mode.SHORT,
+                    onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info.likeCount) })
+                direct = shortPlayer
+                showShortPlayer(shortPlayer.view, null, video)
+                shortPlayer.start()
+                return
+            }
             val web = createPlayer(pageUrl)
             player = web
-            showShortPlayer(web, video)
+            showShortPlayer(web, web, video)
             startPlayback(web, pageUrl)
             return
         }
@@ -2360,11 +2401,33 @@ class MainActivity : Activity() {
     }
 
     /** La vidéo occupe toute la surface. Les commandes se superposent au-dessus de la barre de lecture. */
-    private fun showShortPlayer(web: WebView, video: Video) {
+    /** [surface] : vue du lecteur ; [web] : la même vue quand c’est le lecteur YouTube intégré, null en flux direct. */
+    private fun showShortPlayer(surface: View, web: WebView?, video: Video) {
         val white = Color.WHITE
         val playback = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         frame.addView(playback, FrameLayout.LayoutParams(-1, -1))
-        playback.addView(web, FrameLayout.LayoutParams(-1, -1))
+        playback.addView(surface, FrameLayout.LayoutParams(-1, -1))
+        val directPlayer = direct.takeIf { web == null }
+        // Flux direct : appui = pause / lecture, avec une icône au centre.
+        val pauseBadge = icon(Glyph.PLAY, white).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x66000000) }
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            visibility = View.GONE
+        }
+        if (directPlayer != null) {
+            // PlayerView sans commandes ignore les appuis : un calque transparent les reçoit.
+            val tapLayer = View(this)
+            playback.addView(tapLayer, FrameLayout.LayoutParams(-1, -1))
+            playback.addView(pauseBadge, FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER))
+            tapLayer.setOnClickListener {
+                if (direct !== directPlayer) return@setOnClickListener
+                if (directPlayer.isPlaying) directPlayer.pause() else directPlayer.play()
+                val paused = !directPlayer.isPlaying
+                playerPaused = paused
+                pauseBadge.visibility = if (paused) View.VISIBLE else View.GONE
+                if (paused) pop(pauseBadge)
+            }
+        }
         val chrome = FrameLayout(this)
         playback.addView(chrome, FrameLayout.LayoutParams(-1, -1))
         shortChrome = chrome
@@ -2421,11 +2484,12 @@ class MainActivity : Activity() {
             rail.addView(caption, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
             return button to caption
         }
+        var youtubeLikes = 0L
         fun paintLike(button: FrameLayout, caption: TextView) {
             val liked = library.isLiked(current.id)
             (button.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (liked) Glyph.HEART_FILLED else Glyph.HEART,
                 if (liked) heart else white))
-            caption.text = if (liked) "Aimé" else "J’aime"
+            caption.text = if (youtubeLikes > 0) compactCount(youtubeLikes) else if (liked) "Aimé" else "J’aime"
             button.contentDescription = likeLabel(current.id)
         }
         val (likeButton, likeCaption) = railAction(Glyph.HEART, "J’aime") { button, caption ->
@@ -2436,7 +2500,27 @@ class MainActivity : Activity() {
             likeBurst(button, liked)
         }
         paintLike(likeButton, likeCaption)
-        railAction(Glyph.COMMENT, "Commentaires") { _, _ -> showShortComments(current) }
+        shortInfo = { likes -> youtubeLikes = likes; paintLike(likeButton, likeCaption) }
+        fun paintDislike(button: FrameLayout, caption: TextView) {
+            val disliked = library.isDisliked(current.id)
+            (button.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.DISLIKE, if (disliked) accent else white))
+            caption.text = if (disliked) "Écarté" else "Pas pour moi"
+        }
+        val (dislikeButton, dislikeCaption) = railAction(Glyph.DISLIKE, "Pas pour moi") { button, caption ->
+            val hidden = library.toggleDislike(current)
+            feedCache = null
+            paintDislike(button, caption)
+            paintLike(likeButton, likeCaption)
+            dislikeNudge(caption, hidden)
+            if (hidden) {
+                notice("Noté : moins de Shorts comme celui-ci.", short = true)
+                // Comme sur YouTube : on passe au Short suivant.
+                val shown = current.id
+                button.postDelayed({ if (screen == Screen.SHORT_PLAYER && current.id == shown) moveShort(1) }, 600)
+            } else notice("Short rétabli.", short = true)
+        }
+        paintDislike(dislikeButton, dislikeCaption)
+        railAction(Glyph.COMMENT, "Commentaires") { _, _ -> showComments(current) }
         railAction(Glyph.SHARE, "Partager") { _, _ -> share(current) }
         val channelSlot = FrameLayout(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(white) }
@@ -2474,6 +2558,29 @@ class MainActivity : Activity() {
             marginEnd = actionsWidth + dp(8)
             bottomMargin = dp(72)
         })
+        if (directPlayer != null) {
+            // Barre de progression du flux direct (le lecteur YouTube affiche la sienne).
+            val timeline = android.widget.SeekBar(this).apply {
+                max = 1000
+                progressTintList = android.content.res.ColorStateList.valueOf(heart)
+                thumbTintList = android.content.res.ColorStateList.valueOf(heart)
+                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x66FFFFFF)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                var dragging = false
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) {
+                        if (fromUser && direct === directPlayer) directPlayer.seekTo(directPlayer.duration * value / 1000.0)
+                    }
+                    override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
+                    override fun onStopTrackingTouch(bar: android.widget.SeekBar) { dragging = false }
+                })
+                shortTick = { position, duration ->
+                    if (!dragging && duration > 0) progress = (position / duration * 1000).toInt().coerceIn(0, 1000)
+                    pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
+                }
+            }
+            chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(18) })
+        }
 
         fun paintChannel() {
             val id = current.channelId
@@ -2508,7 +2615,7 @@ class MainActivity : Activity() {
                     shortSession = null
                     notice("Short enregistré sur ce téléphone.", short = true)
                 })
-                add(Triple(Glyph.CAPTIONS, if (captions) "Désactiver les sous-titres" else "Activer les sous-titres") {
+                if (web != null) add(Triple(Glyph.CAPTIONS, if (captions) "Désactiver les sous-titres" else "Activer les sous-titres") {
                     web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions(${!captions})") { value ->
                         if (player == web) {
                             if (value == "true") captions = !captions
@@ -2516,17 +2623,14 @@ class MainActivity : Activity() {
                         }
                     }
                 })
-                add(Triple(Glyph.PLAY, "Vitesse de lecture") { shortPlaybackSpeed(web) })
-                add(Triple(Glyph.DISLIKE, if (library.isDisliked(current.id)) "Rétablir ce Short" else "Pas pour moi") {
-                    val hidden = library.toggleDislike(current)
-                    paintLike(likeButton, likeCaption)
-                    notice(if (hidden) "Noté : moins de Shorts comme celui-ci." else "Short rétabli.", short = true)
+                add(Triple(Glyph.PLAY, "Vitesse de lecture") {
+                    if (web != null) shortPlaybackSpeed(web) else directPlayer?.let(::directPlaybackSpeed)
                 })
                 if (playerPaused) {
                     add(Triple(Glyph.HISTORY, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
                     add(Triple(Glyph.PLAY, "Avancer de 0,25 s") { seekPausedVideo(.25) })
                 }
-                add(Triple(Glyph.DOWNLOAD, "Enregistrer une capture") { captureShort(web, current) })
+                add(Triple(Glyph.DOWNLOAD, "Enregistrer une capture") { captureShort(surface, current) })
                 if (shortIndex > 0) add(Triple(Glyph.BACK, "Short précédent") { moveShort(-1) })
                 if (shortIndex < shortPlaylist.lastIndex || shortPlayerSession?.hasMore == true) {
                     add(Triple(Glyph.CHEVRON, "Short suivant") { moveShort(1) })
@@ -2539,9 +2643,21 @@ class MainActivity : Activity() {
             current = details
             title.text = current.label
             paintLike(likeButton, likeCaption)
+            paintDislike(dislikeButton, dislikeCaption)
             paintChannel()
         }
     }
+
+    private fun directPlaybackSpeed(player: DirectPlayer) {
+        val active = player.speed
+        optionSheet("Vitesse de lecture", listOf(.25f, .5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).map { rate ->
+            val title = if (rate == 1f) "Normale" else "${rate.toString().removeSuffix(".0").replace('.', ',')}×"
+            Triple(if (active == rate) Glyph.CHECK else Glyph.PLAY, title) { if (direct === player) player.speed = rate }
+        })
+    }
+
+    private fun compactCount(count: Long): String = android.icu.text.CompactDecimalFormat.getInstance(Locale.FRENCH,
+        android.icu.text.CompactDecimalFormat.CompactStyle.SHORT).format(count)
 
     private fun shortPlaybackSpeed(web: WebView) {
         web.evaluateJavascript("window.digtubePlaybackRates && window.digtubePlaybackRates()") { values ->
@@ -2564,14 +2680,14 @@ class MainActivity : Activity() {
     }
 
     /** Capture la zone du lecteur dans Images/DigTube. */
-    private fun captureShort(web: WebView, video: Video) {
+    private fun captureShort(web: View, video: Video) {
         val controls = shortChrome ?: return
         if (controls.alpha == 0f) return
         controls.alpha = 0f
         // Laisser le calque disparaître à l’écran avant de copier le contenu de la fenêtre.
         web.postOnAnimation {
             web.postOnAnimation capture@{
-                if (player != web || fullscreen != null) {
+                if ((direct?.view ?: player) !== web || fullscreen != null) {
                     controls.alpha = 1f
                     return@capture
                 }
@@ -2580,7 +2696,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun captureShortFrame(web: WebView, video: Video, restoreControls: () -> Unit) {
+    private fun captureShortFrame(web: View, video: Video, restoreControls: () -> Unit) {
         if (web.width == 0 || web.height == 0) {
             restoreControls()
             return
@@ -2588,9 +2704,12 @@ class MainActivity : Activity() {
         val position = IntArray(2)
         web.getLocationInWindow(position)
         val area = android.graphics.Rect(position[0], position[1], position[0] + web.width, position[1] + web.height)
-        val bitmap = android.graphics.Bitmap.createBitmap(web.width, web.height, android.graphics.Bitmap.Config.ARGB_8888)
+        // Flux direct : l’image vit dans une SurfaceView, qu’on copie directement (la fenêtre ne la contient pas).
+        val videoSurface = (web as? androidx.media3.ui.PlayerView)?.videoSurfaceView as? android.view.SurfaceView
+        val bitmap = android.graphics.Bitmap.createBitmap(videoSurface?.width?.takeIf { it > 0 } ?: web.width,
+            videoSurface?.height?.takeIf { it > 0 } ?: web.height, android.graphics.Bitmap.Config.ARGB_8888)
         runCatching {
-            android.view.PixelCopy.request(window, area, bitmap, { result ->
+            val copied = android.view.PixelCopy.OnPixelCopyFinishedListener { result ->
                 restoreControls()
                 if (result != android.view.PixelCopy.SUCCESS) {
                     bitmap.recycle()
@@ -2607,7 +2726,9 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-            }, android.os.Handler(mainLooper))
+            }
+            if (videoSurface != null) android.view.PixelCopy.request(videoSurface, bitmap, copied, android.os.Handler(mainLooper))
+            else android.view.PixelCopy.request(window, area, bitmap, copied, android.os.Handler(mainLooper))
         }.onFailure {
             restoreControls()
             bitmap.recycle()
@@ -2713,7 +2834,11 @@ class MainActivity : Activity() {
     }
 
 
-    private fun showShortComments(video: Video) {
+    /**
+     * Feuille des commentaires (Shorts et vidéos). Avec une clé : API officielle YouTube Data. Sans clé (ou si l’API
+     * échoue) : lecture de youtube.com par NewPipeExtractor, non officielle, sans quota.
+     */
+    private fun showComments(video: Video) {
         val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
         val sheet = column().apply {
             background = rounded(card, 22)
@@ -2725,66 +2850,76 @@ class MainActivity : Activity() {
         sheet.addView(head)
         val status = label("", 14, muted).apply { setPadding(0, dp(6), 0, dp(8)) }
         sheet.addView(status)
+        val list = column()
+        val scroll = ScrollView(this).apply {
+            visibility = View.GONE
+            addView(list)
+        }
+        sheet.addView(scroll, LinearLayout.LayoutParams(-1, (frame.height * .55f).toInt()))
+        val more = button("Charger la suite") {}.apply { visibility = View.GONE }
+        sheet.addView(more)
+        var official = library.apiKey.isNotBlank()
+        val catalog = Catalog(library.apiKey)
+        val kind = if (video.explicitShort) "ce Short" else "cette vidéo"
 
-        val key = library.apiKey
-        if (key.isBlank()) {
-            status.text = "Ajoute une clé YouTube Data API pour lire les commentaires dans DigTube."
-            sheet.addView(button("Configurer la clé", glyph = Glyph.SETTINGS) {
-                dialog.dismiss()
-                openSettings(SettingsPage.API)
-            })
-        } else {
-            val catalog = Catalog(key)
-            val list = column()
-            val scroll = ScrollView(this).apply {
-                visibility = View.GONE
-                addView(list)
-            }
-            sheet.addView(scroll, LinearLayout.LayoutParams(-1, (frame.height * .50f).toInt()))
-            val more = button("Charger la suite") {}.apply { visibility = View.GONE }
-            sheet.addView(more)
+        fun fetch(next: Any?): Pair<List<PublicComment>, Any?> =
+            if (official) catalog.publicComments(video.id, next as? String).let { it.items to it.next }
+            else Extraction.comments(video.id, next)
 
-            fun load(next: String?) {
-                status.text = "Chargement des commentaires…"
-                status.visibility = View.VISIBLE
-                more.visibility = View.GONE
-                worker.execute {
-                    val result = runCatching { catalog.publicComments(video.id, next) }
-                    runOnUiThread {
-                        if (!dialog.isShowing || isDestroyed) return@runOnUiThread
-                        result.onSuccess { page ->
-                            page.items.forEach { comment ->
-                                val entry = column().apply { setPadding(0, dp(10), 0, dp(10)) }
-                                if (comment.author.isNotBlank()) entry.addView(label(comment.author, 14, textColor, true))
-                                entry.addView(label(comment.text, 15, textColor))
-                                list.addView(entry)
-                                list.addView(rule())
-                            }
-                            val cursor = page.next?.takeIf { it != next }
-                            val hasComments = list.childCount > 0
-                            scroll.visibility = if (hasComments) View.VISIBLE else View.GONE
-                            status.visibility = if (hasComments || cursor != null) View.GONE else View.VISIBLE
-                            status.text = "Aucun commentaire public."
-                            if (cursor != null) {
-                                more.text = "Charger la suite"
-                                more.visibility = View.VISIBLE
-                                more.setOnClickListener { load(cursor) }
-                            }
-                        }.onFailure { error ->
-                            val disabled = (error as? GoogleHttpFailure)?.reason == "commentsDisabled"
-                            status.text = if (disabled) "Les commentaires sont désactivés pour ce Short."
-                                else "Impossible de charger les commentaires. Vérifie la connexion et ta clé YouTube."
-                            if (!disabled) {
-                                more.text = "Réessayer"
-                                more.visibility = View.VISIBLE
-                                more.setOnClickListener { load(next) }
-                            }
+        fun load(next: Any?) {
+            status.text = "Chargement des commentaires…"
+            status.visibility = View.VISIBLE
+            more.visibility = View.GONE
+            worker.execute {
+                var result = runCatching { fetch(next) }
+                val disabled = { error: Throwable? -> (error as? GoogleHttpFailure)?.reason == "commentsDisabled" ||
+                    error is Extraction.CommentsDisabled }
+                if (result.isFailure && official && next == null && !disabled(result.exceptionOrNull())) {
+                    official = false
+                    result = runCatching { fetch(null) }
+                }
+                runOnUiThread {
+                    if (!dialog.isShowing || isDestroyed) return@runOnUiThread
+                    result.onSuccess { (items, cursor) ->
+                        items.forEach { comment ->
+                            val entry = column().apply { setPadding(0, dp(10), 0, dp(10)) }
+                            val top = row()
+                            if (comment.author.isNotBlank()) top.addView(label(comment.author, 14, textColor, true).apply {
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                            }, LinearLayout.LayoutParams(0, -2, 1f))
+                            if (comment.date.isNotBlank()) top.addView(label(comment.date, 12, muted).apply { setPadding(dp(8), 0, 0, 0) })
+                            entry.addView(top)
+                            entry.addView(label(comment.text, 15, textColor).apply { setPadding(0, dp(3), 0, 0) })
+                            val extras = listOfNotNull(comment.likes?.let { "♥ ${compactCount(it)}" },
+                                comment.replies.takeIf { it > 0 }?.let { countLabel(it.toLong(), "réponse", "réponses") })
+                            if (extras.isNotEmpty()) entry.addView(label(extras.joinToString("   "), 12, muted).apply { setPadding(0, dp(4), 0, 0) })
+                            list.addView(entry)
+                            list.addView(rule())
+                        }
+                        val hasComments = list.childCount > 0
+                        scroll.visibility = if (hasComments) View.VISIBLE else View.GONE
+                        status.visibility = if (hasComments || cursor != null) View.GONE else View.VISIBLE
+                        status.text = "Aucun commentaire public."
+                        if (cursor != null && cursor != next) {
+                            more.text = "Charger la suite"
+                            more.visibility = View.VISIBLE
+                            more.setOnClickListener { load(cursor) }
+                        }
+                    }.onFailure { error ->
+                        val off = disabled(error)
+                        status.text = if (off) "Les commentaires sont désactivés pour $kind."
+                            else "Impossible de charger les commentaires. Vérifie la connexion ou réessaie plus tard."
+                        if (!off) {
+                            more.text = "Réessayer"
+                            more.visibility = View.VISIBLE
+                            more.setOnClickListener { load(next) }
                         }
                     }
                 }
             }
-            dialog.setOnShowListener { load(null) }
         }
+        dialog.setOnShowListener { load(null) }
         sheet.addView(button("Ouvrir sur YouTube", glyph = Glyph.EXTERNAL) { openExternal(videoUri(video)) })
         dialog.setContentView(sheet)
         dialog.window?.apply {
@@ -2800,22 +2935,23 @@ class MainActivity : Activity() {
             background = ripple(surface, 14)
             isFocusable = true
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            setOnClickListener { openExternal(videoUri(video)) }
+            setOnClickListener { showComments(video) }
         }
         box.addView(label("Commentaires", 16, textColor, true))
-        val preview = label("Voir sur YouTube", 14, muted).apply {
+        val preview = label("Toucher pour lire les commentaires", 14, muted).apply {
             setPadding(0, dp(4), 0, 0)
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
         }
         box.addView(preview)
         parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        if (library.apiKey.isNotBlank()) {
-            val catalog = Catalog(library.apiKey)
-            task({ catalog.commentPreview(video.id) }, reportError = false) { comment ->
-                if (comment != null) preview.text = listOf(comment.author, comment.text)
-                    .filter(String::isNotBlank).joinToString(" · ")
-            }
+        val key = library.apiKey
+        task({
+            (if (key.isNotBlank()) runCatching { Catalog(key).commentPreview(video.id) }.getOrNull() else null)
+                ?: Extraction.comments(video.id).first.firstOrNull()
+        }, reportError = false) { comment ->
+            if (comment != null) preview.text = listOf(comment.author, comment.text)
+                .filter(String::isNotBlank).joinToString(" · ")
         }
     }
 
@@ -2907,6 +3043,8 @@ class MainActivity : Activity() {
         shortActions = null
         shortChrome = null
         shortFallback = null
+        shortTick = null
+        shortInfo = null
         playerGesture = false
         playerDrag = null
         updatePictureInPicture()
@@ -4337,6 +4475,7 @@ class MainActivity : Activity() {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
                 (sound.getChildAt(0) as ImageView)
                     .setImageDrawable(GlyphDrawable(if (state.muted) Glyph.MUTED else Glyph.SOUND, textColor))
+                captions.visibility = if (state.captionsAvailable) View.VISIBLE else View.GONE
                 captions.contentDescription = if (state.captions) "Désactiver les sous-titres de l’aperçu" else "Activer les sous-titres de l’aperçu"
                 (captions.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.CAPTIONS, if (state.captions) accent else textColor))
             }
