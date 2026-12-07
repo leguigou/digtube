@@ -194,7 +194,8 @@ internal class FeedPreview(
         selected = next
         handler.removeCallbacks(start)
         stop()
-        if (next != null) handler.postDelayed(start, 2_000)
+        // 1 s immobile sur une vidéo avant de lancer l’aperçu (évite de charger les vidéos qu’on fait défiler).
+        if (next != null) handler.postDelayed(start, 1_000)
     }
 
     private fun visibleCandidate(): Candidate? {

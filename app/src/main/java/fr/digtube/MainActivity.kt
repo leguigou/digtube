@@ -375,7 +375,10 @@ class MainActivity : Activity() {
         }
         when (next) {
             Screen.HOME -> {
-                if (library.tuning.inlinePreviews) feedPreview.attach(scroll, topBar)
+                if (library.tuning.inlinePreviews) {
+                    feedPreview.attach(scroll, topBar)
+                    warmUpWebView()
+                }
                 home()
             }
             Screen.SEARCH -> search(false)
@@ -4616,6 +4619,18 @@ class MainActivity : Activity() {
                 view.alpha = 1f
             }.start()
         }
+    }
+
+    private var webViewWarm = false
+
+    /**
+     * Le tout premier WebView de l’appli charge le moteur Chromium (souvent plus d’une demi-seconde). On le fait une
+     * fois, peu après l’affichage de l’accueil, pour que le premier aperçu ne paie pas ce coût.
+     */
+    private fun warmUpWebView() {
+        if (webViewWarm || library.directPlayback) return
+        webViewWarm = true
+        frame.postDelayed({ if (!isDestroyed) runCatching { WebView(this).destroy() } }, 600)
     }
 
     /** Étiquette courte d’une recommandation ; la raison complète s’affiche d’un appui sur l’étiquette. */
