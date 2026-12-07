@@ -118,7 +118,17 @@ internal class DirectPlayer(
         val target = Math.ceil(index * 1000.0 / fps).toLong()
         exo.seekTo(target.coerceIn(0L, maxOf(0L, exo.duration)))
     }
-    fun seekTo(seconds: Double) { if (!released) exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong()) }
+    fun seekTo(seconds: Double) {
+        if (released) return
+        exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+        exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong())
+    }
+    /** Pendant un glissement sur la barre : saut rapide à l’image clé la plus proche, pour voir défiler la vidéo. */
+    fun scrub(seconds: Double) {
+        if (released) return
+        exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+        exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong())
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var released = false
     private var failed = false

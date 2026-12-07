@@ -883,13 +883,19 @@ class MainActivity : Activity() {
      * d’autres chaînes suivies, des vidéos plus anciennes de tes chaînes et des recherches sur tes sujets
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
-    private fun renderFeed(list: LinearLayout, videos: List<Video>) {
+    private fun renderFeed(list: LinearLayout, source: List<Video>) {
         homeChannelStrip?.let { favouriteStrip(it, home = true) }
         list.removeAllViews()
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
         val seen = feedImpressions
-        val all = videos + discoveryCache.orEmpty() + feedExtra
+        // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
+        val shortLimit = library.shortMaxSeconds.toLong()
+        fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..shortLimit } ?: false) ||
+            video.title.contains("#short", ignoreCase = true)
+        fun classify(list: List<Video>) = list.map { if (!it.explicitShort && likelyShort(it)) it.copy(explicitShort = true) else it }
+        val videos = classify(source)
+        val all = videos + classify(discoveryCache.orEmpty()) + classify(feedExtra)
         val shortIds = all.filter(Video::explicitShort).mapTo(HashSet(), Video::id)
         library.shorts().mapTo(shortIds, Video::id)
         val related = relatedCache.orEmpty()
@@ -2682,26 +2688,16 @@ class MainActivity : Activity() {
         })
         if (directPlayer != null) {
             // Barre de progression du flux direct (le lecteur YouTube affiche la sienne).
-            val timeline = android.widget.SeekBar(this).apply {
-                max = 1000
-                progressTintList = android.content.res.ColorStateList.valueOf(heart)
-                thumbTintList = android.content.res.ColorStateList.valueOf(heart)
-                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x66FFFFFF)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                var dragging = false
-                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) {
-                        if (fromUser && direct === directPlayer) directPlayer.seekTo(directPlayer.duration * value / 1000.0)
-                    }
-                    override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
-                    override fun onStopTrackingTouch(bar: android.widget.SeekBar) { dragging = false }
-                })
-                shortTick = { position, duration ->
-                    if (!dragging && duration > 0) progress = (position / duration * 1000).toInt().coerceIn(0, 1000)
-                    pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
-                }
+            // Barre rouge (comme les aperçus du fil) : plus épaisse au toucher, temps affiché, image qui suit le doigt.
+            val timeline = ScrubBar(this, ::dp, duration = { directPlayer.duration },
+                onScrub = { seconds -> if (direct === directPlayer) directPlayer.scrub(seconds) },
+                onCommit = { seconds -> if (direct === directPlayer) directPlayer.seekTo(seconds) },
+                onDragging = { on -> info.animate().alpha(if (on) 0f else 1f).setDuration(120).start() })
+            shortTick = { position, duration ->
+                timeline.update(position, duration)
+                pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
             }
-            chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(18) })
+            chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(14) })
         }
 
         fun paintChannel() {
@@ -3989,6 +3985,33 @@ class MainActivity : Activity() {
         toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
         toggle("Afficher mes chaînes en haut de l’accueil", library.homeChannels) { library.homeChannels = it; tuning }
         toggle("Vidéos sur toute la largeur (sans coins arrondis)", library.wideVideos) { library.wideVideos = it; tuning }
+        // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
+        fun shortLabel(seconds: Int) = when {
+            seconds == 0 -> "Désactivé"
+            seconds < 60 -> "$seconds s"
+            seconds % 60 == 0 -> "${seconds / 60} min"
+            else -> "${seconds / 60} min ${seconds % 60}"
+        }
+        val shortHead = row().apply { setPadding(0, dp(12), 0, 0) }
+        shortHead.addView(label("Durée maximale d’un Short", 15, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+        val shortAmount = label(shortLabel(library.shortMaxSeconds), 13, accent, true)
+        shortHead.addView(shortAmount)
+        box.addView(shortHead)
+        box.addView(label("Les vidéos de l’accueil plus courtes que ça (ou marquées #shorts) rejoignent les Shorts.", 12, muted))
+        box.addView(android.widget.SeekBar(this).apply {
+            max = 12
+            progress = library.shortMaxSeconds / 15
+            contentDescription = "Durée maximale d’un Short"
+            progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.slider))
+            thumbTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.slider))
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
+                    shortAmount.text = shortLabel(progress * 15)
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) { library.shortMaxSeconds = bar.progress * 15 }
+            })
+        }, LinearLayout.LayoutParams(-1, dp(40)))
         val interests = library.recommender().topInterests(6)
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
@@ -4589,14 +4612,24 @@ class MainActivity : Activity() {
         val copy = column().apply {
             setOnClickListener { openVideo() }
             addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-            addView(label(metadata(video), 13, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0) })
-            if (reason != null) addView(badge(shortReason(reason)).apply {
-                maxLines = 1
-                // Le détail (« Parce que tu as aimé … ») reste accessible d’un appui.
-                isClickable = true
-                contentDescription = reason
-                setOnClickListener { notice(reason, short = true) }
-            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+            // La raison (« Pour toi »…) tient en fin de ligne d’infos, en couleur, au lieu d’une pastille sur sa propre ligne.
+            val meta = android.text.SpannableStringBuilder(metadata(video))
+            if (reason != null) {
+                if (meta.isNotEmpty()) meta.append(" · ")
+                val start = meta.length
+                meta.append("✦ ").append(shortReason(reason))
+                meta.setSpan(android.text.style.ForegroundColorSpan(accent), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                meta.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            addView(label("", 13, muted).apply {
+                text = meta
+                maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0)
+                if (reason != null) {
+                    // Le détail (« Parce que tu as aimé … ») reste accessible d’un appui.
+                    contentDescription = "$meta. $reason"
+                    setOnClickListener { notice(reason, short = true) }
+                }
+            })
         }
         info.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         info.addView(videoHeart(video))
@@ -4806,12 +4839,6 @@ class MainActivity : Activity() {
         else -> "Recommandé"
     }
 
-    private fun badge(text: String) = label(text, 11, accent, true).apply {
-        background = rounded(accentSurface, 8)
-        setPadding(dp(8), dp(3), dp(8), dp(3))
-        setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.SPARK, accent, dp(11)), null, null, null)
-        compoundDrawablePadding = dp(4)
-    }
 
     private fun shortShelfHeader(parent: LinearLayout, title: String, more: (() -> Unit)? = null) {
         val head = row()
@@ -5482,10 +5509,21 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(8))
             elevation = dp(6).toFloat()
         }
-        sheet.addView(label(title, 18, textColor, true).apply {
+        // Titre et bouton fermer (croix dans un cercle) en haut à droite.
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label(title, 18, textColor, true).apply {
             setPadding(dp(12), dp(5), 0, dp(9))
             isAccessibilityHeading = true
-        })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(FrameLayout(this).apply {
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }, null)
+            contentDescription = "Fermer"
+            isFocusable = true
+            addView(icon(Glyph.CLOSE, textColor), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4); bottomMargin = dp(4) })
+        sheet.addView(head, LinearLayout.LayoutParams(-1, -2))
         val list = column()
         options.forEach { (glyph, name, action) ->
             val item = row().apply {
