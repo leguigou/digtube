@@ -1853,7 +1853,8 @@ class MainActivity : Activity() {
         pendingShortAdvance = null
         shortIndex = next
         watch(shortPlaylist[next], watchBack, true)
-        if (session != null && next >= shortPlaylist.size - 4) loadShortPage(session, preferBuffered = true)
+        // La recherche de la suite attend un peu : la bande passante va d’abord au Short qui démarre.
+        if (session != null && next >= shortPlaylist.size - 4) frame.postDelayed({ loadShortPage(session, preferBuffered = true) }, 1500)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -2395,6 +2396,11 @@ class MainActivity : Activity() {
                     },
                     onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
                     mode = DirectPlayer.Mode.SHORT,
+                    // Première image affichée : on prépare les liens des 2 Shorts suivants (pas avant, pour ne pas ralentir celui-ci).
+                    onStarted = {
+                        if (direct === shortPlayer) Extraction.prefetch(shortPlaylist.drop(shortIndex + 1).take(2)
+                            .filter { YouTubeLinks.isVideoId(it.id) }.map(Video::id))
+                    },
                     onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info.likeCount) },
                     onPlayingChanged = { playing -> if (direct === shortPlayer) { playerPaused = !playing; showFrameTools(playing) } })
                 direct = shortPlayer
