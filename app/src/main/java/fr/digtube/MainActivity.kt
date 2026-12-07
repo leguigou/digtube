@@ -115,6 +115,11 @@ class MainActivity : Activity() {
     private var feedExhausted = false
     private val impressedThisSession = HashSet<String>()
     private var feedImpressions: Map<String, Int> = emptyMap()
+    /**
+     * Premières vidéos affichées dans le fil : elles restent en tête quand la découverte ou les vidéos liées arrivent
+     * après coup (sinon la première vidéo changeait sous les yeux quelques secondes après l’ouverture).
+     */
+    private var feedHead: List<String> = emptyList()
     private var onNearBottom: (() -> Unit)? = null
     private var feedPosts: List<Pair<Channel, Post>>? = null
     private var feedPostOwners = emptyList<Channel>()
@@ -502,6 +507,7 @@ class MainActivity : Activity() {
     }
 
     private fun resetFeedStream() {
+        feedHead = emptyList()
         feedShown = FEED_PAGE
         feedExtra.clear()
         feedSources = emptyList()
@@ -898,6 +904,13 @@ class MainActivity : Activity() {
         recommender.rank(feedExtra.filterNot { it.id in shortIds }).forEach { if (known.add(it.id)) stream += it }
         // Le tri par affichages déjà vus peut regrouper une chaîne : on les espace une dernière fois.
         spreadChannels(stream.toList()).let { stream.clear(); stream.addAll(it) }
+        val pinned = feedHead.mapNotNull { id -> stream.firstOrNull { it.id == id } }
+        if (pinned.isNotEmpty()) {
+            stream.removeAll(pinned.toSet())
+            stream.addAll(0, pinned)
+        } else {
+            feedHead = stream.take(4).map(Video::id)
+        }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         val clipIds = clips.mapTo(HashSet(), Video::id)
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
