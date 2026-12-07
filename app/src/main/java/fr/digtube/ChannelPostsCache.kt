@@ -120,7 +120,8 @@ internal class ChannelPostsCache(
 
 internal fun mixChannelPosts(owners: List<Channel>, entries: Map<String, ChannelPostsCache.Entry>): List<Pair<Channel, Post>> {
     val queues = owners.map { owner ->
-        entries[owner.id]?.posts.orEmpty().filter { it.text.isNotBlank() || it.images.isNotEmpty() || it.videoId != null }
+        // Dans le fil, seulement les posts avec des images (les posts texte seuls restent dans l’onglet Posts de la chaîne).
+        entries[owner.id]?.posts.orEmpty().filter { it.images.isNotEmpty() }
             .filter { it.id.isNotBlank() }.take(3).map { owner to it }
     }
     return (0 until (queues.maxOfOrNull { it.size } ?: 0))

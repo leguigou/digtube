@@ -60,7 +60,9 @@ internal object RelatedFeed {
         }
         val watched = library.watched().mapTo(HashSet()) { it.video.id }
         val excluded = watched + library.dislikedIds() + library.liked().map(Video::id) + picked.map { it.video.id }
+        val profile = library.recommender()
         val scores = HashMap<String, Double>()
+        val hits = HashMap<String, Int>()
         val best = HashMap<String, Pair<Double, Seed>>()
         val videos = HashMap<String, Video>()
         lists.forEach { (seed, related) ->
@@ -69,11 +71,14 @@ internal object RelatedFeed {
                 if (video.id in excluded || short || video.channelId in hidden) return@forEachIndexed
                 val points = seed.weight / (1 + rank * .15)
                 scores[video.id] = (scores[video.id] ?: 0.0) + points
+                hits[video.id] = (hits[video.id] ?: 0) + 1
                 videos.putIfAbsent(video.id, video)
                 if (points > (best[video.id]?.first ?: 0.0)) best[video.id] = points to seed
             }
         }
-        return scores.entries.sortedByDescending { it.value }.take(60).map { (id, score) ->
+        // Filtre selon ton profil : une vidéo liée à 3 de tes vidéos ou plus passe quand même (signal fort).
+        return scores.entries.filter { (id, _) -> (hits[id] ?: 0) >= 3 || profile.relevant(videos.getValue(id)) }
+            .sortedByDescending { it.value }.take(60).map { (id, score) ->
             val seed = best.getValue(id).second
             val title = seed.video.title.ifBlank { "une vidéo" }.let { if (it.length > 50) it.take(49) + "…" else it }
             RelatedPick(videos.getValue(id), score, if (seed.liked) "Parce que tu as aimé « $title »" else "Parce que tu as regardé « $title »")

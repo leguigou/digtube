@@ -115,6 +115,11 @@ class MainActivity : Activity() {
     private var feedExhausted = false
     private val impressedThisSession = HashSet<String>()
     private var feedImpressions: Map<String, Int> = emptyMap()
+    /**
+     * Premières vidéos affichées dans le fil : elles restent en tête quand la découverte ou les vidéos liées arrivent
+     * après coup (sinon la première vidéo changeait sous les yeux quelques secondes après l’ouverture).
+     */
+    private var feedHead: List<String> = emptyList()
     private var onNearBottom: (() -> Unit)? = null
     private var feedPosts: List<Pair<Channel, Post>>? = null
     private var feedPostOwners = emptyList<Channel>()
@@ -375,7 +380,10 @@ class MainActivity : Activity() {
         }
         when (next) {
             Screen.HOME -> {
-                if (library.tuning.inlinePreviews) feedPreview.attach(scroll, topBar)
+                if (library.tuning.inlinePreviews) {
+                    feedPreview.attach(scroll, topBar)
+                    warmUpWebView()
+                }
                 home()
             }
             Screen.SEARCH -> search(false)
@@ -499,6 +507,7 @@ class MainActivity : Activity() {
     }
 
     private fun resetFeedStream() {
+        feedHead = emptyList()
         feedShown = FEED_PAGE
         feedExtra.clear()
         feedSources = emptyList()
@@ -847,7 +856,7 @@ class MainActivity : Activity() {
         if (recommender.tuning.discovery == 0 || interests.isEmpty()) return
         discoveryCache = emptyList()
         val catalog = Catalog(library.apiKey)
-        task({ catalog.discover(interests) }, reportError = false) { found ->
+        task({ catalog.discover(interests).filter(recommender::relevant) }, reportError = false) { found ->
             discoveryCache = found
             found.forEach { knownVideos.put(it.id, it) }
             feedCache?.let { renderFeed(shelf, it) }
@@ -895,6 +904,13 @@ class MainActivity : Activity() {
         recommender.rank(feedExtra.filterNot { it.id in shortIds }).forEach { if (known.add(it.id)) stream += it }
         // Le tri par affichages déjà vus peut regrouper une chaîne : on les espace une dernière fois.
         spreadChannels(stream.toList()).let { stream.clear(); stream.addAll(it) }
+        val pinned = feedHead.mapNotNull { id -> stream.firstOrNull { it.id == id } }
+        if (pinned.isNotEmpty()) {
+            stream.removeAll(pinned.toSet())
+            stream.addAll(0, pinned)
+        } else {
+            feedHead = stream.take(4).map(Video::id)
+        }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         val clipIds = clips.mapTo(HashSet(), Video::id)
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
@@ -2098,7 +2114,17 @@ class MainActivity : Activity() {
             val skip = HashSet(excluded).apply { addAll(suggestedChannels.map { it.profile.id }) }
             show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
             worker.execute {
-                val result = runCatching { catalog.discoverChannels(interests, cursor, skip) }
+                val profile = library.recommender()
+                val result = runCatching {
+                    // Même filtre que le fil : au moins une vidéo trouvée doit correspondre à tes centres d’intérêt.
+                    catalog.discoverChannels(interests, cursor, skip).let { page ->
+                        page.copy(items = page.items.filter { lead ->
+                            lead.titles.isEmpty() || lead.titles.any { title ->
+                                profile.relevant(Video(id = "", title = title, channel = lead.profile.name, channelId = lead.profile.id))
+                            }
+                        })
+                    }
+                }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     channelDiscoveryBusy = false
@@ -3876,6 +3902,13 @@ class MainActivity : Activity() {
             relatedCache = null
             tuning.copy(related = it)
         }
+        slider("Filtre des chaînes inconnues", "Écarte les vidéos de chaînes que tu ne suis pas quand leur sujet ne " +
+            "correspond pas à tes centres d’intérêt (J’aime, historique). Plus c’est haut, plus c’est strict. 0 = aucun filtre.",
+            tuning.relevance) {
+            relatedCache = null
+            discoveryCache = null
+            tuning.copy(relevance = it)
+        }
         slider("Découverte", "Part de chaînes que tu ne connais pas encore (recherche avec la clé API).", tuning.discovery) {
             discoveryCache = null
             tuning.copy(discovery = it)
@@ -4531,8 +4564,38 @@ class MainActivity : Activity() {
         controls.addView(sound, LinearLayout.LayoutParams(dp(40), dp(40)))
         controls.addView(captions, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(6) })
         cover.addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
-        feedPreview.register(cover, video) { state ->
+        // Barre de progression rouge collée au bas de la vidéo, avec un point qu’on peut faire glisser.
+        val red = 0xFFFF0033.toInt()
+        var dragging = false
+        val timeline = android.widget.SeekBar(this).apply {
+            max = 1000
+            visibility = View.GONE
+            splitTrack = false
+            progressTintList = android.content.res.ColorStateList.valueOf(red)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x66FFFFFF)
+            thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(red); setSize(dp(12), dp(12)) }
+            thumbOffset = dp(6)
+            setPadding(0, 0, 0, 0)
+            minimumHeight = dp(3)
+            maxHeight = dp(3)
+            contentDescription = "Position dans l’aperçu"
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) = Unit
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
+                    dragging = false
+                    feedPreview.seek(cover, bar.progress / 1000.0)
+                }
+            })
+        }
+        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(14), Gravity.BOTTOM).apply { bottomMargin = -dp(5) })
+        val showProgress = { position: Double, duration: Double ->
+            if (!dragging) timeline.progress = (position / duration * 1000).toInt().coerceIn(0, 1000)
+        }
+        feedPreview.register(cover, video, renderProgress = showProgress) { state ->
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
+            timeline.visibility = if (state == null) View.GONE else View.VISIBLE
+            if (state == null) timeline.progress = 0
             if (state != null) {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
                 (sound.getChildAt(0) as ImageView)
@@ -4616,6 +4679,18 @@ class MainActivity : Activity() {
                 view.alpha = 1f
             }.start()
         }
+    }
+
+    private var webViewWarm = false
+
+    /**
+     * Le tout premier WebView de l’appli charge le moteur Chromium (souvent plus d’une demi-seconde). On le fait une
+     * fois, peu après l’affichage de l’accueil, pour que le premier aperçu ne paie pas ce coût.
+     */
+    private fun warmUpWebView() {
+        if (webViewWarm || library.directPlayback) return
+        webViewWarm = true
+        frame.postDelayed({ if (!isDestroyed) runCatching { WebView(this).destroy() } }, 600)
     }
 
     /** Étiquette courte d’une recommandation ; la raison complète s’affiche d’un appui sur l’étiquette. */
