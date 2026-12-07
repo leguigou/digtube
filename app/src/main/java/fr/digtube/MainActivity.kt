@@ -705,7 +705,7 @@ class MainActivity : Activity() {
         loadFeedPosts()
         homeChannelStrip = column().also {
             body.addView(it)
-            favouriteStrip(it)
+            favouriteStrip(it, home = true)
         }
         val shelf = column()
         body.addView(shelf)
@@ -720,6 +720,29 @@ class MainActivity : Activity() {
         }
         loadDiscovery(shelf)
         loadRelated(shelf)
+    }
+
+    /** Pastilles grises de la taille exacte de la bande des chaînes, le temps de connaître l’ordre. */
+    private fun stripPlaceholder(count: Int): View {
+        val strip = row().apply { setPadding(0, dp(2), 0, dp(8)); gravity = Gravity.TOP }
+        repeat(count) {
+            strip.addView(column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), 0, dp(4), 0)
+                addView(View(context).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
+                }, LinearLayout.LayoutParams(dp(50), dp(50)))
+                addView(View(context).apply { background = rounded(surface, 4) },
+                    LinearLayout.LayoutParams(dp(40), dp(9)).apply { topMargin = dp(6); bottomMargin = dp(2) })
+            }, LinearLayout.LayoutParams(dp(66), -2))
+        }
+        return android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isEnabled = false
+            contentDescription = "Chargement des chaînes"
+            addView(strip)
+            alpha = .7f
+        }
     }
 
     /** Va chercher les vidéos liées à tes J’aime et à ton historique (lecture de youtube.com, en arrière-plan). */
@@ -739,12 +762,25 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    /** Ligne horizontale des chaînes aimées et suivies, avec leur image de profil. */
-    private fun favouriteStrip(parent: LinearLayout) {
+    /**
+     * Ligne horizontale des chaînes aimées et suivies, avec leur image de profil, de la plus récente publication
+     * (vidéo ou Short) à la plus ancienne. Accueil ([home]) : l’ordre n’est calculé qu’une fois le fil reçu, à partir
+     * du fil lui-même ; en attendant, des pastilles grises gardent la place (plus de réordonnancement visible).
+     */
+    private fun favouriteStrip(parent: LinearLayout, home: Boolean = false) {
         val liked = library.likedChannels().map { Channel(it.id, it.name) }
         val all = (liked + library.channels()).distinctBy(Channel::id)
-        val videos = sequenceOf(feedCache.orEmpty(), feedExtra, discoveryCache.orEmpty(), knownVideos.snapshot().values)
-            .flatMap { it.asSequence() }
+        val feed = feedCache
+        if (home && feed == null) {
+            if (all.isNotEmpty() && parent.tag != "placeholder") {
+                parent.tag = "placeholder"
+                parent.removeAllViews()
+                parent.addView(stripPlaceholder(minOf(all.size + 1, 8)))
+            }
+            return
+        }
+        val videos = if (home) feed.orEmpty().asSequence()
+            else sequenceOf(feedCache.orEmpty(), feedExtra, discoveryCache.orEmpty(), knownVideos.snapshot().values).flatMap { it.asSequence() }
         val channels = channelsByLatestUpload(all, videos).take(30)
         if (parent.tag == channels) return
         parent.tag = channels
@@ -828,7 +864,7 @@ class MainActivity : Activity() {
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
     private fun renderFeed(list: LinearLayout, videos: List<Video>) {
-        homeChannelStrip?.let(::favouriteStrip)
+        homeChannelStrip?.let { favouriteStrip(it, home = true) }
         list.removeAllViews()
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
@@ -1043,7 +1079,6 @@ class MainActivity : Activity() {
                     batch.forEach { knownVideos.put(it.id, it); known += it.id }
                     feedExtra += batch
                     feedExtra += newClips
-                    if (list.isAttachedToWindow) homeChannelStrip?.let(::favouriteStrip)
                     stream += spreadChannels(batch, before = stream)
                     loading = false
                     footer.removeAllViews()
