@@ -56,7 +56,9 @@ internal class DirectPlayer(
     /** Première image affichée. */
     private val onStarted: () -> Unit = {},
     private val onInfo: (StreamInfo) -> Unit = {},
-    private val onEnded: () -> Unit = {}
+    private val onEnded: () -> Unit = {},
+    /** Lecture ou pause (outils image par image, geste de glissement). */
+    private val onPlayingChanged: (Boolean) -> Unit = {}
 ) {
     enum class Mode { WATCH, SHORT, PREVIEW }
 
@@ -98,6 +100,15 @@ internal class DirectPlayer(
                 .setPreferredTextLanguage(captionsLanguage)
                 .build()
         }
+    /** Image par image : met en pause et avance (ou recule) d’autant d’images, au plus juste (recherche exacte). */
+    fun step(frames: Int) {
+        if (released || frames == 0) return
+        exo.pause()
+        exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+        val fps = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
+        val target = exo.currentPosition + Math.round(frames * 1000.0 / fps)
+        exo.seekTo(target.coerceIn(0L, maxOf(0L, exo.duration)))
+    }
     fun seekTo(seconds: Double) { if (!released) exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong()) }
     private val handler = Handler(Looper.getMainLooper())
     private var released = false
@@ -124,7 +135,10 @@ internal class DirectPlayer(
     init {
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) = fail("Lecture directe impossible (${error.errorCodeName}).")
-            override fun onIsPlayingChanged(isPlaying: Boolean) { a.updatePictureInPicture() }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                a.updatePictureInPicture()
+                if (!released) onPlayingChanged(isPlaying)
+            }
             override fun onRenderedFirstFrame() { if (!released) onStarted() }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !released) onEnded() }
             override fun onVideoSizeChanged(size: VideoSize) {

@@ -188,6 +188,10 @@ class MainActivity : Activity() {
     private var shortFallback: View? = null
     /** Lecteur Short en flux direct : position/durée toutes les secondes et nombre de J’aime YouTube. */
     private var shortTick: ((Double, Double) -> Unit)? = null
+    /** Affiche (pause) ou cache (lecture) la barre image par image du lecteur direct. */
+    private var showFrameTools: (Boolean) -> Unit = {}
+    /** Images déjà parcourues pendant le glissement en cours (lecteur direct). */
+    private var framesStepped = 0
     private var shortInfo: ((Long) -> Unit)? = null
     /** Vidéo pour laquelle le flux direct a échoué : on la relit avec le lecteur YouTube intégré. */
     private var directRefused: String? = null
@@ -1836,7 +1840,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        val web: View? = direct?.view?.takeIf { screen == Screen.SHORT_PLAYER } ?: player
+        val web: View? = direct?.view ?: player
         if (fullscreen != null || web == null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1856,6 +1860,7 @@ class MainActivity : Activity() {
                 seekGesture = playerGesture && playerPaused && x >= dp(24) &&
                     x <= web.width - dp(24) && y < web.height - dp(timelineClearance)
                 playerDrag = null
+                framesStepped = 0
             }
             MotionEvent.ACTION_MOVE -> if (playerGesture) {
                 val dx = abs(event.rawX - touchX)
@@ -1871,6 +1876,15 @@ class MainActivity : Activity() {
                         cancel.action = MotionEvent.ACTION_CANCEL
                         super.dispatchTouchEvent(cancel)
                         cancel.recycle()
+                    }
+                }
+                // Lecteur direct : chaque 14 dp de glissement = une image (vers la gauche : avancer, vers la droite : reculer).
+                val stepper = direct
+                if (playerDrag == PlayerDrag.SEEK && stepper != null) {
+                    val target = ((touchX - event.rawX) / dp(14)).toInt()
+                    if (target != framesStepped) {
+                        stepper.step(target - framesStepped)
+                        framesStepped = target
                     }
                 }
                 if (playerDrag != null) return true
@@ -1889,6 +1903,7 @@ class MainActivity : Activity() {
                 playerDrag = null
                 when (drag) {
                     PlayerDrag.SEEK -> {
+                        if (direct != null) return true
                         val dx = event.rawX - touchX
                         if (playerPaused && abs(dx) >= dp(38)) seekPausedVideo(if (dx < 0) .25 else -.25)
                         return true
@@ -2361,9 +2376,12 @@ class MainActivity : Activity() {
                     },
                     onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
                     mode = DirectPlayer.Mode.SHORT,
-                    onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info.likeCount) })
+                    onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info.likeCount) },
+                    onPlayingChanged = { playing -> if (direct === shortPlayer) { playerPaused = !playing; showFrameTools(playing) } })
                 direct = shortPlayer
                 showShortPlayer(shortPlayer.view, null, video)
+                // Short : la barre va dans le calque d’interface, au-dessus de la zone d’appui pause / lecture.
+                showFrameTools = frameTools(shortPlayer, video, dp(72), shortChrome as? FrameLayout ?: shortPlayer.view)
                 shortPlayer.start()
                 return
             }
@@ -2399,8 +2417,10 @@ class MainActivity : Activity() {
                     }
                 },
                 onTick = { signal -> if (direct === directPlayer && (inForeground || isInPictureInPictureMode)) acceptPlayback(signal) },
-                onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) })
+                onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
+                onPlayingChanged = { playing -> if (direct === directPlayer) { playerPaused = !playing; showFrameTools(playing) } })
             direct = directPlayer
+            showFrameTools = frameTools(directPlayer, video, dp(8))
             directPlayer.view.setFullscreenButtonClickListener { full -> setDirectFullscreen(full) }
             viewport.addView(directPlayer.view, FrameLayout.LayoutParams(-1, -1))
             directPlayer.start()
@@ -2792,8 +2812,10 @@ class MainActivity : Activity() {
         val area = android.graphics.Rect(position[0], position[1], position[0] + web.width, position[1] + web.height)
         // Flux direct : l’image vit dans une SurfaceView, qu’on copie directement (la fenêtre ne la contient pas).
         val videoSurface = (web as? androidx.media3.ui.PlayerView)?.videoSurfaceView as? android.view.SurfaceView
-        val bitmap = android.graphics.Bitmap.createBitmap(videoSurface?.width?.takeIf { it > 0 } ?: web.width,
-            videoSurface?.height?.takeIf { it > 0 } ?: web.height, android.graphics.Bitmap.Config.ARGB_8888)
+        // Flux direct : capture à la définition réelle de la vidéo (pas à la taille de l’écran).
+        val native = (web as? androidx.media3.ui.PlayerView)?.player?.videoSize?.takeIf { it.width > 0 && it.height > 0 }
+        val bitmap = android.graphics.Bitmap.createBitmap(native?.width ?: videoSurface?.width?.takeIf { it > 0 } ?: web.width,
+            native?.height ?: videoSurface?.height?.takeIf { it > 0 } ?: web.height, android.graphics.Bitmap.Config.ARGB_8888)
         runCatching {
             val copied = android.view.PixelCopy.OnPixelCopyFinishedListener { result ->
                 restoreControls()
@@ -2805,7 +2827,7 @@ class MainActivity : Activity() {
                     notice("Image noire : ce téléphone ne permet pas de capturer la vidéo depuis l’appli.")
                 } else {
                     images.execute {
-                        val saved = runCatching { savePicture(bitmap, "DigTube-short-${video.id}-${System.currentTimeMillis()}.png") }
+                        val saved = runCatching { savePicture(bitmap, "DigTube-${video.id}-${System.currentTimeMillis()}.png") }
                         bitmap.recycle()
                         runOnUiThread {
                             notice(if (saved.isSuccess) "Capture enregistrée dans Images/DigTube." else "La capture n’a pas pu être enregistrée.")
@@ -3131,6 +3153,7 @@ class MainActivity : Activity() {
         shortFallback = null
         shortTick = null
         shortInfo = null
+        showFrameTools = {}
         playerGesture = false
         playerDrag = null
         updatePictureInPicture()
@@ -4564,38 +4587,46 @@ class MainActivity : Activity() {
         controls.addView(sound, LinearLayout.LayoutParams(dp(40), dp(40)))
         controls.addView(captions, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(6) })
         cover.addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
-        // Barre de progression rouge collée au bas de la vidéo, avec un point qu’on peut faire glisser.
+        // Barre de progression rouge dessinée à la main dans le bas de la vidéo (pas de SeekBar :
+        // son rendu dépend du thème et pouvait rester invisible). Zone tactile plus haute que le trait.
         val red = 0xFFFF0033.toInt()
         var dragging = false
-        val timeline = android.widget.SeekBar(this).apply {
-            max = 1000
-            visibility = View.GONE
-            splitTrack = false
-            progressTintList = android.content.res.ColorStateList.valueOf(red)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x66FFFFFF)
-            thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(red); setSize(dp(12), dp(12)) }
-            thumbOffset = dp(6)
-            setPadding(0, 0, 0, 0)
-            minimumHeight = dp(3)
-            maxHeight = dp(3)
-            contentDescription = "Position dans l’aperçu"
-            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) = Unit
-                override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
-                override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
-                    dragging = false
-                    feedPreview.seek(cover, bar.progress / 1000.0)
+        var fraction = 0f
+        val track = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFFFFF }
+        val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = red }
+        val timeline = object : View(this) {
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val line = dp(if (dragging) 5 else 3).toFloat()
+                val bottom = height.toFloat()
+                canvas.drawRect(0f, bottom - line, width.toFloat(), bottom, track)
+                val x = width * fraction
+                canvas.drawRect(0f, bottom - line, x, bottom, fill)
+                val radius = dp(if (dragging) 8 else 5).toFloat()
+                canvas.drawCircle(x.coerceIn(radius, width - radius), bottom - line / 2f, radius, fill)
+            }
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+                fun at() { fraction = (event.x / width.coerceAtLeast(1)).coerceIn(0f, 1f); invalidate() }
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); dragging = true; at() }
+                    android.view.MotionEvent.ACTION_MOVE -> at()
+                    android.view.MotionEvent.ACTION_UP -> { at(); dragging = false; invalidate(); feedPreview.seek(cover, fraction.toDouble()) }
+                    android.view.MotionEvent.ACTION_CANCEL -> { dragging = false; invalidate() }
                 }
-            })
+                return true
+            }
+        }.apply {
+            visibility = View.GONE
+            contentDescription = "Position dans l’aperçu"
         }
-        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(14), Gravity.BOTTOM).apply { bottomMargin = -dp(5) })
+        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(22), Gravity.BOTTOM))
         val showProgress = { position: Double, duration: Double ->
-            if (!dragging) timeline.progress = (position / duration * 1000).toInt().coerceIn(0, 1000)
+            if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
         feedPreview.register(cover, video, renderProgress = showProgress) { state ->
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
-            if (state == null) timeline.progress = 0
+            if (state == null) fraction = 0f
+            timeline.bringToFront()
             if (state != null) {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
                 (sound.getChildAt(0) as ImageView)
@@ -4691,6 +4722,26 @@ class MainActivity : Activity() {
         if (webViewWarm || library.directPlayback) return
         webViewWarm = true
         frame.postDelayed({ if (!isDestroyed) runCatching { WebView(this).destroy() } }, 600)
+    }
+
+    /**
+     * Barre « image par image » du lecteur direct, visible à la pause : image précédente, capture sans interface,
+     * image suivante. Placée dans la vue du lecteur : elle suit le plein écran, en portrait comme en paysage.
+     */
+    private fun frameTools(player: DirectPlayer, video: Video, top: Int, host: FrameLayout = player.view): (Boolean) -> Unit {
+        val bar = row().apply {
+            background = rounded(0x99000000.toInt(), 26)
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            visibility = View.GONE
+        }
+        fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }
+        bar.addView(tool(Glyph.BACK, "Image précédente") { player.step(-1) })
+        bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video) {} })
+        bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
+        host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })
+        return { playing ->
+            bar.visibility = if (playing || isInPictureInPictureMode || player.duration <= 0) View.GONE else View.VISIBLE
+        }
     }
 
     /** Étiquette courte d’une recommandation ; la raison complète s’affiche d’un appui sur l’étiquette. */
@@ -4877,7 +4928,14 @@ class MainActivity : Activity() {
                 },
                 Triple(Glyph.SHARE, "Partager") { share(video) },
                 Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
-            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.CLOSE, "Masquer la chaîne ${video.channel.ifBlank { "" }}".trim()) {
+            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PLUS, "Suivre la chaîne ${video.channel}".trim()) {
+                // Chaîne ni suivie ni aimée : on peut s’y abonner (localement) sans quitter le fil.
+                library.follow(Channel(video.channelId, video.channel.ifBlank { video.channelId }))
+                notice("Tu suis maintenant ${video.channel.ifBlank { "cette chaîne" }}.", short = true)
+            }.takeIf {
+                YouTubeLinks.isChannelId(video.channelId) && library.channels().none { it.id == video.channelId } &&
+                    !library.isChannelLiked(video.channelId)
+            }) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.CLOSE, "Masquer la chaîne ${video.channel.ifBlank { "" }}".trim()) {
                 val channel = Channel(video.channelId, video.channel.ifBlank { video.channelId })
                 fun hide() {
                     library.hideChannel(channel)
