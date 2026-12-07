@@ -883,13 +883,18 @@ class MainActivity : Activity() {
      * d’autres chaînes suivies, des vidéos plus anciennes de tes chaînes et des recherches sur tes sujets
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
-    private fun renderFeed(list: LinearLayout, videos: List<Video>) {
+    private fun renderFeed(list: LinearLayout, source: List<Video>) {
         homeChannelStrip?.let { favouriteStrip(it, home = true) }
         list.removeAllViews()
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
         val seen = feedImpressions
-        val all = videos + discoveryCache.orEmpty() + feedExtra
+        // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
+        fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..60L } ?: false) ||
+            video.title.contains("#short", ignoreCase = true)
+        fun classify(list: List<Video>) = list.map { if (!it.explicitShort && likelyShort(it)) it.copy(explicitShort = true) else it }
+        val videos = classify(source)
+        val all = videos + classify(discoveryCache.orEmpty()) + classify(feedExtra)
         val shortIds = all.filter(Video::explicitShort).mapTo(HashSet(), Video::id)
         library.shorts().mapTo(shortIds, Video::id)
         val related = relatedCache.orEmpty()
@@ -4589,14 +4594,24 @@ class MainActivity : Activity() {
         val copy = column().apply {
             setOnClickListener { openVideo() }
             addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-            addView(label(metadata(video), 13, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0) })
-            if (reason != null) addView(badge(shortReason(reason)).apply {
-                maxLines = 1
-                // Le détail (« Parce que tu as aimé … ») reste accessible d’un appui.
-                isClickable = true
-                contentDescription = reason
-                setOnClickListener { notice(reason, short = true) }
-            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+            // La raison (« Pour toi »…) tient en fin de ligne d’infos, en couleur, au lieu d’une pastille sur sa propre ligne.
+            val meta = android.text.SpannableStringBuilder(metadata(video))
+            if (reason != null) {
+                if (meta.isNotEmpty()) meta.append(" · ")
+                val start = meta.length
+                meta.append("✦ ").append(shortReason(reason))
+                meta.setSpan(android.text.style.ForegroundColorSpan(accent), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                meta.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            addView(label("", 13, muted).apply {
+                text = meta
+                maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0)
+                if (reason != null) {
+                    // Le détail (« Parce que tu as aimé … ») reste accessible d’un appui.
+                    contentDescription = "$meta. $reason"
+                    setOnClickListener { notice(reason, short = true) }
+                }
+            })
         }
         info.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         info.addView(videoHeart(video))
@@ -4806,12 +4821,6 @@ class MainActivity : Activity() {
         else -> "Recommandé"
     }
 
-    private fun badge(text: String) = label(text, 11, accent, true).apply {
-        background = rounded(accentSurface, 8)
-        setPadding(dp(8), dp(3), dp(8), dp(3))
-        setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.SPARK, accent, dp(11)), null, null, null)
-        compoundDrawablePadding = dp(4)
-    }
 
     private fun shortShelfHeader(parent: LinearLayout, title: String, more: (() -> Unit)? = null) {
         val head = row()
