@@ -38,8 +38,13 @@ internal class ImageStore(context: Context) {
     fun read(kind: ImageKind, url: String): Bitmap? {
         val file = File(dir(kind), name(url))
         if (!file.isFile) return null
-        return BitmapFactory.decodeFile(file.path)?.also { file.setLastModified(System.currentTimeMillis()) }
+        return BitmapFactory.decodeFile(file.path, decodeOptions(kind))?.also { file.setLastModified(System.currentTimeMillis()) }
             ?: run { file.delete(); null }
+    }
+
+    /** Miniatures (JPEG, sans transparence) en 16 bits : deux fois moins de mémoire, différence invisible. */
+    fun decodeOptions(kind: ImageKind) = BitmapFactory.Options().apply {
+        if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
     }
 
     fun write(kind: ImageKind, url: String, bytes: ByteArray) {

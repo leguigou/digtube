@@ -497,6 +497,7 @@ class MainActivity : Activity() {
         scroll.setOnScrollChangeListener { _, _, y, _, oldY ->
             val dy = y - oldY
             recordVisibleShorts()
+            trimImages()
             if (dy > 0) checkNearBottom()
             bar.elevation = if (y > dp(4)) dp(3).toFloat() else 0f
             when {
@@ -1542,8 +1543,12 @@ class MainActivity : Activity() {
         val grid = column().also(body::addView)
         val status = column().also(body::addView)
         var displayed = 0
+        val columns = if (resources.configuration.screenWidthDp >= 720) 4 else 2
         fun render() {
-            val next = session.items.drop(displayed)
+            // Seulement des rangées complètes tant que la suite peut arriver : le reste attend le lot suivant (plus de trou).
+            val waiting = session.items.drop(displayed)
+            val complete = session.failure == null && (session.loading || session.hasMore)
+            val next = if (complete) waiting.take(waiting.size / columns * columns) else waiting
             val offset = displayed
             displayed += next.size
             if (next.isNotEmpty()) {
@@ -5100,12 +5105,13 @@ class MainActivity : Activity() {
 
     internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url)) {
         if (!url.startsWith("https://")) return
+        imageWindow[image] = url to kind
         val existing = thumbnails.get(url)
         if (existing != null) { image.setImageBitmap(existing); return }
         images.execute {
             // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
             val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { imageStore.write(kind, url, bytes) }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, imageStore.decodeOptions(kind))?.also { imageStore.write(kind, url, bytes) }
             }
             bitmap?.let { bitmap ->
                 thumbnails.put(url, bitmap)
@@ -5116,6 +5122,44 @@ class MainActivity : Activity() {
                         image.animate().alpha(1f).setDuration(180).start()
                     }
                 }
+            }
+        }
+    }
+
+    // ---------- Fenêtre d’images : seules les images proches de l’écran gardent leur bitmap
+
+    /** Toutes les images chargées (références faibles) avec leur adresse, pour pouvoir les vider puis les recharger. */
+    private val imageWindow = java.util.WeakHashMap<ImageView, Pair<String, ImageKind>>()
+    private val releasedImages = java.util.WeakHashMap<ImageView, Boolean>()
+    private var lastTrim = 0L
+
+    /**
+     * Comme Instagram ou TikTok : en défilant, les images à plus de 3 écrans sont vidées (la mémoire est rendue),
+     * celles qui reviennent à moins de 1,5 écran sont rechargées depuis le cache (mémoire puis disque, sans réseau).
+     * Les cartes restent en place : la page ne saute pas.
+     */
+    private fun trimImages(force: Boolean = false) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!force && now - lastTrim < 180) return
+        lastTrim = now
+        val screenHeight = resources.displayMetrics.heightPixels
+        val position = IntArray(2)
+        imageWindow.entries.toList().forEach { (image, source) ->
+            if (!image.isAttachedToWindow || image.height == 0) return@forEach
+            image.getLocationOnScreen(position)
+            val top = position[1]
+            val bottom = top + image.height
+            val distance = when {
+                bottom < 0 -> -bottom
+                top > screenHeight -> top - screenHeight
+                else -> 0
+            }
+            if (distance > screenHeight * 3 && image.drawable != null && releasedImages[image] != true) {
+                image.animate().cancel()
+                image.setImageDrawable(null)
+                releasedImages[image] = true
+            } else if (distance < screenHeight * 3 / 2 && releasedImages.remove(image) == true) {
+                loadImage(source.first, image, source.second)
             }
         }
     }
