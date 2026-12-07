@@ -4611,8 +4611,14 @@ class MainActivity : Activity() {
             // Les conteneurs entre la carte et la page ne doivent pas rogner le débord.
             item.clipChildren = false
             item.post {
+                // Jusqu’à la page comprise : ni rognage des enfants, ni rognage aux marges intérieures (padding de 16 dp).
                 var parent = item.parent
-                while (parent is android.view.ViewGroup && parent !== body) { parent.clipChildren = false; parent = parent.parent }
+                while (parent is android.view.ViewGroup) {
+                    parent.clipChildren = false
+                    parent.clipToPadding = false
+                    if (parent === body) break
+                    parent = parent.parent
+                }
             }
         }
         if (previews) previewControls(cover, video)
