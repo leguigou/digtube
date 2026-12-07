@@ -76,6 +76,10 @@ class MainActivity : Activity() {
     internal val onAccent get() = getColor(R.color.on_accent)
     internal val accentSurface get() = getColor(R.color.accent_surface)
     internal val line get() = getColor(R.color.line)
+    /** Prénom du compte Google connecté (nom de sa chaîne), pour saluer dans l’assistant. */
+    internal val firstName: String?
+        get() = if (::account.isInitialized) account.profile?.channels?.firstOrNull()?.name?.trim()
+            ?.substringBefore(' ')?.takeIf { it.length in 2..20 } else null
 
     private val worker = Executors.newSingleThreadExecutor()
     private val shortWorker = Executors.newSingleThreadExecutor()
