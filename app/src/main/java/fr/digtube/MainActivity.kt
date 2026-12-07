@@ -1148,7 +1148,7 @@ class MainActivity : Activity() {
     internal fun find(raw: String, short: Boolean, more: Boolean) {
         val term = raw.trim()
         if (term.isBlank()) return
-        if (!short) YouTubeLinks.video(term)?.let { watch(it, Screen.SEARCH); return }
+        if (!short) YouTubeLinks.video(term, bare = false)?.let { watch(it, Screen.SEARCH); return }
         val old = if (short) shortResults else searchResults
         val catalog = Catalog(library.apiKey)
         if (!short && !more) {
@@ -1424,7 +1424,7 @@ class MainActivity : Activity() {
                 clear.visibility = if (term.isEmpty()) View.GONE else View.VISIBLE
                 val token = ++suggestToken
                 suggestHandler.removeCallbacksAndMessages(null)
-                if (term.isBlank() || YouTubeLinks.video(term) != null) { panel.visibility = View.GONE; return }
+                if (term.isBlank() || YouTubeLinks.video(term, bare = false) != null) { panel.visibility = View.GONE; return }
                 render(term, local(term))
                 // Petit délai pour ne pas interroger le service à chaque lettre.
                 suggestHandler.postDelayed({
