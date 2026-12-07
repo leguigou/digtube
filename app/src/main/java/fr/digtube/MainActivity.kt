@@ -4587,38 +4587,46 @@ class MainActivity : Activity() {
         controls.addView(sound, LinearLayout.LayoutParams(dp(40), dp(40)))
         controls.addView(captions, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(6) })
         cover.addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
-        // Barre de progression rouge collée au bas de la vidéo, avec un point qu’on peut faire glisser.
+        // Barre de progression rouge dessinée à la main dans le bas de la vidéo (pas de SeekBar :
+        // son rendu dépend du thème et pouvait rester invisible). Zone tactile plus haute que le trait.
         val red = 0xFFFF0033.toInt()
         var dragging = false
-        val timeline = android.widget.SeekBar(this).apply {
-            max = 1000
-            visibility = View.GONE
-            splitTrack = false
-            progressTintList = android.content.res.ColorStateList.valueOf(red)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x66FFFFFF)
-            thumb = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(red); setSize(dp(12), dp(12)) }
-            thumbOffset = dp(6)
-            setPadding(0, 0, 0, 0)
-            minimumHeight = dp(3)
-            maxHeight = dp(3)
-            contentDescription = "Position dans l’aperçu"
-            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) = Unit
-                override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
-                override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
-                    dragging = false
-                    feedPreview.seek(cover, bar.progress / 1000.0)
+        var fraction = 0f
+        val track = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFFFFF }
+        val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = red }
+        val timeline = object : View(this) {
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                val line = dp(if (dragging) 5 else 3).toFloat()
+                val bottom = height.toFloat()
+                canvas.drawRect(0f, bottom - line, width.toFloat(), bottom, track)
+                val x = width * fraction
+                canvas.drawRect(0f, bottom - line, x, bottom, fill)
+                val radius = dp(if (dragging) 8 else 5).toFloat()
+                canvas.drawCircle(x.coerceIn(radius, width - radius), bottom - line / 2f, radius, fill)
+            }
+            override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+                fun at() { fraction = (event.x / width.coerceAtLeast(1)).coerceIn(0f, 1f); invalidate() }
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); dragging = true; at() }
+                    android.view.MotionEvent.ACTION_MOVE -> at()
+                    android.view.MotionEvent.ACTION_UP -> { at(); dragging = false; invalidate(); feedPreview.seek(cover, fraction.toDouble()) }
+                    android.view.MotionEvent.ACTION_CANCEL -> { dragging = false; invalidate() }
                 }
-            })
+                return true
+            }
+        }.apply {
+            visibility = View.GONE
+            contentDescription = "Position dans l’aperçu"
         }
-        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(14), Gravity.BOTTOM).apply { bottomMargin = -dp(5) })
+        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(22), Gravity.BOTTOM))
         val showProgress = { position: Double, duration: Double ->
-            if (!dragging) timeline.progress = (position / duration * 1000).toInt().coerceIn(0, 1000)
+            if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
         feedPreview.register(cover, video, renderProgress = showProgress) { state ->
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
-            if (state == null) timeline.progress = 0
+            if (state == null) fraction = 0f
+            timeline.bringToFront()
             if (state != null) {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
                 (sound.getChildAt(0) as ImageView)
