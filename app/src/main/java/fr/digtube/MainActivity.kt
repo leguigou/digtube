@@ -703,10 +703,10 @@ class MainActivity : Activity() {
     private fun home() {
         // Pas de titre : le fil commence directement par la bande des chaînes (tirer vers le bas pour actualiser).
         loadFeedPosts()
-        homeChannelStrip = column().also {
+        homeChannelStrip = if (library.homeChannels) column().also {
             body.addView(it)
             favouriteStrip(it, home = true)
-        }
+        } else null
         val shelf = column()
         body.addView(shelf)
         val cached = feedCache
@@ -3914,6 +3914,7 @@ class MainActivity : Activity() {
         toggle("Masquer les vidéos déjà aimées", tuning.hideLiked) { tuning.copy(hideLiked = it) }
         toggle("Afficher les Shorts dans l’accueil", tuning.shortsInHome) { tuning.copy(shortsInHome = it) }
         toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
+        toggle("Afficher mes chaînes en haut de l’accueil", library.homeChannels) { library.homeChannels = it; tuning }
         val interests = library.recommender().topInterests(6)
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
