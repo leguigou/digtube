@@ -198,7 +198,7 @@ internal class DirectControls(
 
     private fun scheduleHide() {
         handler.removeCallbacks(autoHide)
-        if (visible && player.isPlaying) handler.postDelayed(autoHide, 3200)
+        if (visible && player.isPlaying) handler.postDelayed(autoHide, 2000)
     }
 
     /** Reconstruit les icônes selon l’état (lecture / pause, sous-titres, chapitres, plein écran) et met le temps à jour. */
