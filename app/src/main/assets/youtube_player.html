@@ -61,6 +61,16 @@
         reportWatch(state === YT.PlayerState.ENDED ? "ENDED" : "STOP");
       }
     }
+    window.digtubePreviewProgress = function () {
+      if (!preview || !player || typeof player.getCurrentTime !== "function") return "";
+      var time = player.getCurrentTime(), duration = player.getDuration();
+      return isFinite(time) && isFinite(duration) && duration > 0 ? time + "|" + duration : "";
+    };
+    window.digtubePreviewSeekTo = function (seconds) {
+      if (!preview || !player || typeof player.seekTo !== "function") return false;
+      player.seekTo(Math.max(0, seconds), true);
+      return true;
+    };
     window.digtubePreviewTime = function () {
       if (!preview || !player || typeof player.getCurrentTime !== "function") return 0;
       var time = player.getCurrentTime();

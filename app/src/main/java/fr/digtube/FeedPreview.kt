@@ -19,6 +19,9 @@ internal interface PreviewSurface {
     fun position(done: (Double) -> Unit)
     fun mute(muted: Boolean, done: (Boolean) -> Unit)
     fun captions(enabled: Boolean, done: (Boolean) -> Unit)
+    /** Position et durée en secondes (rien si inconnues). */
+    fun progress(done: (Double, Double) -> Unit)
+    fun seekTo(seconds: Double)
     fun destroy()
 }
 
@@ -35,6 +38,14 @@ internal class WebPreviewSurface(private val web: WebView, private val start: (W
         web.evaluateJavascript("window.digtubePreviewMute && window.digtubePreviewMute($muted)") { done(it == "true") }
     override fun captions(enabled: Boolean, done: (Boolean) -> Unit) =
         web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions($enabled)") { done(it == "true") }
+    override fun progress(done: (Double, Double) -> Unit) =
+        web.evaluateJavascript("window.digtubePreviewProgress ? window.digtubePreviewProgress() : ''") { value ->
+            val parts = value.orEmpty().trim('"').split('|')
+            val position = parts.getOrNull(0)?.toDoubleOrNull()
+            val duration = parts.getOrNull(1)?.toDoubleOrNull()
+            if (position != null && duration != null && duration > 0) done(position, duration)
+        }
+    override fun seekTo(seconds: Double) = web.evaluateJavascript("window.digtubePreviewSeekTo && window.digtubePreviewSeekTo($seconds)", null)
     override fun destroy() = web.destroy()
 }
 
@@ -49,6 +60,8 @@ internal class DirectPreviewSurface(private val player: DirectPlayer) : PreviewS
         if (player.captionsAvailable) player.captions = enabled
         done(player.captionsAvailable)
     }
+    override fun progress(done: (Double, Double) -> Unit) { if (player.duration > 0) done(player.position, player.duration) }
+    override fun seekTo(seconds: Double) = player.seekTo(seconds)
     override fun destroy() = player.release()
 }
 
@@ -58,7 +71,8 @@ internal class FeedPreview(
 ) {
     data class Controls(val muted: Boolean = true, val captions: Boolean = false, val captionsAvailable: Boolean = true)
 
-    private data class Candidate(val video: Video, val cover: FrameLayout, val renderControls: (Controls?) -> Unit)
+    private data class Candidate(val video: Video, val cover: FrameLayout, val renderControls: (Controls?) -> Unit,
+                                 val renderProgress: (Double, Double) -> Unit)
     private data class Playback(
         val candidate: Candidate,
         val surface: PreviewSurface,
@@ -95,9 +109,10 @@ internal class FeedPreview(
         scroll.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
     }
 
-    fun register(cover: FrameLayout, video: Video, renderControls: (Controls?) -> Unit) {
+    fun register(cover: FrameLayout, video: Video, renderProgress: (Double, Double) -> Unit = { _, _ -> },
+                 renderControls: (Controls?) -> Unit) {
         if (feed == null) return
-        candidates[cover] = Candidate(video, cover, renderControls)
+        candidates[cover] = Candidate(video, cover, renderControls, renderProgress)
         cover.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) = Unit
 
@@ -156,6 +171,23 @@ internal class FeedPreview(
         opening = timeout
         handler.postDelayed(timeout, 500)
         current.surface.position { value -> if (opening == timeout) finish(value) }
+    }
+
+    /** Barre de progression : saut à [fraction] (0 à 1) de la vidéo en cours d’aperçu. */
+    fun seek(cover: FrameLayout, fraction: Double) {
+        val current = playing?.takeIf { it.candidate.cover === cover && it.started } ?: return
+        current.surface.progress { _, duration -> if (playing === current) current.surface.seekTo(duration * fraction.coerceIn(0.0, 1.0)) }
+    }
+
+    /** Position de l’aperçu, deux fois par seconde, pour la barre rouge sous la vidéo. */
+    private val ticker = object : Runnable {
+        override fun run() {
+            val current = playing ?: return
+            if (current.started) current.surface.progress { position, duration ->
+                if (playing === current) current.candidate.renderProgress(position, duration)
+            }
+            handler.postDelayed(this, 500)
+        }
     }
 
     fun toggleSound(cover: FrameLayout) {
@@ -239,6 +271,8 @@ internal class FeedPreview(
                     surface.view.alpha = 1f
                     // Flux direct : on ne sait qu’après lecture des infos si des sous-titres existent.
                     current.controls = current.controls.copy(captionsAvailable = surface.captionsAvailable)
+                    handler.removeCallbacks(ticker)
+                    handler.post(ticker)
                     candidate.renderControls(current.controls)
                 } else if (!active && opening == null) {
                     stop()
