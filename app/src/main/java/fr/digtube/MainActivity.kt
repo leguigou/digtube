@@ -2696,6 +2696,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     private fun captureShortFrame(web: View, video: Video, restoreControls: () -> Unit) {
         if (web.width == 0 || web.height == 0) {
             restoreControls()
