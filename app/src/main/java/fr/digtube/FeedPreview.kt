@@ -41,11 +41,14 @@ internal class WebPreviewSurface(private val web: WebView, private val start: (W
 /** Aperçu en flux direct : image seule, sans titre ni logo YouTube par-dessus. */
 internal class DirectPreviewSurface(private val player: DirectPlayer) : PreviewSurface {
     override val view: View get() = player.view
-    override val captionsAvailable = false
+    override val captionsAvailable get() = player.captionsAvailable
     override fun load() = player.start()
     override fun position(done: (Double) -> Unit) = done(player.position)
     override fun mute(muted: Boolean, done: (Boolean) -> Unit) { player.muted = muted; done(true) }
-    override fun captions(enabled: Boolean, done: (Boolean) -> Unit) = done(false)
+    override fun captions(enabled: Boolean, done: (Boolean) -> Unit) {
+        if (player.captionsAvailable) player.captions = enabled
+        done(player.captionsAvailable)
+    }
     override fun destroy() = player.release()
 }
 
@@ -233,6 +236,8 @@ internal class FeedPreview(
                     current.started = true
                     cover.foreground = null
                     surface.view.alpha = 1f
+                    // Flux direct : on ne sait qu’après lecture des infos si des sous-titres existent.
+                    current.controls = current.controls.copy(captionsAvailable = surface.captionsAvailable)
                     candidate.renderControls(current.controls)
                 } else if (!active && opening == null) {
                     stop()
@@ -247,7 +252,8 @@ internal class FeedPreview(
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         // La vignette reste le point d’ouverture et le ScrollView peut encore intercepter le défilement.
         web.setOnTouchListener { _, event -> cover.onTouchEvent(event) }
-        cover.addView(web, FrameLayout.LayoutParams(-1, -1))
+        // Juste au-dessus de la vignette : la durée et les boutons son / sous-titres restent par-dessus la vidéo.
+        cover.addView(web, minOf(1, cover.childCount), FrameLayout.LayoutParams(-1, -1))
         surface.load()
     }
 

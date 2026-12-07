@@ -2635,6 +2635,11 @@ class MainActivity : Activity() {
                     shortSession = null
                     notice("Short enregistré sur ce téléphone.", short = true)
                 })
+                if (web == null && directPlayer != null) add(Triple(Glyph.CAPTIONS,
+                    if (directPlayer.captions) "Désactiver les sous-titres" else "Activer les sous-titres") {
+                    if (!directPlayer.captionsAvailable) notice("Sous-titres indisponibles pour ce Short.", short = true)
+                    else directPlayer.captions = !directPlayer.captions
+                })
                 if (web != null) add(Triple(Glyph.CAPTIONS, if (captions) "Désactiver les sous-titres" else "Activer les sous-titres") {
                     web.evaluateJavascript("window.digtubeCaptions && window.digtubeCaptions(${!captions})") { value ->
                         if (player == web) {
@@ -4457,7 +4462,7 @@ class MainActivity : Activity() {
         cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
         item.addView(cover, LinearLayout.LayoutParams(-1, -2))
-        if (previews) previewControls(item, cover, video)
+        if (previews) previewControls(cover, video)
         val info = row().apply {
             gravity = Gravity.TOP
             setPadding(0, dp(10), 0, dp(2))
@@ -4469,7 +4474,13 @@ class MainActivity : Activity() {
             setOnClickListener { openVideo() }
             addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             addView(label(metadata(video), 13, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0) })
-            if (reason != null) addView(badge(reason), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+            if (reason != null) addView(badge(shortReason(reason)).apply {
+                maxLines = 1
+                // Le détail (« Parce que tu as aimé … ») reste accessible d’un appui.
+                isClickable = true
+                contentDescription = reason
+                setOnClickListener { notice(reason, short = true) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
         }
         info.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         info.addView(videoHeart(video))
@@ -4478,27 +4489,32 @@ class MainActivity : Activity() {
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
     }
 
-    private fun previewControls(item: LinearLayout, cover: FrameLayout, video: Video) {
-        val controls = row().apply {
-            gravity = Gravity.END
+    /** Son et sous-titres de l’aperçu, en surimpression en haut à droite de la vidéo (pas de ligne en plus). */
+    private fun previewControls(cover: FrameLayout, video: Video) {
+        val controls = column().apply {
             visibility = View.GONE
+            setPadding(0, dp(6), dp(6), 0)
         }
-        val sound = iconButton(Glyph.MUTED, "Activer le son de l’aperçu") { feedPreview.toggleSound(cover) }
-        val captions = iconButton(Glyph.CAPTIONS, "Activer les sous-titres de l’aperçu") {
+        fun overlayButton(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x73000000) }
+            foreground = ripple(Color.TRANSPARENT, 22)
+        }
+        val sound = overlayButton(Glyph.MUTED, "Activer le son de l’aperçu") { feedPreview.toggleSound(cover) }
+        val captions = overlayButton(Glyph.CAPTIONS, "Activer les sous-titres de l’aperçu") {
             feedPreview.toggleCaptions(cover) { notice("Sous-titres indisponibles pour cet aperçu.", short = true) }
         }
-        controls.addView(sound)
-        controls.addView(captions)
-        item.addView(controls, LinearLayout.LayoutParams(-1, -2))
+        controls.addView(sound, LinearLayout.LayoutParams(dp(40), dp(40)))
+        controls.addView(captions, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(6) })
+        cover.addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         feedPreview.register(cover, video) { state ->
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             if (state != null) {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
                 (sound.getChildAt(0) as ImageView)
-                    .setImageDrawable(GlyphDrawable(if (state.muted) Glyph.MUTED else Glyph.SOUND, textColor))
+                    .setImageDrawable(GlyphDrawable(if (state.muted) Glyph.MUTED else Glyph.SOUND, Color.WHITE))
                 captions.visibility = if (state.captionsAvailable) View.VISIBLE else View.GONE
                 captions.contentDescription = if (state.captions) "Désactiver les sous-titres de l’aperçu" else "Activer les sous-titres de l’aperçu"
-                (captions.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.CAPTIONS, if (state.captions) accent else textColor))
+                (captions.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.CAPTIONS, if (state.captions) accent else Color.WHITE))
             }
         }
     }
@@ -4559,6 +4575,15 @@ class MainActivity : Activity() {
             marginEnd = dp(7)
             bottomMargin = dp(7)
         })
+    }
+
+    /** Étiquette courte d’une recommandation ; la raison complète s’affiche d’un appui sur l’étiquette. */
+    private fun shortReason(reason: String): String = when {
+        reason == "Découverte" || reason.startsWith("Trouvée") -> "Découverte"
+        reason.startsWith("Chaîne que tu aimes") || reason.startsWith("Tu as aimé") -> "Chaîne aimée"
+        reason.startsWith("Chaîne que tu regardes") -> "Tu regardes souvent"
+        reason.startsWith("Sujet") -> "Pour toi"
+        else -> "Recommandé"
     }
 
     private fun badge(text: String) = label(text, 11, accent, true).apply {
