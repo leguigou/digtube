@@ -61,6 +61,7 @@ internal class DirectControls(
     private val fullscreen = round(Glyph.FULLSCREEN, "Plein écran", 44) { onFullscreen(); handler.post { render() } }
     private var dragging = false
     private var dragFraction = 0f
+    private var lastScrub = 0L
 
     private val timeline = object : View(a) {
         private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x4DFFFFFF }
@@ -105,8 +106,15 @@ internal class DirectControls(
                 invalidate()
             }
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); dragging = true; handler.removeCallbacks(autoHide); at() }
-                MotionEvent.ACTION_MOVE -> at()
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true); dragging = true; handler.removeCallbacks(autoHide); at()
+                    player.scrub(dragFraction * duration); lastScrub = event.eventTime
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    at()
+                    // L’image suit le doigt (images clés, ~8 fois par seconde) ; recherche exacte au relâcher.
+                    if (event.eventTime - lastScrub >= 120) { player.scrub(dragFraction * duration); lastScrub = event.eventTime }
+                }
                 MotionEvent.ACTION_UP -> { at(); dragging = false; player.seekTo(dragFraction * duration); render(); scheduleHide() }
                 MotionEvent.ACTION_CANCEL -> { dragging = false; render() }
             }

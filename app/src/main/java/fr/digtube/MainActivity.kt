@@ -2687,26 +2687,16 @@ class MainActivity : Activity() {
         })
         if (directPlayer != null) {
             // Barre de progression du flux direct (le lecteur YouTube affiche la sienne).
-            val timeline = android.widget.SeekBar(this).apply {
-                max = 1000
-                progressTintList = android.content.res.ColorStateList.valueOf(heart)
-                thumbTintList = android.content.res.ColorStateList.valueOf(heart)
-                progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x66FFFFFF)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                var dragging = false
-                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) {
-                        if (fromUser && direct === directPlayer) directPlayer.seekTo(directPlayer.duration * value / 1000.0)
-                    }
-                    override fun onStartTrackingTouch(bar: android.widget.SeekBar) { dragging = true }
-                    override fun onStopTrackingTouch(bar: android.widget.SeekBar) { dragging = false }
-                })
-                shortTick = { position, duration ->
-                    if (!dragging && duration > 0) progress = (position / duration * 1000).toInt().coerceIn(0, 1000)
-                    pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
-                }
+            // Barre rouge (comme les aperçus du fil) : plus épaisse au toucher, temps affiché, image qui suit le doigt.
+            val timeline = ScrubBar(this, ::dp, duration = { directPlayer.duration },
+                onScrub = { seconds -> if (direct === directPlayer) directPlayer.scrub(seconds) },
+                onCommit = { seconds -> if (direct === directPlayer) directPlayer.seekTo(seconds) },
+                onDragging = { on -> info.animate().alpha(if (on) 0f else 1f).setDuration(120).start() })
+            shortTick = { position, duration ->
+                timeline.update(position, duration)
+                pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
             }
-            chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(18) })
+            chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(14) })
         }
 
         fun paintChannel() {
