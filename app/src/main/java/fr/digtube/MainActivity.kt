@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -95,7 +96,7 @@ class MainActivity : Activity() {
     private var channelBackY = 0
     private var discoveryCache: List<Video>? = null
     private var refreshRound = 0
-    private var suggestedChannels: List<ChannelProfile> = emptyList()
+    private var suggestedChannels: List<ChannelLead> = emptyList()
     private lateinit var account: YouTubeAccount
     private lateinit var updatePanel: UpdatePanel
     private lateinit var frame: FrameLayout
@@ -152,6 +153,13 @@ class MainActivity : Activity() {
     private var shortPlaylist = emptyList<Video>()
     private var shortIndex = 0
     private var player: WebView? = null
+    /** Lecteur « flux direct » (ExoPlayer), utilisé à la place de la WebView quand l’option est activée. */
+    private var direct: DirectPlayer? = null
+    private var directFullscreen = false
+    /** Vue vidéo sortie de la page (plein écran direct ou picture-in-picture) et sa place d’origine. */
+    private var lifted: Triple<View, android.view.ViewGroup, android.view.ViewGroup.LayoutParams>? = null
+    /** Vidéos liées à ce que tu as aimé ou regardé (une lecture par actualisation). */
+    private var relatedCache: List<RelatedPick>? = null
     private var playbackWatch: PlaybackWatch? = null
     private var playbackVideo: Video? = null
     private var playbackEntry: Int? = null
@@ -373,6 +381,7 @@ class MainActivity : Activity() {
         startFeedRotation()
         feedCache = null
         discoveryCache = null
+        relatedCache = null
         resetFeedStream()
         forceHomePosts = target == Screen.HOME
         if (target == Screen.SHORTS) shortSession = null
@@ -691,6 +700,24 @@ class MainActivity : Activity() {
             fetchFeed(status) { videos -> renderFeed(shelf, videos) }
         }
         loadDiscovery(shelf)
+        loadRelated(shelf)
+    }
+
+    /** Va chercher les vidéos liées à tes J’aime et à ton historique (lecture de youtube.com, en arrière-plan). */
+    private fun loadRelated(shelf: LinearLayout) {
+        if (relatedCache != null || library.tuning.related == 0) return
+        relatedCache = emptyList()
+        val hidden = library.hiddenChannels().mapTo(HashSet(), Channel::id)
+        val round = Recommender.shuffleSeed xor refreshRound.toLong()
+        Thread {
+            val picks = runCatching { RelatedFeed.build(library, round, hidden) }.getOrDefault(emptyList())
+            runOnUiThread {
+                if (isDestroyed || relatedCache?.isEmpty() != true) return@runOnUiThread
+                relatedCache = picks
+                picks.forEach { knownVideos.put(it.video.id, it.video) }
+                if (picks.isNotEmpty() && screen == Screen.HOME && shelf.isAttachedToWindow) feedCache?.let { renderFeed(shelf, it) }
+            }
+        }.start()
     }
 
     /** Ligne horizontale des chaînes aimées et suivies, avec leur image de profil. */
@@ -790,8 +817,15 @@ class MainActivity : Activity() {
         val all = videos + discoveryCache.orEmpty() + feedExtra
         val shortIds = all.filter(Video::explicitShort).mapTo(HashSet(), Video::id)
         library.shorts().mapTo(shortIds, Video::id)
-        val pool = (videos + discoveryCache.orEmpty()).filterNot { it.id in shortIds }
-        val ranked = recommender.rank(pool.sortedByDescending(Video::published)).withIndex()
+        val related = relatedCache.orEmpty()
+        val topRelated = related.maxOfOrNull { it.score } ?: 1.0
+        val relatedBoost = related.associate { it.video.id to it.score / topRelated }
+        val relatedReasons = related.associate { it.video.id to it.reason }
+        // Raison précise (« Parce que tu as regardé … ») pour les découvertes, sinon la raison de l’algorithme.
+        fun why(video: Video) = relatedReasons[video.id]?.takeIf { !recommender.knows(video.channelId) || recommender.reason(video) == null }
+            ?: recommender.reason(video)
+        val pool = (videos + discoveryCache.orEmpty() + related.map { it.video }).filterNot { it.id in shortIds }
+        val ranked = recommender.rank(pool.sortedByDescending(Video::published), boost = relatedBoost).withIndex()
             .sortedBy { (index, video) -> index + 3 * (seen[video.id] ?: 0).coerceIn(0, 3) }
             .map { it.value }
         fun isFresh(video: Video) = video.id !in watchedIds && (seen[video.id] ?: 0) < 3
@@ -802,6 +836,8 @@ class MainActivity : Activity() {
         val known = keep.map(Video::id).toHashSet()
         val stream = ArrayList(keep)
         recommender.rank(feedExtra.filterNot { it.id in shortIds }).forEach { if (known.add(it.id)) stream += it }
+        // Le tri par affichages déjà vus peut regrouper une chaîne : on les espace une dernière fois.
+        spreadChannels(stream.toList()).let { stream.clear(); stream.addAll(it) }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         val clipIds = clips.mapTo(HashSet(), Video::id)
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
@@ -865,10 +901,10 @@ class MainActivity : Activity() {
             }
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
-            card(target, video, Screen.HOME, recommender.reason(video))
+            card(target, video, Screen.HOME, why(video))
             if (index % 6 == 0) block(target)
         }
-        stream.firstOrNull()?.let { card(list, it, Screen.HOME, recommender.reason(it)) }
+        stream.firstOrNull()?.let { card(list, it, Screen.HOME, why(it)) }
         block(list)
         if (stream.isEmpty() && clips.isEmpty() && later.isEmpty()) {
             repeat(2) { reservePost(list) }
@@ -976,7 +1012,7 @@ class MainActivity : Activity() {
                     feedExtra += batch
                     feedExtra += newClips
                     if (list.isAttachedToWindow) homeChannelStrip?.let(::favouriteStrip)
-                    stream += batch
+                    stream += spreadChannels(batch, before = stream)
                     loading = false
                     footer.removeAllViews()
                     more()
@@ -1916,12 +1952,27 @@ class MainActivity : Activity() {
             shortSession?.items.orEmpty()
         val dismissed = library.dismissedChannels()
         val excluded = (dismissed + account.profile?.subscriptions?.items.orEmpty()).mapTo(HashSet(), Channel::id)
-        val suggested = recommender.suggestChannels(pool, suggestedChannels, excluded)
+        excluded += library.channels().map(Channel::id)
+        excluded += library.likedChannels().map(LikedChannel::id)
+        // Chaînes trouvées sur YouTube : affichées à part, en tête, pour ne pas se perdre au fond de la liste.
+        val leads = suggestedChannels.filter { it.profile.id !in excluded }
+        val suggested = recommender.suggestChannels(pool, emptyList(), excluded + leads.map { it.profile.id })
         val interests = recommender.topInterests()
         if (channelDiscoveryTopics != interests && !channelDiscoveryBusy) {
             channelDiscoveryTopics = interests
             channelDiscoveryCursor = null
             channelDiscoveryDone = false
+        }
+        if (leads.isNotEmpty()) {
+            sectionHeader(body, "Trouvées sur YouTube", "${leads.size}", null)
+            body.addView(label("Créateurs qui publient sur tes sujets : ${channelDiscoveryTopics.joinToString(" · ")}.", 13, muted).apply {
+                setPadding(0, 0, 0, dp(8))
+            })
+            leads.forEach { lead ->
+                suggestionCard(body, ChannelSuggestion(lead.profile.channel, ChannelSuggestionReason.YOUTUBE),
+                    listOfNotNull(lead.profile.subscribers?.let { countLabel(it, "abonné", "abonnés") }, lead.reason).joinToString(" · "))
+            }
+            gap(body)
         }
         sectionHeader(body, "Chaînes recommandées", null, null)
         body.addView(label("Selon ce que tu regardes et ce que tu aimes dans DigTube.", 13, muted).apply {
@@ -1943,13 +1994,30 @@ class MainActivity : Activity() {
         val online = library.apiKey.isNotBlank() && interests.isNotEmpty() && !channelDiscoveryDone
         if (channelDiscoveryRetryAt > System.currentTimeMillis()) body.addView(label(
             "YouTube limite temporairement la découverte. Tes suggestions restent disponibles.", 14, muted))
-        if (!online && suggested.size <= channelSuggestionsShown) return
-        body.addView(button(if (suggested.size > channelSuggestionsShown) "Plus de suggestions" else "Découvrir sur YouTube", glyph = Glyph.SPARK) {
-            if (suggested.size > channelSuggestionsShown) {
-                channelSuggestionsShown += 8
-                show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
-                return@button
+        if (suggested.size > channelSuggestionsShown) body.addView(button("Plus de suggestions", glyph = Glyph.PLUS) {
+            channelSuggestionsShown += 8
+            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+        })
+        gap(body)
+        when {
+            library.apiKey.isBlank() -> {
+                empty(body, Glyph.SEARCH, "Ajoute une clé YouTube pour découvrir de nouvelles chaînes qui publient sur tes sujets.")
+                body.addView(button("Configurer la clé", glyph = Glyph.SETTINGS) { openSettings(SettingsPage.API) })
+                return
             }
+            interests.isEmpty() -> {
+                empty(body, Glyph.HEART, "Aime quelques vidéos : leurs sujets serviront à chercher de nouvelles chaînes sur YouTube.")
+                return
+            }
+            channelDiscoveryDone -> {
+                body.addView(label("Plus d’autres chaînes sur ces sujets pour le moment. Aime d’autres vidéos pour élargir la recherche.",
+                    13, muted))
+                return
+            }
+        }
+        body.addView(label("Sujets recherchés : ${interests.joinToString(" · ")}", 13, muted).apply { setPadding(dp(2), 0, 0, dp(4)) })
+        body.addView(button(if (channelDiscoveryBusy) "Recherche sur YouTube…" else if (leads.isEmpty()) "Découvrir sur YouTube"
+            else "Trouver d’autres chaînes sur YouTube", true, Glyph.SPARK) {
             if (channelDiscoveryRetryAt > System.currentTimeMillis()) {
                 notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
                 return@button
@@ -1958,18 +2026,21 @@ class MainActivity : Activity() {
             channelDiscoveryBusy = true
             val catalog = Catalog(library.apiKey)
             val cursor = channelDiscoveryCursor
+            val skip = HashSet(excluded).apply { addAll(suggestedChannels.map { it.profile.id }) }
+            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
             worker.execute {
-                val result = runCatching { catalog.discoverChannels(interests, cursor) }
+                val result = runCatching { catalog.discoverChannels(interests, cursor, skip) }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     channelDiscoveryBusy = false
                     val relevant = screen == Screen.CHANNELS && channelsTab == ChannelsTab.SUGGESTED
                     result.onSuccess { page ->
-                        suggestedChannels = (suggestedChannels + page.items).distinctBy(ChannelProfile::id)
+                        page.items.forEach { if (it.profile.avatar.isNotBlank()) rememberAvatar(it.profile.id, it.profile.avatar) }
+                        suggestedChannels = (suggestedChannels + page.items).distinctBy { it.profile.id }
                         channelDiscoveryCursor = page.next?.takeIf { it != cursor }
                         channelDiscoveryDone = channelDiscoveryCursor == null
-                        channelSuggestionsShown += 8
-                        if (relevant && page.items.isEmpty()) notice("Aucune nouvelle chaîne trouvée.")
+                        if (relevant) notice(if (page.items.isEmpty()) "Aucune nouvelle chaîne sur cette page de résultats."
+                            else "${page.items.size} chaîne${if (page.items.size > 1) "s" else ""} trouvée${if (page.items.size > 1) "s" else ""} sur YouTube.")
                     }.onFailure { error ->
                         val http = error as? GoogleHttpFailure
                         if (http?.status == 429) channelDiscoveryRetryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
@@ -1981,7 +2052,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion) {
+    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion, detail: String? = null) {
         val channel = suggestion.channel
         val box = column().apply {
             setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -1995,7 +2066,7 @@ class MainActivity : Activity() {
         head.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = column().apply { setPadding(dp(10), 0, dp(4), 0) }
         copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-        copy.addView(label(suggestion.reason.label, 13, muted))
+        copy.addView(label(detail ?: suggestion.reason.label, 13, muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(head)
 
@@ -2128,6 +2199,7 @@ class MainActivity : Activity() {
                         else -> return super.onConsoleMessage(message)
                     }
                     playerPaused = paused
+                    updatePictureInPicture()
                     shortFallback?.visibility = if (message.message() == "DigTubePlayback:unavailable") View.VISIBLE else View.GONE
                     return true
                 }
@@ -2172,9 +2244,9 @@ class MainActivity : Activity() {
         playbackWatch = PlaybackWatch()
         if (short) noteShortExposures(setOf(video.id))
         val pageUrl = playerUrl(video.id, startAt = startAt)
-        val web = createPlayer(pageUrl)
-        player = web
         if (short) {
+            val web = createPlayer(pageUrl)
+            player = web
             showShortPlayer(web, video)
             startPlayback(web, pageUrl)
             return
@@ -2182,9 +2254,38 @@ class MainActivity : Activity() {
 
         val viewport = MediaFrame(16f / 9f, dp(200), dp(378))
         viewport.setBackgroundColor(Color.BLACK)
-        viewport.addView(web, FrameLayout.LayoutParams(-1, -1))
         body.addView(viewport, LinearLayout.LayoutParams(-1, -2))
-        startPlayback(web, pageUrl)
+        fun useWebPlayer() {
+            val web = createPlayer(pageUrl)
+            player = web
+            viewport.addView(web, FrameLayout.LayoutParams(-1, -1))
+            startPlayback(web, pageUrl)
+            updatePictureInPicture()
+        }
+        if (library.directPlayback) {
+            lateinit var directPlayer: DirectPlayer
+            directPlayer = DirectPlayer(this, video, startAt, library.directQuality,
+                onFailure = { message ->
+                    if (direct === directPlayer) {
+                        if (directFullscreen) setDirectFullscreen(false)
+                        dropVideo()
+                        direct = null
+                        viewport.removeView(directPlayer.view)
+                        directPlayer.release()
+                        notice("$message Retour au lecteur YouTube.")
+                        useWebPlayer()
+                    }
+                },
+                onTick = { signal -> if (direct === directPlayer && (inForeground || isInPictureInPictureMode)) acceptPlayback(signal) },
+                onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) })
+            direct = directPlayer
+            directPlayer.view.setFullscreenButtonClickListener { full -> setDirectFullscreen(full) }
+            viewport.addView(directPlayer.view, FrameLayout.LayoutParams(-1, -1))
+            directPlayer.start()
+            updatePictureInPicture()
+        } else {
+            useWebPlayer()
+        }
 
         val panel = column().apply { setPadding(dp(16), dp(14), dp(16), dp(20)) }
         body.addView(panel)
@@ -2743,7 +2844,7 @@ class MainActivity : Activity() {
 
     private fun applyPlayerSystemBars() {
         val controller = window.insetsController ?: return
-        val immersive = screen == Screen.SHORT_PLAYER || fullscreen != null
+        val immersive = screen == Screen.SHORT_PLAYER || fullscreen != null || lifted != null
         val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
             WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         val appearance = if (!immersive && resources.getBoolean(R.bool.light_bars)) light else 0
@@ -2786,6 +2887,10 @@ class MainActivity : Activity() {
     }
 
     private fun leavePlayer() {
+        if (directFullscreen) setDirectFullscreen(false)
+        dropVideo()
+        direct?.release()
+        direct = null
         checkpointPlayback()
         playbackWatch = null
         playbackVideo = null
@@ -2802,11 +2907,87 @@ class MainActivity : Activity() {
         shortFallback = null
         playerGesture = false
         playerDrag = null
+        updatePictureInPicture()
+    }
+
+    /** Sort la vue vidéo de la page pour l’afficher seule (plein écran direct ou picture-in-picture). */
+    private fun liftVideo(view: View) {
+        if (lifted != null) return
+        val parent = view.parent as? android.view.ViewGroup ?: return
+        lifted = Triple(view, parent, view.layoutParams)
+        parent.removeView(view)
+        frame.getChildAt(0)?.visibility = View.GONE
+        frame.addView(view, FrameLayout.LayoutParams(-1, -1))
+        applyPlayerSystemBars()
+    }
+
+    private fun dropVideo() {
+        val (view, parent, params) = lifted ?: return
+        lifted = null
+        frame.removeView(view)
+        parent.addView(view, params)
+        frame.getChildAt(0)?.visibility = View.VISIBLE
+        applyPlayerSystemBars()
+    }
+
+    private fun setDirectFullscreen(on: Boolean) {
+        val view = direct?.view ?: return
+        if (on == directFullscreen) return
+        directFullscreen = on
+        if (on) {
+            liftVideo(view)
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            if (!isInPictureInPictureMode) dropVideo()
+            requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        applyPlayerSystemBars()
+    }
+
+    /** Une vidéo classique est en cours de lecture et l’option picture-in-picture est active. */
+    private fun pipEligible() = library.pictureInPicture && screen == Screen.WATCH &&
+        (direct?.isPlaying == true || (direct == null && player != null && !playerPaused))
+
+    private fun pipParams() = android.app.PictureInPictureParams.Builder()
+        .setAspectRatio(android.util.Rational(16, 9))
+        .apply { if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(pipEligible()) }
+        .build()
+
+    /** Tient Android au courant : l’entrée automatique en picture-in-picture n’est permise que pendant une lecture. */
+    internal fun updatePictureInPicture() {
+        if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && pipEligible()) runCatching { enterPictureInPictureMode(pipParams()) }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val view: View? = direct?.view ?: player
+        direct?.view?.useController = !isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            if (fullscreen == null && view != null) liftVideo(view)
+        } else if (!directFullscreen) {
+            dropVideo()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Fenêtre picture-in-picture fermée (ou appli en arrière-plan) : on met en pause.
+        if (!isInPictureInPictureMode) {
+            direct?.pause()
+            player?.evaluateJavascript("window.digtubePause && window.digtubePause()", null)
+        }
     }
 
     /** Rubriques des réglages, chacune sur sa propre page pour tout retrouver sans faire défiler. */
     internal enum class SettingsPage(val title: String, val glyph: Glyph) {
         RECOMMENDATIONS("Mes recommandations", Glyph.SPARK),
+        PLAYBACK("Lecture vidéo", Glyph.PLAY),
         AI("Assistant IA", Glyph.STUDIO),
         DATA("Historique et données", Glyph.HISTORY),
         STORAGE("Stockage et cache", Glyph.LIST),
@@ -2830,6 +3011,8 @@ class MainActivity : Activity() {
             null -> settingsMenu()
             SettingsPage.RECOMMENDATIONS -> settingsCard(Glyph.SPARK, "Mes recommandations", "Ton algorithme maison fonctionne " +
                 "uniquement sur ce téléphone. Règle l’importance de chaque critère.") { box -> tuningControls(box) }
+            SettingsPage.PLAYBACK -> settingsCard(Glyph.PLAY, "Lecture vidéo", "Choisis entre le lecteur YouTube intégré et la " +
+                "lecture directe des fichiers vidéo.") { box -> playbackControls(box) }
             SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "Tout est enregistré uniquement " +
                 "sur ce téléphone.") { box -> dataControls(box) }
             SettingsPage.STORAGE -> settingsCard(Glyph.LIST, "Stockage et cache", "Les caches accélèrent l’appli et se " +
@@ -2980,6 +3163,8 @@ class MainActivity : Activity() {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
         val summaries = mapOf(
             SettingsPage.RECOMMENDATIONS to "Découverte ${tuning.discovery} · mémoire $memory",
+            SettingsPage.PLAYBACK to (if (library.directPlayback) "Lecture directe · ${library.directQuality}p max" else "Lecteur YouTube intégré") +
+                if (library.pictureInPicture) " · picture-in-picture" else "",
             SettingsPage.DATA to "${library.liked().size} vidéos · ${library.likedChannels().size} chaînes · export et import",
             SettingsPage.STORAGE to "${Space.label(storageQuick())} de cache · vider par catégorie",
             SettingsPage.AI to library.ai.let { if (it.ready) "${it.providerName} · ${it.model}${if (it.vision) " · vision" else ""}" else "Désactivé" },
@@ -3483,6 +3668,11 @@ class MainActivity : Activity() {
         slider("Historique de visionnage", "Favorise les chaînes que tu regardes souvent et les sujets des vidéos vues ; " +
             "les vidéos déjà vues laissent un peu la place aux nouveautés.", tuning.history) { tuning.copy(history = it) }
         slider("Pas pour moi 👎", "Réduit les recommandations de vidéos aux titres proches de celles que tu as écartées.", tuning.dislikes) { tuning.copy(dislikes = it) }
+        slider("Vidéos liées", "Vidéos que YouTube associe à celles que tu aimes ou regardes (lues sur youtube.com). 0 = désactivé.",
+            tuning.related) {
+            relatedCache = null
+            tuning.copy(related = it)
+        }
         slider("Découverte", "Part de chaînes que tu ne connais pas encore (recherche avec la clé API).", tuning.discovery) {
             discoveryCache = null
             tuning.copy(discovery = it)
@@ -3518,7 +3708,66 @@ class MainActivity : Activity() {
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
         }
+        val hidden = library.hiddenChannels()
+        if (hidden.isNotEmpty()) box.addView(button("Chaînes masquées · ${hidden.size}", glyph = Glyph.CLOSE) {
+            AlertDialog.Builder(this).setTitle("Rétablir une chaîne masquée")
+                .setItems(hidden.map { it.name.ifBlank { it.id } }.toTypedArray()) { _, index ->
+                    library.unhideChannel(hidden[index].id)
+                    feedCache = null
+                    relatedCache = null
+                    notice("${hidden[index].name} est rétablie.", short = true)
+                    show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
+                }
+                .setNegativeButton("Fermer", null).show()
+        })
         box.addView(button("Valeurs par défaut", glyph = Glyph.HISTORY) { library.tuning = Tuning(); discoveryCache = null; show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0) })
+    }
+
+    private fun playbackControls(box: LinearLayout) {
+        fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
+            text = title
+            textSize = 15f
+            setTextColor(textColor)
+            isChecked = value
+            minHeight = dp(48)
+            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(accent, muted))
+            setOnCheckedChangeListener { _, checked -> change(checked) }
+        }
+        box.addView(switch("Lecture directe des fichiers vidéo (expérimental)", library.directPlayback) {
+            library.directPlayback = it
+            show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        box.addView(label("DigTube récupère lui-même les flux audio et vidéo (bibliothèque libre NewPipeExtractor) et les lit avec " +
+            "son propre lecteur : choix de la qualité, picture-in-picture plus fiable, pas de publicité. Si YouTube refuse, l’appli " +
+            "revient automatiquement au lecteur intégré.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
+        box.addView(label("⚠️ Cette méthode contourne le lecteur officiel : elle est contraire aux conditions d’utilisation de " +
+            "YouTube, peut cesser de fonctionner du jour au lendemain, et YouTube peut limiter temporairement ton adresse IP.", 12, heart)
+            .apply { setPadding(dp(4), dp(2), dp(4), dp(6)) })
+        if (library.directPlayback) {
+            box.addView(label("Qualité maximale", 13, muted, true).apply { setPadding(dp(2), dp(8), 0, dp(2)) })
+            val chips = row()
+            fun renderChips() {
+                chips.removeAllViews()
+                listOf(360, 480, 720, 1080, 1440, 2160).forEach { height ->
+                    chips.addView(chip(if (height == 2160) "4K" else "${height}p", library.directQuality == height) {
+                        library.directQuality = height
+                        renderChips()
+                    })
+                }
+            }
+            renderChips()
+            box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+            box.addView(label("Au-delà de 720p, la consommation de données et de batterie augmente nettement.", 12, muted)
+                .apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
+        }
+        box.addView(switch("Picture-in-picture en quittant l’appli", library.pictureInPicture) {
+            library.pictureInPicture = it
+            updatePictureInPicture()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        box.addView(label("Pendant la lecture d’une vidéo, revenir à l’écran d’accueil du téléphone la garde dans une petite fenêtre " +
+            "déplaçable. Fonctionne avec les deux lecteurs ; le lecteur direct est le plus fiable.", 12, muted)
+            .apply { setPadding(dp(4), 0, dp(4), dp(4)) })
     }
 
     private fun level(value: Int) = when {
@@ -3748,6 +3997,7 @@ class MainActivity : Activity() {
         "save_short" -> Glyph.CHECK to "Short enregistré"
         "dislike" -> Glyph.DISLIKE to "Marquée « Pas pour moi »"
         "undislike" -> Glyph.DISLIKE to "Vidéo rétablie"
+        "hide_channel" -> Glyph.CLOSE to "Chaîne masquée"
         "export_json", "export_csv" -> Glyph.DOWNLOAD to "Données exportées"
         "import" -> Glyph.UPLOAD to "Sauvegarde importée"
         "clear_watched", "clear_likes" -> Glyph.TRASH to "Historique effacé"
@@ -4314,7 +4564,20 @@ class MainActivity : Activity() {
                 },
                 Triple(Glyph.SHARE, "Partager") { share(video) },
                 Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
-            ))
+            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.CLOSE, "Masquer la chaîne ${video.channel.ifBlank { "" }}".trim()) {
+                val channel = Channel(video.channelId, video.channel.ifBlank { video.channelId })
+                AlertDialog.Builder(this).setTitle("Masquer ${channel.name} ?")
+                    .setMessage("Ses vidéos ne seront plus proposées dans ton fil ni dans les suggestions. " +
+                        "Tu pourras la rétablir dans Réglages › Mes recommandations.")
+                    .setNegativeButton("Annuler", null)
+                    .setPositiveButton("Masquer") { _, _ ->
+                        library.hideChannel(channel)
+                        if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
+                        feedCache = null
+                        notice("${channel.name} est masquée.", short = true)
+                        show(screen, readingOrigin?.scrollY ?: 0)
+                    }.show()
+            }.takeIf { YouTubeLinks.isChannelId(video.channelId) }))
         }
         return menu
     }
@@ -5048,6 +5311,7 @@ class MainActivity : Activity() {
 
     override fun onBackPressed() {
         when {
+            directFullscreen -> setDirectFullscreen(false)
             fullscreen != null -> exitFullscreen()
             screen == Screen.WATCH || screen == Screen.SHORT_PLAYER -> show(watchBack, watchBackY)
             screen == Screen.STUDIO -> show(Screen.LIBRARY)
@@ -5086,8 +5350,12 @@ class MainActivity : Activity() {
         playbackWatch?.interrupt()
         checkpointPlayback()
         backupIfChanged()
-        player?.evaluateJavascript("window.digtubeWatchEnabled = false; window.digtubePause && window.digtubePause()", null)
-        player?.onPause()
+        // En picture-in-picture, la vidéo continue dans sa petite fenêtre.
+        if (!isInPictureInPictureMode) {
+            player?.evaluateJavascript("window.digtubeWatchEnabled = false; window.digtubePause && window.digtubePause()", null)
+            player?.onPause()
+            direct?.pause()
+        }
         studio.pause()
     }
 

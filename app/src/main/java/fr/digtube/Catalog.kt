@@ -72,6 +72,9 @@ data class Post(
     val videoId: String?
 )
 
+/** Chaîne trouvée sur YouTube pour la découverte, avec ce qui l’a fait remonter. */
+data class ChannelLead(val profile: ChannelProfile, val reason: String)
+
 data class Playlist(val id: String, val title: String, val thumbnail: String, val count: Long?)
 
 enum class ChannelSort(val label: String) { RECENT("Les plus récentes"), POPULAR("Populaires"), OLDEST("Les plus anciennes") }
@@ -461,7 +464,36 @@ class Library(context: Context) {
     }
 
     fun recommender() = Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning,
-        disliked(), watched())
+        disliked(), watched(), hidden = hiddenChannels().mapTo(HashSet(), Channel::id))
+
+    /** Chaînes masquées depuis le menu d’une vidéo : plus jamais proposées dans le fil ni les suggestions. */
+    fun hiddenChannels(): List<Channel> = objects("hidden_channels").map { Channel(it.getString("id"), it.optString("name")) }
+
+    fun hideChannel(channel: Channel) {
+        val entries = hiddenChannels()
+        if (entries.any { it.id == channel.id }) return
+        save("hidden_channels", (listOf(channel) + entries).map(::encodeFollowedChannel))
+        note("hide_channel", channel.name, channel.id)
+    }
+
+    fun unhideChannel(id: String) {
+        save("hidden_channels", hiddenChannels().filterNot { it.id == id }.map(::encodeFollowedChannel))
+    }
+
+    /** Lecture directe des fichiers vidéo (expérimental) au lieu du lecteur YouTube intégré. */
+    var directPlayback: Boolean
+        get() = prefs.getBoolean("direct_playback", false)
+        set(value) { prefs.edit().putBoolean("direct_playback", value).apply() }
+
+    /** Hauteur maximale en lecture directe (360 à 2160). */
+    var directQuality: Int
+        get() = prefs.getInt("direct_quality", 720)
+        set(value) { prefs.edit().putInt("direct_quality", value).apply() }
+
+    /** Passage automatique en picture-in-picture quand on quitte l’appli pendant une lecture. */
+    var pictureInPicture: Boolean
+        get() = prefs.getBoolean("picture_in_picture", true)
+        set(value) { prefs.edit().putBoolean("picture_in_picture", value).apply() }
 
     /** Vidéos marquées « Pas pour moi », avec leur date : masquées et utilisées comme signal négatif. */
     fun disliked(): List<Pair<Video, Long>> = objects("disliked").map { decode(it) to it.optLong("at") }
@@ -885,20 +917,35 @@ class Catalog(private val key: String) {
             videoCount = stats?.optString("videoCount")?.toLongOrNull())
     }
 
-    fun discoverChannels(interests: List<String>, cursor: String?): Page<ChannelProfile> {
+    /**
+     * Chaînes qui publient sur tes sujets : on cherche des vidéos (50 résultats) sur tes centres d’intérêt et on garde
+     * les chaînes inconnues, de celle qui revient le plus à celle qui revient le moins (101 unités de quota).
+     * Chercher des vidéos plutôt que des noms de chaînes donne des créateurs actifs sur le sujet, pas des homonymes.
+     */
+    fun discoverChannels(interests: List<String>, cursor: String?, exclude: Set<String> = emptySet()): Page<ChannelLead> {
         check(key.isNotBlank()) { "Ajoute une clé YouTube Data API dans Réglages pour découvrir des chaînes." }
         if (interests.isEmpty()) return Page(emptyList())
-        val args = mutableListOf("part" to "snippet", "type" to "channel", "q" to interests.joinToString("|"), "maxResults" to "15")
+        val args = mutableListOf("part" to "snippet", "type" to "video", "q" to interests.joinToString("|"),
+            "maxResults" to "50", "order" to "relevance")
         cursor?.let { args += "pageToken" to it }
         val data = api("search", *args.toTypedArray())
-        val channels = items(data).mapNotNull { item ->
-            val id = item.optJSONObject("id")?.optString("channelId").orEmpty()
-            val snippet = item.optJSONObject("snippet") ?: return@mapNotNull null
-            if (!YouTubeLinks.isChannelId(id)) null
-            else ChannelProfile(id, decodeEntities(snippet.optString("title")), description = snippet.optString("description"),
-                avatar = avatarOf(snippet))
+        val matches = LinkedHashMap<String, MutableList<String>>()
+        items(data).forEach { item ->
+            val snippet = item.optJSONObject("snippet") ?: return@forEach
+            val id = snippet.optString("channelId")
+            if (!YouTubeLinks.isChannelId(id) || id in exclude) return@forEach
+            matches.getOrPut(id) { mutableListOf() } += decodeEntities(snippet.optString("title"))
         }
-        return Page(channels, data.optString("nextPageToken").ifBlank { null })
+        val ranked = matches.entries.sortedByDescending { it.value.size }.take(20)
+        if (ranked.isEmpty()) return Page(emptyList(), data.optString("nextPageToken").ifBlank { null })
+        val profiles = items(api("channels", "part" to "snippet,statistics", "id" to ranked.joinToString(",") { it.key },
+            "maxResults" to "50")).map(::channelProfile).associateBy { it.id }
+        val leads = ranked.mapNotNull { (id, titles) ->
+            val profile = profiles[id] ?: return@mapNotNull null
+            val example = titles.first().take(70)
+            ChannelLead(profile, if (titles.size > 1) "${titles.size} vidéos sur tes sujets, dont « $example »" else "Vidéo sur tes sujets : « $example »")
+        }
+        return Page(leads, data.optString("nextPageToken").ifBlank { null })
     }
 
     private fun searchVideos(cursor: String?, vararg filters: Pair<String, String>): Page<Video> {

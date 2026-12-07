@@ -1,0 +1,174 @@
+package fr.digtube
+
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.Stream
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamType
+import org.schabi.newpipe.extractor.stream.VideoStream
+
+/**
+ * Lecteur « flux direct » : récupère les fichiers audio et vidéo de YouTube avec NewPipeExtractor et les lit
+ * avec ExoPlayer (Media3). Permet le picture-in-picture et le choix de la qualité. En cas d’échec (YouTube bloque,
+ * format illisible…), [onFailure] est appelé et l’appli revient au lecteur YouTube intégré.
+ */
+@OptIn(UnstableApi::class)
+internal class DirectPlayer(
+    private val a: MainActivity,
+    private val video: Video,
+    private val startAt: Double,
+    private val maxHeight: Int,
+    private val onFailure: (String) -> Unit,
+    /** Position de lecture toutes les secondes, au format attendu par le suivi de visionnage. */
+    private val onTick: (String) -> Unit,
+    private val onRelated: (List<Video>) -> Unit
+) {
+    val exo: ExoPlayer = ExoPlayer.Builder(a).build()
+    val view: PlayerView = PlayerView(a).apply {
+        player = exo
+        setShowNextButton(false)
+        setShowPreviousButton(false)
+        keepScreenOn = true
+        setBackgroundColor(android.graphics.Color.BLACK)
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private var released = false
+    private var failed = false
+    var quality: String = ""
+        private set
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (released) return
+            val duration = exo.duration
+            if (duration > 0) {
+                val state = when {
+                    exo.playbackState == Player.STATE_ENDED -> "ENDED"
+                    exo.isPlaying -> "PLAYING"
+                    else -> "STOP"
+                }
+                onTick("$state|${exo.currentPosition / 1000.0}|${duration / 1000.0}|${exo.playbackParameters.speed}")
+            }
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    init {
+        exo.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) = fail("Lecture directe impossible (${error.errorCodeName}).")
+            override fun onIsPlayingChanged(isPlaying: Boolean) { a.updatePictureInPicture() }
+        })
+    }
+
+    val isPlaying get() = !released && exo.isPlaying
+
+    fun start() {
+        Thread {
+            val outcome = runCatching { Extraction.stream(video.id) }
+            a.runOnUiThread {
+                if (released) return@runOnUiThread
+                outcome.onSuccess { info ->
+                    onRelated(Extraction.videos(info.relatedItems))
+                    val source = runCatching { source(info) }.getOrElse { fail(it.message ?: "Aucun flux lisible."); return@runOnUiThread }
+                    exo.setMediaSource(source)
+                    exo.prepare()
+                    if (startAt > 0) exo.seekTo((startAt * 1000).toLong())
+                    exo.playWhenReady = true
+                    handler.post(ticker)
+                }.onFailure { fail("YouTube n’a pas fourni les flux (${it.javaClass.simpleName}).") }
+            }
+        }.start()
+    }
+
+    fun pause() { if (!released) exo.pause() }
+    fun play() { if (!released) exo.play() }
+
+    fun release() {
+        if (released) return
+        released = true
+        handler.removeCallbacksAndMessages(null)
+        view.player = null
+        exo.release()
+    }
+
+    private fun fail(message: String) {
+        if (failed || released) return
+        failed = true
+        onFailure(message)
+    }
+
+    private fun factory(url: String) = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setUserAgent(if (YoutubeParsingHelper.isVisionOsStreamingUrl(url)) YoutubeParsingHelper.getVisionOsUserAgent(null)
+            else "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0")
+
+    private fun source(info: StreamInfo): MediaSource {
+        // Direct en cours : flux HLS.
+        if ((info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM) && !info.hlsUrl.isNullOrBlank()) {
+            quality = "Direct"
+            return HlsMediaSource.Factory(factory(info.hlsUrl)).createMediaSource(MediaItem.fromUri(info.hlsUrl))
+        }
+        val duration = info.duration
+        val audio = info.audioStreams
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+            .filter { it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL }
+            .sortedWith(compareByDescending<AudioStream> { it.format == MediaFormat.M4A }.thenByDescending { it.averageBitrate })
+            .firstOrNull()
+        val candidates = info.videoOnlyStreams.filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 }
+        // Meilleure hauteur sous la limite ; à hauteur égale, le MP4 (H.264) est le plus largement décodé.
+        val picture = candidates.filter { it.height <= maxHeight }
+            .sortedWith(compareByDescending<VideoStream> { it.height }.thenByDescending { it.format == MediaFormat.MPEG_4 }.thenByDescending { it.fps })
+            .firstOrNull() ?: candidates.minByOrNull { it.height }
+        if (picture != null && audio != null) {
+            quality = picture.resolution
+            return MergingMediaSource(true, piece(picture, duration), piece(audio, duration))
+        }
+        // Repli : flux combiné audio + vidéo (souvent 360p).
+        val muxed = info.videoStreams.filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+            .maxByOrNull { it.height } ?: error("Aucun flux lisible pour cette vidéo.")
+        quality = muxed.resolution
+        return piece(muxed, duration)
+    }
+
+    /**
+     * Un flux progressif est décrit par un petit manifeste DASH (créé par l’extracteur) : ExoPlayer le lit alors
+     * par morceaux, comme le fait NewPipe, ce qui évite les coupures des gros téléchargements d’un seul tenant.
+     */
+    private fun piece(stream: Stream, duration: Long): MediaSource {
+        val url = stream.content
+        val itag = when (stream) {
+            is VideoStream -> stream.itagItem
+            is AudioStream -> stream.itagItem
+            else -> null
+        }
+        if (itag != null) {
+            val manifest = runCatching {
+                val mpd = YoutubeProgressiveDashManifestCreator.fromProgressiveStreamingUrl(url, itag, duration)
+                DashManifestParser().parse(Uri.parse(url), mpd.byteInputStream())
+            }.getOrNull()
+            if (manifest != null) return DashMediaSource.Factory(factory(url)).createMediaSource(manifest, MediaItem.fromUri(url))
+        }
+        return ProgressiveMediaSource.Factory(factory(url)).createMediaSource(MediaItem.fromUri(url))
+    }
+}
