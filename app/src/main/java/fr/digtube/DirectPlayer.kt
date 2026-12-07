@@ -64,8 +64,11 @@ internal class DirectPlayer(
 
     val exo: ExoPlayer = ExoPlayer.Builder(a).apply {
         // On garde 60 s déjà lues en mémoire : reculer image par image ne recharge pas la vidéo depuis le réseau.
-        if (mode != Mode.PREVIEW) setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
-            .setBackBuffer(60_000, true).build())
+        // Démarrage dès 1 s de vidéo chargée (2,5 s par défaut) : passage d’un Short à l’autre plus rapide.
+        setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_000)
+            .apply { if (mode != Mode.PREVIEW) setBackBuffer(60_000, true) }
+            .build())
     }.build().apply {
         if (mode == Mode.SHORT) repeatMode = Player.REPEAT_MODE_ONE
         if (mode == Mode.PREVIEW) volume = 0f
@@ -97,10 +100,21 @@ internal class DirectPlayer(
     var captionsAvailable = false
         private set
     private var captionsLanguage: String? = null
+    private var info: StreamInfo? = null
+    /** Piste de sous-titres jointe à la lecture : d’emblée pour les vidéos, à la demande ailleurs (elle retarde le démarrage). */
+    private var withSubtitles = mode == Mode.WATCH
     var captions: Boolean = false
         set(value) {
             field = value
             if (released) return
+            // Shorts et aperçus : le fichier de sous-titres n’est téléchargé qu’à la première demande.
+            val stream = info
+            if (value && !withSubtitles && captionsAvailable && stream != null) {
+                withSubtitles = true
+                val position = exo.currentPosition
+                val playing = exo.playWhenReady
+                runCatching { exo.setMediaSource(source(stream), position); exo.prepare(); exo.playWhenReady = playing }
+            }
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !value)
                 .setPreferredTextLanguage(captionsLanguage)
@@ -175,7 +189,7 @@ internal class DirectPlayer(
 
     fun start() {
         Thread {
-            val outcome = runCatching { Extraction.stream(video.id) }
+            val outcome = runCatching { Extraction.stream(video.id, cached = true) }
             a.runOnUiThread {
                 if (released) return@runOnUiThread
                 outcome.onSuccess { info ->
@@ -235,7 +249,8 @@ internal class DirectPlayer(
         val picture = candidates.filter { side(it) <= maxHeight }
             .sortedWith(compareByDescending<VideoStream> { side(it) }.thenByDescending { it.format == MediaFormat.MPEG_4 }.thenByDescending { it.fps })
             .firstOrNull() ?: candidates.minByOrNull { side(it) }
-        val subtitles = runCatching { subtitles(info) }.getOrNull()
+        this.info = info
+        val subtitles = runCatching { subtitles(info) }.getOrNull()?.takeIf { withSubtitles }
         if (picture != null && audio != null) {
             quality = picture.resolution
             return MergingMediaSource(true, *listOfNotNull(piece(picture, duration), piece(audio, duration), subtitles).toTypedArray())

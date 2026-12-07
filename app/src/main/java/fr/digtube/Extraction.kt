@@ -36,9 +36,29 @@ internal object Extraction {
     private fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"
 
     /** Informations complètes de lecture (flux audio et vidéo, direct, vidéos liées). Appel réseau : hors fil principal. */
-    fun stream(id: String): StreamInfo {
+    fun stream(id: String, cached: Boolean = false): StreamInfo {
+        if (cached) prepared.remove(id)?.let { (at, task) ->
+            // Préparé d’avance (Short suivant) : réutilisé s’il a moins de 40 min (les liens YouTube expirent après quelques heures).
+            if (System.currentTimeMillis() - at < 40 * 60_000) runCatching { task.get() }.getOrNull()?.let { return it }
+        }
         init()
         return StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id))
+    }
+
+    private val prepared = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, java.util.concurrent.Future<StreamInfo>>>()
+    private val preparer = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "digtube-prefetch").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }
+
+    /** Prépare en arrière-plan, une à la fois et en priorité basse, les liens de lecture des prochaines vidéos. */
+    fun prefetch(ids: List<String>) {
+        val now = System.currentTimeMillis()
+        prepared.entries.removeIf { now - it.value.first > 40 * 60_000 }
+        ids.filter { !prepared.containsKey(it) }.forEach { id ->
+            prepared[id] = now to preparer.submit(java.util.concurrent.Callable { init(); StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) })
+        }
+        // Au plus une dizaine en mémoire.
+        if (prepared.size > 10) prepared.entries.sortedBy { it.value.first }.take(prepared.size - 10).forEach { prepared.remove(it.key) }
     }
 
     /** Vidéos liées (colonne « À suivre » de YouTube), sans résoudre les flux de lecture. */
