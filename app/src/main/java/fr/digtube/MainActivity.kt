@@ -2337,6 +2337,8 @@ class MainActivity : Activity() {
             notice(if (now) "Noté : moins de vidéos comme celle-ci." else "Vidéo rétablie.", short = true)
         })
         actions.addView(pillAction(Glyph.SHARE, "Partager") { share(current) })
+        if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE))
+            actions.addView(pillAction(Glyph.PIP, "Mini-lecteur") { enterPictureInPictureNow() })
         actions.addView(pillAction(Glyph.EXTERNAL, "YouTube") { openExternal(videoUri(current)) })
         panel.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(actions) })
         resolveVideo(video) { details ->
@@ -2957,6 +2959,15 @@ class MainActivity : Activity() {
     internal fun updatePictureInPicture() {
         if (!packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    /** Bouton « Mini-lecteur » : passe tout de suite en picture-in-picture, même si l’entrée automatique est coupée. */
+    private fun enterPictureInPictureNow() {
+        if (direct == null && player == null) return
+        val params = android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build()
+        val entered = runCatching { enterPictureInPictureMode(params) }.getOrDefault(false)
+        if (!entered) notice("Picture-in-picture refusé par Android : autorise-le dans Paramètres › Applis › DigTube › Picture-in-picture.")
+        else direct?.play()
     }
 
     override fun onUserLeaveHint() {
