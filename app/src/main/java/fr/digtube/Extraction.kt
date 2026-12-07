@@ -2,6 +2,8 @@ package fr.digtube
 
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.comments.CommentsInfo
+import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
@@ -64,6 +66,35 @@ internal object Extraction {
     }
 
     fun videos(items: List<Any?>): List<Video> = items.filterIsInstance<StreamInfoItem>().mapNotNull(::video)
+
+    /**
+     * Commentaires publics lus sur youtube.com, sans clé ni quota. [next] : page suivante renvoyée par l’appel précédent
+     * (null pour la première). Lève [CommentsDisabled] si la vidéo n’accepte pas les commentaires.
+     */
+    fun comments(id: String, next: Any? = null): Pair<List<PublicComment>, Any?> {
+        init()
+        val url = watchUrl(id)
+        val (items, page) = if (next is org.schabi.newpipe.extractor.Page) {
+            val more = CommentsInfo.getMoreItems(ServiceList.YouTube, url, next)
+            more.items to more.nextPage
+        } else {
+            val info = CommentsInfo.getInfo(ServiceList.YouTube, url)
+            if (info.isCommentsDisabled) throw CommentsDisabled()
+            info.relatedItems to info.nextPage
+        }
+        val comments = items.filterIsInstance<CommentsInfoItem>().mapNotNull { item ->
+            val description = item.commentText
+            val raw = description?.content().orEmpty()
+            val text = (if (description?.type() == org.schabi.newpipe.extractor.stream.Description.Type.HTML)
+                android.text.Html.fromHtml(raw, android.text.Html.FROM_HTML_MODE_LEGACY).toString() else raw).trim()
+            if (text.isBlank()) null
+            else PublicComment(item.uploaderName.orEmpty(), text, item.likeCount.toLong().takeIf { it > 0 },
+                item.textualUploadDate.orEmpty(), item.replyCount.takeIf { it > 0 } ?: 0)
+        }
+        return comments to page?.takeIf { org.schabi.newpipe.extractor.Page.isValid(it) }
+    }
+
+    class CommentsDisabled : Exception("Commentaires désactivés")
 }
 
 /** Téléchargeur HTTP minimal exigé par NewPipeExtractor. */

@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -173,6 +173,12 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 canvas.drawRoundRect(2.5f, 5f, 21.5f, 19f, 2.5f, 2.5f, paint)
                 canvas.drawArc(6f, 9.5f, 10.5f, 14.5f, 45f, 270f, false, paint)
                 canvas.drawArc(13.5f, 9.5f, 18f, 14.5f, 45f, 270f, false, paint)
+            }
+            Glyph.PIP -> {
+                canvas.drawRoundRect(2.5f, 4.5f, 21.5f, 19.5f, 2.5f, 2.5f, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawRoundRect(12f, 11.5f, 19f, 17f, 1.5f, 1.5f, paint)
+                paint.style = Paint.Style.STROKE
             }
             Glyph.COMMENT -> {
                 path(5f, 4f, 19f, 4f, 21f, 6f, 21f, 15f, 19f, 17f, 11f, 17f, 6f, 21f,

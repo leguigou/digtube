@@ -7,6 +7,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -16,6 +17,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
@@ -42,16 +44,42 @@ internal class DirectPlayer(
     private val onFailure: (String) -> Unit,
     /** Position de lecture toutes les secondes, au format attendu par le suivi de visionnage. */
     private val onTick: (String) -> Unit,
-    private val onRelated: (List<Video>) -> Unit
+    private val onRelated: (List<Video>) -> Unit,
+    /** Lecture classique (commandes ExoPlayer), Short (plein écran, en boucle, sans commandes) ou aperçu du fil (muet). */
+    private val mode: Mode = Mode.WATCH,
+    /** Première image affichée. */
+    private val onStarted: () -> Unit = {},
+    private val onInfo: (StreamInfo) -> Unit = {},
+    private val onEnded: () -> Unit = {}
 ) {
-    val exo: ExoPlayer = ExoPlayer.Builder(a).build()
+    enum class Mode { WATCH, SHORT, PREVIEW }
+
+    val exo: ExoPlayer = ExoPlayer.Builder(a).build().apply {
+        if (mode == Mode.SHORT) repeatMode = Player.REPEAT_MODE_ONE
+        if (mode == Mode.PREVIEW) volume = 0f
+    }
     val view: PlayerView = PlayerView(a).apply {
         player = exo
         setShowNextButton(false)
         setShowPreviousButton(false)
-        keepScreenOn = true
+        keepScreenOn = mode != Mode.PREVIEW
         setBackgroundColor(android.graphics.Color.BLACK)
+        if (mode != Mode.WATCH) {
+            useController = false
+            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
+        if (mode == Mode.PREVIEW) setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
+    var muted: Boolean
+        get() = exo.volume == 0f
+        set(value) { if (!released) exo.volume = if (value) 0f else 1f }
+    val position: Double get() = if (released) 0.0 else exo.currentPosition / 1000.0
+    val duration: Double get() = if (released || exo.duration <= 0) 0.0 else exo.duration / 1000.0
+    var speed: Float
+        get() = exo.playbackParameters.speed
+        set(value) { if (!released) exo.setPlaybackSpeed(value) }
+    fun seekTo(seconds: Double) { if (!released) exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong()) }
     private val handler = Handler(Looper.getMainLooper())
     private var released = false
     private var failed = false
@@ -78,6 +106,13 @@ internal class DirectPlayer(
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) = fail("Lecture directe impossible (${error.errorCodeName}).")
             override fun onIsPlayingChanged(isPlaying: Boolean) { a.updatePictureInPicture() }
+            override fun onRenderedFirstFrame() { if (!released) onStarted() }
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !released) onEnded() }
+            override fun onVideoSizeChanged(size: VideoSize) {
+                // Short vertical : plein écran rogné comme sur YouTube ; vidéo horizontale : image entière.
+                if (mode == Mode.SHORT) view.resizeMode = if (size.height >= size.width) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
         })
     }
 
@@ -90,6 +125,7 @@ internal class DirectPlayer(
                 if (released) return@runOnUiThread
                 outcome.onSuccess { info ->
                     onRelated(Extraction.videos(info.relatedItems))
+                    onInfo(info)
                     val source = runCatching { source(info) }.getOrElse { fail(it.message ?: "Aucun flux lisible."); return@runOnUiThread }
                     exo.setMediaSource(source)
                     exo.prepare()
@@ -136,10 +172,12 @@ internal class DirectPlayer(
             .sortedWith(compareByDescending<AudioStream> { it.format == MediaFormat.M4A }.thenByDescending { it.averageBitrate })
             .firstOrNull()
         val candidates = info.videoOnlyStreams.filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 }
-        // Meilleure hauteur sous la limite ; à hauteur égale, le MP4 (H.264) est le plus largement décodé.
-        val picture = candidates.filter { it.height <= maxHeight }
-            .sortedWith(compareByDescending<VideoStream> { it.height }.thenByDescending { it.format == MediaFormat.MPEG_4 }.thenByDescending { it.fps })
-            .firstOrNull() ?: candidates.minByOrNull { it.height }
+        // « 720p » = petit côté de l’image (un Short vertical 720×1280 est en 720p).
+        fun side(stream: VideoStream) = if (stream.width > 0) minOf(stream.width, stream.height) else stream.height
+        // Meilleure définition sous la limite ; à définition égale, le MP4 (H.264) est le plus largement décodé.
+        val picture = candidates.filter { side(it) <= maxHeight }
+            .sortedWith(compareByDescending<VideoStream> { side(it) }.thenByDescending { it.format == MediaFormat.MPEG_4 }.thenByDescending { it.fps })
+            .firstOrNull() ?: candidates.minByOrNull { side(it) }
         if (picture != null && audio != null) {
             quality = picture.resolution
             return MergingMediaSource(true, piece(picture, duration), piece(audio, duration))
