@@ -95,7 +95,7 @@ class MainActivity : Activity() {
     private var channelBackY = 0
     private var discoveryCache: List<Video>? = null
     private var refreshRound = 0
-    private var suggestedChannels: List<ChannelProfile> = emptyList()
+    private var suggestedChannels: List<ChannelLead> = emptyList()
     private lateinit var account: YouTubeAccount
     private lateinit var updatePanel: UpdatePanel
     private lateinit var frame: FrameLayout
@@ -802,6 +802,8 @@ class MainActivity : Activity() {
         val known = keep.map(Video::id).toHashSet()
         val stream = ArrayList(keep)
         recommender.rank(feedExtra.filterNot { it.id in shortIds }).forEach { if (known.add(it.id)) stream += it }
+        // Le tri par affichages déjà vus peut regrouper une chaîne : on les espace une dernière fois.
+        spreadChannels(stream.toList()).let { stream.clear(); stream.addAll(it) }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         val clipIds = clips.mapTo(HashSet(), Video::id)
         fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
@@ -976,7 +978,7 @@ class MainActivity : Activity() {
                     feedExtra += batch
                     feedExtra += newClips
                     if (list.isAttachedToWindow) homeChannelStrip?.let(::favouriteStrip)
-                    stream += batch
+                    stream += spreadChannels(batch, before = stream)
                     loading = false
                     footer.removeAllViews()
                     more()
@@ -1916,12 +1918,27 @@ class MainActivity : Activity() {
             shortSession?.items.orEmpty()
         val dismissed = library.dismissedChannels()
         val excluded = (dismissed + account.profile?.subscriptions?.items.orEmpty()).mapTo(HashSet(), Channel::id)
-        val suggested = recommender.suggestChannels(pool, suggestedChannels, excluded)
+        excluded += library.channels().map(Channel::id)
+        excluded += library.likedChannels().map(LikedChannel::id)
+        // Chaînes trouvées sur YouTube : affichées à part, en tête, pour ne pas se perdre au fond de la liste.
+        val leads = suggestedChannels.filter { it.profile.id !in excluded }
+        val suggested = recommender.suggestChannels(pool, emptyList(), excluded + leads.map { it.profile.id })
         val interests = recommender.topInterests()
         if (channelDiscoveryTopics != interests && !channelDiscoveryBusy) {
             channelDiscoveryTopics = interests
             channelDiscoveryCursor = null
             channelDiscoveryDone = false
+        }
+        if (leads.isNotEmpty()) {
+            sectionHeader(body, "Trouvées sur YouTube", "${leads.size}", null)
+            body.addView(label("Créateurs qui publient sur tes sujets : ${channelDiscoveryTopics.joinToString(" · ")}.", 13, muted).apply {
+                setPadding(0, 0, 0, dp(8))
+            })
+            leads.forEach { lead ->
+                suggestionCard(body, ChannelSuggestion(lead.profile.channel, ChannelSuggestionReason.YOUTUBE),
+                    listOfNotNull(lead.profile.subscribers?.let { countLabel(it, "abonné", "abonnés") }, lead.reason).joinToString(" · "))
+            }
+            gap(body)
         }
         sectionHeader(body, "Chaînes recommandées", null, null)
         body.addView(label("Selon ce que tu regardes et ce que tu aimes dans DigTube.", 13, muted).apply {
@@ -1943,13 +1960,30 @@ class MainActivity : Activity() {
         val online = library.apiKey.isNotBlank() && interests.isNotEmpty() && !channelDiscoveryDone
         if (channelDiscoveryRetryAt > System.currentTimeMillis()) body.addView(label(
             "YouTube limite temporairement la découverte. Tes suggestions restent disponibles.", 14, muted))
-        if (!online && suggested.size <= channelSuggestionsShown) return
-        body.addView(button(if (suggested.size > channelSuggestionsShown) "Plus de suggestions" else "Découvrir sur YouTube", glyph = Glyph.SPARK) {
-            if (suggested.size > channelSuggestionsShown) {
-                channelSuggestionsShown += 8
-                show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
-                return@button
+        if (suggested.size > channelSuggestionsShown) body.addView(button("Plus de suggestions", glyph = Glyph.PLUS) {
+            channelSuggestionsShown += 8
+            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+        })
+        gap(body)
+        when {
+            library.apiKey.isBlank() -> {
+                empty(body, Glyph.SEARCH, "Ajoute une clé YouTube pour découvrir de nouvelles chaînes qui publient sur tes sujets.")
+                body.addView(button("Configurer la clé", glyph = Glyph.SETTINGS) { openSettings(SettingsPage.API) })
+                return
             }
+            interests.isEmpty() -> {
+                empty(body, Glyph.HEART, "Aime quelques vidéos : leurs sujets serviront à chercher de nouvelles chaînes sur YouTube.")
+                return
+            }
+            channelDiscoveryDone -> {
+                body.addView(label("Plus d’autres chaînes sur ces sujets pour le moment. Aime d’autres vidéos pour élargir la recherche.",
+                    13, muted))
+                return
+            }
+        }
+        body.addView(label("Sujets recherchés : ${interests.joinToString(" · ")}", 13, muted).apply { setPadding(dp(2), 0, 0, dp(4)) })
+        body.addView(button(if (channelDiscoveryBusy) "Recherche sur YouTube…" else if (leads.isEmpty()) "Découvrir sur YouTube"
+            else "Trouver d’autres chaînes sur YouTube", true, Glyph.SPARK) {
             if (channelDiscoveryRetryAt > System.currentTimeMillis()) {
                 notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
                 return@button
@@ -1958,18 +1992,21 @@ class MainActivity : Activity() {
             channelDiscoveryBusy = true
             val catalog = Catalog(library.apiKey)
             val cursor = channelDiscoveryCursor
+            val skip = HashSet(excluded).apply { addAll(suggestedChannels.map { it.profile.id }) }
+            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
             worker.execute {
-                val result = runCatching { catalog.discoverChannels(interests, cursor) }
+                val result = runCatching { catalog.discoverChannels(interests, cursor, skip) }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     channelDiscoveryBusy = false
                     val relevant = screen == Screen.CHANNELS && channelsTab == ChannelsTab.SUGGESTED
                     result.onSuccess { page ->
-                        suggestedChannels = (suggestedChannels + page.items).distinctBy(ChannelProfile::id)
+                        page.items.forEach { if (it.profile.avatar.isNotBlank()) rememberAvatar(it.profile.id, it.profile.avatar) }
+                        suggestedChannels = (suggestedChannels + page.items).distinctBy { it.profile.id }
                         channelDiscoveryCursor = page.next?.takeIf { it != cursor }
                         channelDiscoveryDone = channelDiscoveryCursor == null
-                        channelSuggestionsShown += 8
-                        if (relevant && page.items.isEmpty()) notice("Aucune nouvelle chaîne trouvée.")
+                        if (relevant) notice(if (page.items.isEmpty()) "Aucune nouvelle chaîne sur cette page de résultats."
+                            else "${page.items.size} chaîne${if (page.items.size > 1) "s" else ""} trouvée${if (page.items.size > 1) "s" else ""} sur YouTube.")
                     }.onFailure { error ->
                         val http = error as? GoogleHttpFailure
                         if (http?.status == 429) channelDiscoveryRetryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
@@ -1981,7 +2018,7 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion) {
+    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion, detail: String? = null) {
         val channel = suggestion.channel
         val box = column().apply {
             setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -1995,7 +2032,7 @@ class MainActivity : Activity() {
         head.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = column().apply { setPadding(dp(10), 0, dp(4), 0) }
         copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-        copy.addView(label(suggestion.reason.label, 13, muted))
+        copy.addView(label(detail ?: suggestion.reason.label, 13, muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(head)
 

@@ -17,6 +17,29 @@ internal enum class ChannelSuggestionReason(val label: String) {
     YOUTUBE("Trouvée sur YouTube")
 }
 
+private fun channelKey(video: Video) = video.channelId.ifBlank { video.channel.ifBlank { video.id } }
+
+/**
+ * Espace les chaînes : entre deux vidéos d’une même chaîne, au moins [gap] vidéos d’autres chaînes quand c’est possible.
+ * On garde l’ordre des goûts, en allant chercher au plus [window] places plus loin la première vidéo d’une autre chaîne.
+ * [before] donne la fin de la liste déjà affichée, pour enchaîner sans répétition lors du défilement infini.
+ */
+internal fun spreadChannels(videos: List<Video>, gap: Int = 3, before: List<Video> = emptyList(), window: Int = 40): List<Video> {
+    if (videos.size < 2) return videos
+    val pending = videos.toMutableList()
+    val recent = ArrayDeque(before.takeLast(gap).map(::channelKey))
+    val result = ArrayList<Video>(videos.size)
+    while (pending.isNotEmpty()) {
+        val limit = minOf(window, pending.size)
+        val pick = (0 until limit).firstOrNull { channelKey(pending[it]) !in recent } ?: 0
+        val video = pending.removeAt(pick)
+        result += video
+        recent.addLast(channelKey(video))
+        while (recent.size > gap) recent.removeFirst()
+    }
+    return result
+}
+
 /** Garde le classement des goûts à égalité et fait passer chaque créateur avant ses répétitions. */
 internal fun rotateShorts(ranked: List<Video>, watched: Set<String>, impressions: Map<String, Int>,
                           recent: Set<String> = emptySet()): List<Video> {
@@ -238,9 +261,9 @@ class Recommender(
             video to mixed(video, penalty + if (liked) 0.0 else skimPenalty(video))
         }.sortedWith(compareByDescending<Pair<Video, Double>> { it.second }.thenByDescending { it.first.published })
             .map { it.first }
-        if (tuning.discovery == 0) return ranked
+        if (tuning.discovery == 0) return spreadChannels(ranked)
         val (known, unknown) = ranked.partition { knows(it.channelId) }
-        if (known.isEmpty() || unknown.isEmpty()) return ranked
+        if (known.isEmpty() || unknown.isEmpty()) return spreadChannels(ranked)
         // Une place sur « every » revient à une chaîne inconnue (20 % → 1 sur 5).
         val every = (100.0 / tuning.discovery).toInt().coerceAtLeast(1)
         val result = ArrayList<Video>(ranked.size)
@@ -252,7 +275,7 @@ class Recommender(
             result += if (discover) b.next() else a.next()
             slot++
         }
-        return result
+        return spreadChannels(result)
     }
 
     internal fun suggestChannels(candidates: List<Video>, extra: List<ChannelProfile> = emptyList(),
