@@ -491,6 +491,10 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("direct_quality", value).apply() }
 
     /** Passage automatique en picture-in-picture quand on quitte l’appli pendant une lecture. */
+    /** Bande des chaînes (avatars) en haut de l’accueil. */
+    var homeChannels: Boolean
+        get() = prefs.getBoolean("home_channels", true)
+        set(value) { prefs.edit().putBoolean("home_channels", value).apply() }
     var pictureInPicture: Boolean
         get() = prefs.getBoolean("picture_in_picture", true)
         set(value) { prefs.edit().putBoolean("picture_in_picture", value).apply() }
