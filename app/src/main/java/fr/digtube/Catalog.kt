@@ -496,6 +496,10 @@ class Library(context: Context) {
     var hideChannelExplained: Boolean
         get() = prefs.getBoolean("hide_channel_explained", false)
         set(value) { prefs.edit().putBoolean("hide_channel_explained", value).apply() }
+    /** Vidéos de l’accueil et de la recherche sur toute la largeur de l’écran, sans coins arrondis. */
+    var wideVideos: Boolean
+        get() = prefs.getBoolean("wide_videos", false)
+        set(value) { prefs.edit().putBoolean("wide_videos", value).apply() }
     /** Bande des chaînes (avatars) en haut de l’accueil. */
     var homeChannels: Boolean
         get() = prefs.getBoolean("home_channels", true)
