@@ -159,6 +159,9 @@ internal class DirectPlayer(
     }
 
     val isPlaying get() = !released && exo.isPlaying
+    /** Chapitres de la vidéo (début en secondes, titre), vides s’il n’y en a pas. */
+    var chapters: List<Pair<Double, String>> = emptyList()
+        private set
 
     fun start() {
         Thread {
@@ -166,6 +169,8 @@ internal class DirectPlayer(
             a.runOnUiThread {
                 if (released) return@runOnUiThread
                 outcome.onSuccess { info ->
+                    chapters = runCatching { info.streamSegments.orEmpty()
+                        .map { it.startTimeSeconds.toDouble() to it.title.orEmpty() }.sortedBy { it.first } }.getOrDefault(emptyList())
                     onRelated(Extraction.videos(info.relatedItems))
                     onInfo(info)
                     val source = runCatching { source(info) }.getOrElse { fail(it.message ?: "Aucun flux lisible."); return@runOnUiThread }

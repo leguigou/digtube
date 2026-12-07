@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FULLSCREEN, FULLSCREEN_EXIT, SPEED
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -172,6 +172,32 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                     canvas.drawLine(16f, 9f, 21f, 15f, paint)
                     canvas.drawLine(21f, 9f, 16f, 15f, paint)
                 }
+            }
+            Glyph.PAUSE -> {
+                canvas.drawRoundRect(6.5f, 5f, 10f, 19f, 1f, 1f, paint.apply { style = Paint.Style.FILL })
+                canvas.drawRoundRect(14f, 5f, 17.5f, 19f, 1f, 1f, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            Glyph.SKIP_BACK -> {
+                path(18f, 5.5f, 8.5f, 12f, 18f, 18.5f, fill = true)
+                canvas.drawLine(6.5f, 5.5f, 6.5f, 18.5f, paint)
+            }
+            Glyph.SKIP_NEXT -> {
+                path(6f, 5.5f, 15.5f, 12f, 6f, 18.5f, fill = true)
+                canvas.drawLine(17.5f, 5.5f, 17.5f, 18.5f, paint)
+            }
+            Glyph.FULLSCREEN -> {
+                path(4f, 9f, 4f, 4f, 9f, 4f); path(15f, 4f, 20f, 4f, 20f, 9f)
+                path(20f, 15f, 20f, 20f, 15f, 20f); path(9f, 20f, 4f, 20f, 4f, 15f)
+            }
+            Glyph.FULLSCREEN_EXIT -> {
+                path(4f, 9f, 9f, 9f, 9f, 4f); path(15f, 4f, 15f, 9f, 20f, 9f)
+                path(20f, 15f, 15f, 15f, 15f, 20f); path(9f, 20f, 9f, 15f, 4f, 15f)
+            }
+            Glyph.SPEED -> {
+                canvas.drawArc(3f, 5f, 21f, 23f, 160f, 220f, false, paint)
+                canvas.drawLine(12f, 14f, 16.5f, 9.5f, paint)
+                canvas.drawCircle(12f, 14f, 1.2f, paint)
             }
             Glyph.CAMERA -> {
                 path(3f, 8f, 7.5f, 8f, 9f, 5.5f, 15f, 5.5f, 16.5f, 8f, 21f, 8f, 21f, 19f, 3f, 19f, 3f, 8f)
