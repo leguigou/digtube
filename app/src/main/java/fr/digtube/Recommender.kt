@@ -72,13 +72,15 @@ data class Tuning(
     val dislikes: Int = 60,
     /** Poids de l’historique de visionnage (chaînes souvent regardées, sujets des vidéos vues). */
     val history: Int = 30,
-    val inlinePreviews: Boolean = true
+    val inlinePreviews: Boolean = true,
+    /** Poids des vidéos liées à ce que tu as aimé ou regardé (0 = ne pas les chercher). */
+    val related: Int = 60
 ) {
     fun encode(): JSONObject = JSONObject()
         .put("channelLikes", channelLikes).put("videoLikes", videoLikes).put("follows", follows)
         .put("keywords", keywords).put("freshness", freshness).put("discovery", discovery)
         .put("memoryDays", memoryDays).put("hideLiked", hideLiked).put("shortsInHome", shortsInHome)
-        .put("dislikes", dislikes).put("history", history).put("inlinePreviews", inlinePreviews)
+        .put("dislikes", dislikes).put("history", history).put("inlinePreviews", inlinePreviews).put("related", related)
 
     companion object {
         val MEMORY_CHOICES = listOf(7, 30, 90, 365, 0)
@@ -94,7 +96,8 @@ data class Tuning(
                 memoryDays = json.optInt("memoryDays", base.memoryDays).takeIf { it in MEMORY_CHOICES } ?: base.memoryDays,
                 hideLiked = json.optBoolean("hideLiked", base.hideLiked), shortsInHome = json.optBoolean("shortsInHome", base.shortsInHome),
                 dislikes = weight("dislikes", base.dislikes), history = weight("history", base.history),
-                inlinePreviews = json.optBoolean("inlinePreviews", base.inlinePreviews)
+                inlinePreviews = json.optBoolean("inlinePreviews", base.inlinePreviews),
+                related = weight("related", base.related)
             )
         }
     }
@@ -116,16 +119,26 @@ class Recommender(
     val tuning: Tuning,
     private val disliked: List<Pair<Video, Long>> = emptyList(),
     private val watched: List<Watched> = emptyList(),
-    private val now: Long = System.currentTimeMillis()
+    private val now: Long = System.currentTimeMillis(),
+    /** Chaînes masquées par l’utilisateur : jamais proposées. */
+    private val hidden: Set<String> = emptySet()
 ) {
     private val dislikedIds = disliked.map { it.first.id }.toSet()
     private val watchedIds = watched.map { it.video.id }.toSet()
 
-    /** Les lectures approfondies favorisent la chaîne. Les passages rapides agissent uniquement sur les sujets. */
+    /**
+     * Attachement à une chaîne : nombre de JOURS différents où tu l’as regardée (pas le nombre de lectures).
+     * Une chaîne enchaînée un seul soir pèse moins qu’une chaîne qui revient au fil des semaines.
+     * Les passages rapides ne comptent pas ; l’ancienneté du dernier visionnage atténue le tout.
+     */
     private val watchLove: Map<String, Double> = watched
         .filter { it.video.channelId.isNotBlank() && it.video.id !in dislikedIds && it.engagement > 0 }
         .groupBy { it.video.channelId }
-        .mapValues { (_, list) -> (list.sumOf { decay(it.at) * it.engagement } / 3).coerceIn(0.0, 1.0) }
+        .mapValues { (_, list) ->
+            val days = list.flatMap { listOf(it.first, it.at) }.filter { it > 0 }.mapTo(HashSet()) { it / 86_400_000 }.size
+            val depth = list.maxOf { it.engagement }.coerceIn(.3, 1.0)
+            (.35 * kotlin.math.log2(1.0 + days) * depth * decay(list.maxOf { it.at })).coerceIn(0.0, 1.0)
+        }
 
     private val skimmedTopics: Map<String, Double> by lazy {
         val evidence = mutableMapOf<String, Pair<Int, Double>>()
@@ -252,13 +265,14 @@ class Recommender(
         return base * (0.75 + 0.5 * noise)
     }
 
-    fun rank(videos: List<Video>, filterSimilar: (Video) -> Boolean = { true }): List<Video> {
+    /** [boost] : bonus de 0 à 1 par vidéo (vidéos liées), pondéré par le réglage « Vidéos liées ». */
+    fun rank(videos: List<Video>, filterSimilar: (Video) -> Boolean = { true }, boost: Map<String, Double> = emptyMap()): List<Video> {
         val ranked = videos.distinctBy(Video::id).mapNotNull { video ->
             val liked = video.id in likedIds
-            if (video.id in dislikedIds || (tuning.hideLiked && liked)) return@mapNotNull null
+            if (video.id in dislikedIds || (tuning.hideLiked && liked) || video.channelId in hidden) return@mapNotNull null
             val penalty = if (liked) 0.0 else tuning.dislikes / 100.0 * dislikeScore(video.title)
             if (penalty >= .45 && filterSimilar(video)) return@mapNotNull null
-            video to mixed(video, penalty + if (liked) 0.0 else skimPenalty(video))
+            video to mixed(video, penalty + if (liked) 0.0 else skimPenalty(video)) + tuning.related / 100.0 * (boost[video.id] ?: 0.0)
         }.sortedWith(compareByDescending<Pair<Video, Double>> { it.second }.thenByDescending { it.first.published })
             .map { it.first }
         if (tuning.discovery == 0) return spreadChannels(ranked)
@@ -280,7 +294,7 @@ class Recommender(
 
     internal fun suggestChannels(candidates: List<Video>, extra: List<ChannelProfile> = emptyList(),
                                  excludedChannels: Set<String> = emptySet()): List<ChannelSuggestion> {
-        val excluded = followed + channelLove.keys + excludedChannels
+        val excluded = followed + channelLove.keys + excludedChannels + hidden
         val names = mutableMapOf<String, String>()
         val scores = mutableMapOf<String, Double>()
         val reasons = mutableMapOf<String, Pair<ChannelSuggestionReason, Double>>()
