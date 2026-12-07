@@ -114,13 +114,13 @@ internal class Studio(private val activity: MainActivity) {
         save = activity.button("Exporter en PNG", true) { export() }
         tools.addView(save)
         tools.addView(activity.button("Vitesse") {
-            val rates = floatArrayOf(.25f, .5f, 1f, 1.5f, 2f)
-            android.app.AlertDialog.Builder(activity).setTitle("Vitesse de lecture")
-                .setSingleChoiceItems(arrayOf("0,25×", "0,5×", "1×", "1,5×", "2×"), rates.indexOfFirst { it == speed }) { dialog, selected ->
-                    speed = rates[selected]
+            val rates = listOf(.25f to "0,25×", .5f to "0,5×", 1f to "1×", 1.5f to "1,5×", 2f to "2×")
+            activity.optionSheet("Vitesse de lecture", rates.map { (rate, name) ->
+                Triple(if (rate == speed) Glyph.CHECK else Glyph.PLAY, name) {
+                    speed = rate
                     applySpeed()
-                    dialog.dismiss()
-                }.show()
+                }
+            })
         })
         container.addView(tools)
         select(index)

@@ -1,7 +1,6 @@
 package fr.digtube
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
@@ -29,7 +28,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import android.widget.PopupMenu
 import android.text.TextUtils
 import android.icu.text.RelativeDateTimeFormatter
 import java.util.Locale
@@ -1760,10 +1758,8 @@ class MainActivity : Activity() {
                 isFocusable = true
                 addView(icon(Glyph.LOGOUT, heart), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
                 setOnClickListener {
-                    AlertDialog.Builder(this@MainActivity).setTitle("Se déconnecter de YouTube ?")
-                        .setMessage("Tes J’aime, chaînes suivies et réglages restent sur ce téléphone.")
-                        .setNegativeButton("Annuler", null)
-                        .setPositiveButton("Se déconnecter") { _, _ -> account.disconnect() }.show()
+                    confirmSheet(Glyph.LOGOUT, "Se déconnecter de YouTube ?",
+                        "Tes J’aime, chaînes suivies et réglages restent sur ce téléphone.", "Se déconnecter") { account.disconnect() }
                 }
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
             content.addView(actions)
@@ -1970,15 +1966,14 @@ class MainActivity : Activity() {
                     isFocusable = true
                     contentDescription = "Se désabonner de ${channel.name}"
                     setOnClickListener {
-                        AlertDialog.Builder(this@MainActivity).setTitle("Se désabonner de ${channel.name} ?")
-                            .setMessage("La chaîne ne sera plus dans ton fil. Tu pourras t’y réabonner depuis sa page ou la recherche.")
-                            .setNegativeButton("Annuler", null)
-                            .setPositiveButton("Se désabonner") { _, _ ->
-                                library.unfollow(channel.id)
-                                feedCache = null
-                                notice("Désabonné de ${channel.name}.")
-                                show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
-                            }.show()
+                        confirmSheet(Glyph.CHANNELS, "Se désabonner de ${channel.name} ?",
+                            "La chaîne ne sera plus dans ton fil. Tu pourras t’y réabonner depuis sa page ou la recherche.",
+                            "Se désabonner", danger = true) {
+                            library.unfollow(channel.id)
+                            feedCache = null
+                            notice("Désabonné de ${channel.name}.")
+                            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+                        }
                     }
                 })
                 body.addView(line, LinearLayout.LayoutParams(-1, -2))
@@ -2052,13 +2047,13 @@ class MainActivity : Activity() {
         }
         suggested.take(channelSuggestionsShown).forEach { suggestionCard(body, it) }
         if (dismissed.isNotEmpty()) body.addView(button("Chaînes écartées") {
-            AlertDialog.Builder(this).setTitle("Rétablir une chaîne")
-                .setItems(dismissed.map { it.name.ifBlank { it.id } }.toTypedArray()) { _, index ->
-                    library.restoreChannelSuggestion(dismissed[index].id)
+            optionSheet("Rétablir une chaîne", dismissed.map { channel ->
+                Triple(Glyph.REFRESH, channel.name.ifBlank { channel.id }) {
+                    library.restoreChannelSuggestion(channel.id)
                     show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
                     notice("Chaîne rétablie dans les suggestions.", short = true)
                 }
-                .setNegativeButton("Fermer", null).show()
+            })
         })
         val online = library.apiKey.isNotBlank() && interests.isNotEmpty() && !channelDiscoveryDone
         if (channelDiscoveryRetryAt > System.currentTimeMillis()) body.addView(label(
@@ -2661,9 +2656,8 @@ class MainActivity : Activity() {
         options.setOnClickListener {
             optionSheet("Options du Short", buildList {
                 add(Triple(Glyph.LIST, "Description") {
-                    AlertDialog.Builder(this@MainActivity).setTitle(current.label)
-                        .setMessage(current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } })
-                        .setPositiveButton("Fermer", null).show()
+                    confirmSheet(Glyph.LIST, current.label,
+                        current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } }, null, cancel = "Fermer")
                 })
                 add(Triple(Glyph.LIBRARY, "Garder dans mes Shorts") {
                     library.saveShort(current)
@@ -3275,15 +3269,13 @@ class MainActivity : Activity() {
             SettingsPage.ERASE -> settingsCard(Glyph.TRASH, "Effacer mes J’aime", "Supprime l’historique des vidéos et des chaînes " +
                 "aimées sur ce téléphone. Pense à exporter tes données avant.") { box ->
                 box.addView(button("Effacer l’historique", glyph = Glyph.TRASH) {
-                    AlertDialog.Builder(this).setTitle("Effacer tous tes J’aime ?")
-                        .setMessage("Pense à exporter tes données avant. Cette action ne peut pas être annulée.")
-                        .setNegativeButton("Annuler", null)
-                        .setPositiveButton("Effacer") { _, _ ->
-                            library.clearHistory()
-                            feedCache = null
-                            notice("Historique effacé.")
-                            openSettings()
-                        }.show()
+                    confirmSheet(Glyph.TRASH, "Effacer tous tes J’aime ?",
+                        "Pense à exporter tes données avant. Cette action ne peut pas être annulée.", "Effacer", danger = true) {
+                        library.clearHistory()
+                        feedCache = null
+                        notice("Historique effacé.")
+                        openSettings()
+                    }
                 })
             }
         }
@@ -3564,15 +3556,13 @@ class MainActivity : Activity() {
         }
 
         content.addView(button("Tout vider", glyph = Glyph.TRASH) {
-            AlertDialog.Builder(this).setTitle("Vider tous les caches ?")
-                .setMessage("${Space.label(total)} seront libérés. Les images et résultats se rechargeront au fil de la navigation.\n\n" +
-                    "Tes J’aime, abonnements, historique, réglages et clés sont conservés.")
-                .setNegativeButton("Annuler", null)
-                .setPositiveButton("Tout vider") { _, _ ->
-                    rows.forEach { row -> row.clear?.invoke() }
-                    notice("Caches vidés : ${Space.label(total)} libérés.")
-                    show(Screen.SETTINGS)
-                }.show()
+            confirmSheet(Glyph.TRASH, "Vider tous les caches ?",
+                "${Space.label(total)} seront libérés. Les images et résultats se rechargeront au fil de la navigation.\n\n" +
+                    "Tes J’aime, abonnements, historique, réglages et clés sont conservés.", "Tout vider") {
+                rows.forEach { row -> row.clear?.invoke() }
+                notice("Caches vidés : ${Space.label(total)} libérés.")
+                show(Screen.SETTINGS)
+            }
         }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(4)) })
 
         // Rappel : les données personnelles ne sont pas un cache.
@@ -3673,11 +3663,9 @@ class MainActivity : Activity() {
         fun manualEntry() = ask("Nom du modèle", "ex. deepseek-chat", 120) { pick(it) }
         fun openModels() {
             if (available.isEmpty()) {
-                AlertDialog.Builder(this).setTitle("Aucune liste pour l’instant")
-                    .setMessage("Appuie sur « Tester la connexion » : DigTube vérifie ta clé et récupère les modèles de ton fournisseur. " +
-                        "Tu peux aussi saisir le nom à la main.")
-                    .setNegativeButton("Fermer", null)
-                    .setPositiveButton("Saisir à la main") { _, _ -> manualEntry() }.show()
+                confirmSheet(Glyph.SPARK, "Aucune liste pour l’instant",
+                    "Appuie sur « Tester la connexion » : DigTube vérifie ta clé et récupère les modèles de ton fournisseur. " +
+                        "Tu peux aussi saisir le nom à la main.", "Saisir à la main", cancel = "Fermer") { manualEntry() }
                 return
             }
             choiceSheet("Choisir un modèle", "${config.providerName} · ${available.size} modèle${if (available.size > 1) "s" else ""}",
@@ -3921,15 +3909,15 @@ class MainActivity : Activity() {
         }
         val hidden = library.hiddenChannels()
         if (hidden.isNotEmpty()) box.addView(button("Chaînes masquées · ${hidden.size}", glyph = Glyph.CLOSE) {
-            AlertDialog.Builder(this).setTitle("Rétablir une chaîne masquée")
-                .setItems(hidden.map { it.name.ifBlank { it.id } }.toTypedArray()) { _, index ->
-                    library.unhideChannel(hidden[index].id)
+            optionSheet("Rétablir une chaîne masquée", hidden.map { channel ->
+                Triple(Glyph.REFRESH, channel.name.ifBlank { channel.id }) {
+                    library.unhideChannel(channel.id)
                     feedCache = null
                     relatedCache = null
-                    notice("${hidden[index].name} est rétablie.", short = true)
+                    notice("${channel.name} est rétablie.", short = true)
                     show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
                 }
-                .setNegativeButton("Fermer", null).show()
+            })
         })
         box.addView(button("Valeurs par défaut", glyph = Glyph.HISTORY) { library.tuning = Tuning(); discoveryCache = null; show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0) })
     }
@@ -4135,11 +4123,9 @@ class MainActivity : Activity() {
             }
             compactRow(body, video, Screen.HISTORY, showChannel = true, note = note)
             body.getChildAt(body.childCount - 1).setOnLongClickListener {
-                AlertDialog.Builder(this).setTitle("Retirer de l’historique ?")
-                    .setMessage(video.title.ifBlank { "Cette vidéo" })
-                    .setNegativeButton("Annuler", null)
-                    .setPositiveButton("Retirer") { _, _ -> library.removeWatch(entry.video.id); show(Screen.HISTORY, readingOrigin?.scrollY ?: 0) }
-                    .show()
+                confirmSheet(Glyph.HISTORY, "Retirer de l’historique ?", video.title.ifBlank { "Cette vidéo" }, "Retirer") {
+                    library.removeWatch(entry.video.id); show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
+                }
                 true
             }
         }
@@ -4152,16 +4138,14 @@ class MainActivity : Activity() {
         gap(body)
         body.addView(label("Astuce : appui long sur une vidéo pour la retirer de l’historique.", 12, muted).apply { setPadding(dp(4), 0, 0, dp(4)) })
         body.addView(button("Effacer l’historique de visionnage", glyph = Glyph.TRASH) {
-            AlertDialog.Builder(this).setTitle("Effacer tout l’historique de visionnage ?")
-                .setMessage("Tes J’aime et tes abonnements ne sont pas touchés. Cette action ne peut pas être annulée.")
-                .setNegativeButton("Annuler", null)
-                .setPositiveButton("Effacer") { _, _ ->
-                    library.clearWatched()
-                    shortExposedThisLaunch.clear()
-                    shortSession = null
-                    startFeedRotation()
-                    show(Screen.HISTORY)
-                }.show()
+            confirmSheet(Glyph.TRASH, "Effacer tout l’historique de visionnage ?",
+                "Tes J’aime et tes abonnements ne sont pas touchés. Cette action ne peut pas être annulée.", "Effacer", danger = true) {
+                library.clearWatched()
+                shortExposedThisLaunch.clear()
+                shortSession = null
+                startFeedRotation()
+                show(Screen.HISTORY)
+            }
         })
     }
 
@@ -4423,12 +4407,9 @@ class MainActivity : Activity() {
     private fun offerRestore() {
         if (!library.isEmpty() || library.restoreOffered) return
         library.restoreOffered = true
-        AlertDialog.Builder(this).setTitle("Récupérer tes données ?")
-            .setMessage("Si tu avais déjà utilisé DigTube, choisis le fichier « $BACKUP_NAME » dans Téléchargements › DigTube " +
-                "pour retrouver tes J’aime, tes chaînes et tes réglages.")
-            .setNegativeButton("Plus tard", null)
-            .setPositiveButton("Choisir le fichier") { _, _ -> importData() }
-            .show()
+        confirmSheet(Glyph.UPLOAD, "Récupérer tes données ?",
+            "Si tu avais déjà utilisé DigTube, choisis le fichier « $BACKUP_NAME » dans Téléchargements › DigTube " +
+                "pour retrouver tes J’aime, tes chaînes et tes réglages.", "Choisir le fichier", cancel = "Plus tard") { importData() }
     }
 
     private fun exportData(json: Boolean) {
@@ -4798,17 +4779,22 @@ class MainActivity : Activity() {
                 Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
             ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.CLOSE, "Masquer la chaîne ${video.channel.ifBlank { "" }}".trim()) {
                 val channel = Channel(video.channelId, video.channel.ifBlank { video.channelId })
-                AlertDialog.Builder(this).setTitle("Masquer ${channel.name} ?")
-                    .setMessage("Ses vidéos ne seront plus proposées dans ton fil ni dans les suggestions. " +
-                        "Tu pourras la rétablir dans Réglages › Mes recommandations.")
-                    .setNegativeButton("Annuler", null)
-                    .setPositiveButton("Masquer") { _, _ ->
-                        library.hideChannel(channel)
-                        if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
-                        feedCache = null
-                        notice("${channel.name} est masquée.", short = true)
-                        show(screen, readingOrigin?.scrollY ?: 0)
-                    }.show()
+                fun hide() {
+                    library.hideChannel(channel)
+                    if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
+                    feedCache = null
+                    notice("${channel.name} est masquée. Rétablir : Réglages › Mes recommandations.", short = true)
+                    show(screen, readingOrigin?.scrollY ?: 0)
+                }
+                // Explication montrée une seule fois : ensuite, la chaîne est masquée directement.
+                if (library.hideChannelExplained) hide()
+                else confirmSheet(Glyph.CLOSE, "Masquer ${channel.name} ?",
+                    "Ses vidéos ne seront plus proposées dans ton fil ni dans les suggestions. " +
+                        "Tu pourras la rétablir dans Réglages › Mes recommandations.\n\n" +
+                        "Les prochaines fois, la chaîne sera masquée sans cette question.", "Masquer", danger = true) {
+                    library.hideChannelExplained = true
+                    hide()
+                }
             }.takeIf { YouTubeLinks.isChannelId(video.channelId) }))
         }
         return menu
@@ -5223,7 +5209,59 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun optionSheet(title: String, options: List<Triple<Glyph, String, () -> Unit>>) {
+    /**
+     * Fenêtre de confirmation au style DigTube (carte arrondie en bas d’écran, pastille d’icône, boutons arrondis),
+     * à la place des boîtes de dialogue Android. [confirm] null : simple message avec un bouton [cancel].
+     */
+    internal fun confirmSheet(glyph: Glyph, title: String, message: String, confirm: String?, cancel: String = "Annuler",
+                              danger: Boolean = false, extra: View? = null, onConfirm: () -> Unit = {}) {
+        val dialog = android.app.Dialog(this)
+        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
+        val sheet = column().apply {
+            background = rounded(card, 24)
+            setPadding(dp(20), dp(20), dp(20), dp(16))
+            elevation = dp(6).toFloat()
+        }
+        val head = row()
+        head.addView(FrameLayout(this).apply {
+            background = if (danger) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(heart) }
+                else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }
+            addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        head.addView(label(title, 19, textColor, true).apply {
+            setPadding(dp(14), 0, 0, 0)
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            isAccessibilityHeading = true
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        sheet.addView(head)
+        if (message.isNotBlank()) {
+            val text = label(message, 15, muted).apply { setLineSpacing(0f, 1.15f); setPadding(0, dp(12), 0, 0) }
+            // Long texte (ex. description) : zone défilante pour garder les boutons visibles.
+            if (message.length > 500) sheet.addView(ScrollView(this).apply { addView(text) },
+                LinearLayout.LayoutParams(-1, (frame.height * .5f).toInt()))
+            else sheet.addView(text)
+        }
+        extra?.let { sheet.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) }) }
+        val actions = row().apply { gravity = Gravity.END; setPadding(0, dp(18), 0, 0) }
+        actions.addView(button(cancel) { dialog.dismiss() })
+        if (confirm != null) actions.addView(button(confirm, true) { dialog.dismiss(); onConfirm() },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+        sheet.addView(actions, LinearLayout.LayoutParams(-1, -2))
+        shell.addView(sheet)
+        dialog.setContentView(shell)
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM)
+            if (extra != null) setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        }
+        extra?.requestFocus()
+    }
+
+    internal fun optionSheet(title: String, options: List<Triple<Glyph, String, () -> Unit>>) {
         val dialog = android.app.Dialog(this)
         val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
         val sheet = column().apply {
@@ -5261,10 +5299,14 @@ class MainActivity : Activity() {
     }
 
     internal fun popup(anchor: View, options: List<Pair<String, () -> Unit>>) {
-        val menu = PopupMenu(this, anchor)
-        options.forEachIndexed { index, option -> menu.menu.add(0, index, index, option.first) }
-        menu.setOnMenuItemClickListener { item -> options[item.itemId].second(); true }
-        menu.show()
+        // Même feuille que les autres menus de l’appli (plus de menu Android natif).
+        optionSheet("Options", options.map { (name, action) ->
+            Triple(when {
+                name.startsWith("Partager") -> Glyph.SHARE
+                name.contains("YouTube") -> Glyph.EXTERNAL
+                else -> Glyph.MORE
+            }, name, action)
+        })
     }
 
     internal fun icon(glyph: Glyph, ink: Int) = ImageView(this).apply {
@@ -5506,11 +5548,9 @@ class MainActivity : Activity() {
     private fun ask(title: String, hint: String, limit: Int, done: (String) -> Unit) {
         val field = input(hint)
         field.filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
-        val box = column().apply { setPadding(dp(22), dp(10), dp(22), 0); addView(field) }
-        AlertDialog.Builder(this).setTitle(title).setView(box).setNegativeButton("Annuler", null)
-            .setPositiveButton("Valider") { _, _ ->
-                field.text.toString().trim().takeIf(String::isNotBlank)?.let(done)
-            }.show()
+        confirmSheet(Glyph.LINK, title, "", "Valider", extra = field) {
+            field.text.toString().trim().takeIf(String::isNotBlank)?.let(done)
+        }
     }
 
     internal fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
