@@ -160,6 +160,10 @@ class MainActivity : Activity() {
     private var lifted: Triple<View, android.view.ViewGroup, android.view.ViewGroup.LayoutParams>? = null
     /** Vidéos liées à ce que tu as aimé ou regardé (une lecture par actualisation). */
     private var relatedCache: List<RelatedPick>? = null
+    /** Chaînes masquées (copie en mémoire) : le fil infini et les encarts les sautent sans recharger. */
+    private val hiddenIds: MutableSet<String> by lazy { library.hiddenChannels().mapTo(HashSet(), Channel::id) }
+    /** Vues affichées, par chaîne : masquer une chaîne les retire sur place (second : garder la place dans une grille). */
+    private val channelViews = java.util.WeakHashMap<View, Pair<String, Boolean>>()
     private var playbackWatch: PlaybackWatch? = null
     private var playbackVideo: Video? = null
     private var playbackEntry: Int? = null
@@ -903,7 +907,7 @@ class MainActivity : Activity() {
         val layoutSeed = Recommender.shuffleSeed xor (refreshRound.toLong() * 0x9E3779B97F4A7C15uL.toLong())
         val layoutRandom = java.util.Random(layoutSeed)
         fun fillPosts() {
-            val pool = feedPosts.orEmpty().sortedWith(compareBy<Pair<Channel, Post>> { (_, post) -> post.id in recentPosts }
+            val pool = feedPosts.orEmpty().filter { (owner, _) -> owner.id !in hiddenIds }.sortedWith(compareBy<Pair<Channel, Post>> { (_, post) -> post.id in recentPosts }
                 .thenBy { (_, post) -> java.util.Random(post.id.hashCode().toLong() xor layoutSeed).nextDouble() })
             val scroll = readingOrigin
             val top = if (scroll != null && scroll.scrollY > 0) IntArray(2).also(scroll::getLocationInWindow)[1] else null
@@ -927,6 +931,7 @@ class MainActivity : Activity() {
                 val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
                 box.addView(label("Post · ${owner.name}", 12, accent, true).apply { setPadding(0, dp(12), 0, 0) })
                 channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
+                trackChannel(box, owner.id)
                 holder.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
             }
         }
@@ -952,7 +957,7 @@ class MainActivity : Activity() {
             } else if (shortsOk) {
                 val count = if (gridNext) HOME_SHORT_GRID_SIZE else HOME_SHORT_CAROUSEL_SIZE
                 val end = minOf(clipCursor + count, clips.size)
-                val chunk = clips.subList(clipCursor, end)
+                val chunk = clips.subList(clipCursor, end).filter { it.channelId !in hiddenIds }
                 if (clipCursor == 0) impress(chunk.take(HOME_SHORT_GRID_SIZE))
                 if (gridNext) {
                     shortGrid(target, chunk, "Shorts", Screen.HOME, columns = 2, more = { show(Screen.SHORTS) })
@@ -3912,6 +3917,7 @@ class MainActivity : Activity() {
             optionSheet("Rétablir une chaîne masquée", hidden.map { channel ->
                 Triple(Glyph.REFRESH, channel.name.ifBlank { channel.id }) {
                     library.unhideChannel(channel.id)
+                    hiddenIds -= channel.id
                     feedCache = null
                     relatedCache = null
                     notice("${channel.name} est rétablie.", short = true)
@@ -4462,7 +4468,9 @@ class MainActivity : Activity() {
     }
 
     internal fun card(list: LinearLayout, video: Video, from: Screen, reason: String? = null) {
+        if (from == Screen.HOME && video.channelId in hiddenIds) return
         val item = column()
+        trackChannel(item, video.channelId)
         val previews = from == Screen.HOME && feedPreview.attached && !video.explicitShort
         fun openVideo() {
             if (previews) feedPreview.open(video) { seconds -> watch(video, from, startAt = seconds) }
@@ -4546,6 +4554,7 @@ class MainActivity : Activity() {
             contentDescription = video.label
             setOnClickListener { watch(video, from) }
         }
+        trackChannel(line, video.channelId)
         val cover = MediaFrame(16f / 9f).apply {
             background = rounded(surface, 14)
             clipToOutline = true
@@ -4594,6 +4603,21 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun trackChannel(view: View, channelId: String, keepSpace: Boolean = false) {
+        if (channelId.isNotBlank()) channelViews[view] = channelId to keepSpace
+    }
+
+    /** Retire en fondu toutes les vues affichées d’une chaîne ; dans une grille de Shorts, la case reste vide. */
+    private fun removeChannelViews(channelId: String) {
+        channelViews.entries.filter { it.value.first == channelId }.map { it.key to it.value.second }.forEach { (view, keep) ->
+            channelViews.remove(view)
+            view.animate().alpha(0f).setDuration(220).withEndAction {
+                view.visibility = if (keep) View.INVISIBLE else View.GONE
+                view.alpha = 1f
+            }.start()
+        }
+    }
+
     /** Étiquette courte d’une recommandation ; la raison complète s’affiche d’un appui sur l’étiquette. */
     private fun shortReason(reason: String): String = when {
         reason == "Découverte" || reason.startsWith("Trouvée") -> "Découverte"
@@ -4632,6 +4656,7 @@ class MainActivity : Activity() {
         val line = row().apply { gravity = Gravity.TOP }
         val tiles = videos.mapIndexed { index, video ->
             shortTile(video) { openShortFromShelf(videos, index, Screen.HOME) }.also { tile ->
+                trackChannel(tile, video.channelId)
                 line.addView(tile, LinearLayout.LayoutParams(dp(120), -2).apply {
                     if (index > 0) marginStart = spacing
                 })
@@ -4668,7 +4693,7 @@ class MainActivity : Activity() {
                 val cell = if (video == null) View(this) else shortTile(video) {
                     val index = rowIndex * columns + slot
                     if (onPlay != null) onPlay(index) else openShortFromShelf(videos, index, from)
-                }
+                }.also { trackChannel(it, video.channelId, keepSpace = true) }
                 line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (slot > 0) marginStart = dp(8)
                 })
@@ -4782,9 +4807,11 @@ class MainActivity : Activity() {
                 fun hide() {
                     library.hideChannel(channel)
                     if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
-                    feedCache = null
+                    hiddenIds += channel.id
+                    // Pas de rechargement : les vidéos, Shorts et posts de la chaîne disparaissent sur place.
+                    removeChannelViews(channel.id)
+                    homeChannelStrip?.let { favouriteStrip(it, home = true) }
                     notice("${channel.name} est masquée. Rétablir : Réglages › Mes recommandations.", short = true)
-                    show(screen, readingOrigin?.scrollY ?: 0)
                 }
                 // Explication montrée une seule fois : ensuite, la chaîne est masquée directement.
                 if (library.hideChannelExplained) hide()
