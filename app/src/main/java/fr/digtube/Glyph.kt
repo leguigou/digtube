@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
@@ -168,6 +168,10 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                     canvas.drawLine(16f, 9f, 21f, 15f, paint)
                     canvas.drawLine(21f, 9f, 16f, 15f, paint)
                 }
+            }
+            Glyph.CAMERA -> {
+                path(3f, 8f, 7.5f, 8f, 9f, 5.5f, 15f, 5.5f, 16.5f, 8f, 21f, 8f, 21f, 19f, 3f, 19f, 3f, 8f)
+                canvas.drawCircle(12f, 13f, 3.6f, paint)
             }
             Glyph.CAPTIONS -> {
                 canvas.drawRoundRect(2.5f, 5f, 21.5f, 19f, 2.5f, 2.5f, paint)
