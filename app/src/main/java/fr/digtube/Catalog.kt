@@ -107,12 +107,13 @@ object YouTubeLinks {
     private fun youtube(uri: Uri) =
         uri.scheme == "https" && uri.host in listOf("youtube.com", "www.youtube.com", "m.youtube.com")
 
-    fun video(input: String): Video? {
+    /** [bare] : accepter un identifiant seul (11 caractères). Désactivé pour la recherche, où « lineborrajo » est un mot. */
+    fun video(input: String, bare: Boolean = true): Video? {
         val uri = url(input)
         val segments = uri.pathSegments
         val short = youtube(uri) && segments.firstOrNull() == "shorts"
         val id = when {
-            isVideoId(input.trim()) -> input.trim()
+            bare && isVideoId(input.trim()) -> input.trim()
             uri.scheme == "https" && uri.host == "youtu.be" -> segments.firstOrNull()
             youtube(uri) && segments.firstOrNull() == "watch" -> uri.getQueryParameter("v")
             youtube(uri) && segments.firstOrNull() in listOf("shorts", "embed", "live") -> segments.getOrNull(1)

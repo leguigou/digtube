@@ -13,7 +13,8 @@ internal enum class Glyph {
     COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA
 }
 
-internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1) : Drawable() {
+internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
+                             private val gradient: IntArray? = null) : Drawable() {
     override fun getIntrinsicWidth() = size
     override fun getIntrinsicHeight() = size
 
@@ -29,6 +30,9 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
         canvas.save()
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+        // Dégradé facultatif (repère 24 × 24 de l’icône), en diagonale.
+        if (gradient != null && paint.shader == null) paint.shader = android.graphics.LinearGradient(
+            3f, 3f, 21f, 21f, gradient, null, android.graphics.Shader.TileMode.CLAMP)
         fun path(vararg points: Float, fill: Boolean = false) {
             val shape = Path()
             shape.moveTo(points[0], points[1])

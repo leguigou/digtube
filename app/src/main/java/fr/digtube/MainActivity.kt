@@ -76,6 +76,10 @@ class MainActivity : Activity() {
     internal val onAccent get() = getColor(R.color.on_accent)
     internal val accentSurface get() = getColor(R.color.accent_surface)
     internal val line get() = getColor(R.color.line)
+    /** Prénom du compte Google connecté (nom de sa chaîne), pour saluer dans l’assistant. */
+    internal val firstName: String?
+        get() = if (::account.isInitialized) account.profile?.channels?.firstOrNull()?.name?.trim()
+            ?.substringBefore(' ')?.takeIf { it.length in 2..20 } else null
 
     private val worker = Executors.newSingleThreadExecutor()
     private val shortWorker = Executors.newSingleThreadExecutor()
@@ -1148,7 +1152,7 @@ class MainActivity : Activity() {
     internal fun find(raw: String, short: Boolean, more: Boolean) {
         val term = raw.trim()
         if (term.isBlank()) return
-        if (!short) YouTubeLinks.video(term)?.let { watch(it, Screen.SEARCH); return }
+        if (!short) YouTubeLinks.video(term, bare = false)?.let { watch(it, Screen.SEARCH); return }
         val old = if (short) shortResults else searchResults
         val catalog = Catalog(library.apiKey)
         if (!short && !more) {
@@ -1424,7 +1428,7 @@ class MainActivity : Activity() {
                 clear.visibility = if (term.isEmpty()) View.GONE else View.VISIBLE
                 val token = ++suggestToken
                 suggestHandler.removeCallbacksAndMessages(null)
-                if (term.isBlank() || YouTubeLinks.video(term) != null) { panel.visibility = View.GONE; return }
+                if (term.isBlank() || YouTubeLinks.video(term, bare = false) != null) { panel.visibility = View.GONE; return }
                 render(term, local(term))
                 // Petit délai pour ne pas interroger le service à chaque lettre.
                 suggestHandler.postDelayed({
@@ -4592,20 +4596,33 @@ class MainActivity : Activity() {
         val red = 0xFFFF0033.toInt()
         var dragging = false
         var fraction = 0f
-        val track = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFFFFF }
+        val track = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x8CFFFFFF.toInt() }
+        val shade = android.graphics.Paint()
+        val halo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x59000000 }
         val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = red }
         val timeline = object : View(this) {
+            private var shadedHeight = -1
             override fun onDraw(canvas: android.graphics.Canvas) {
-                val line = dp(if (dragging) 5 else 3).toFloat()
-                val bottom = height.toFloat()
-                canvas.drawRect(0f, bottom - line, width.toFloat(), bottom, track)
-                val x = width * fraction
-                canvas.drawRect(0f, bottom - line, x, bottom, fill)
-                val radius = dp(if (dragging) 8 else 5).toFloat()
-                canvas.drawCircle(x.coerceIn(radius, width - radius), bottom - line / 2f, radius, fill)
+                // Dégradé sombre en bas de l’image pour que le trait ressorte sur une vidéo claire.
+                if (shadedHeight != height) shade.shader = android.graphics.LinearGradient(
+                    0f, 0f, 0f, height.toFloat(), 0x00000000, 0x80000000.toInt(), android.graphics.Shader.TileMode.CLAMP)
+                shadedHeight = height
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shade)
+                // Trait en retrait des coins arrondis et remonté : le point n’est plus coupé.
+                val line = dp(if (dragging) 6 else 4).toFloat()
+                val center = height - dp(12).toFloat()
+                val start = dp(14).toFloat()
+                val end = width - dp(14).toFloat()
+                val half = line / 2f
+                canvas.drawRoundRect(start, center - half, end, center + half, half, half, track)
+                val x = start + (end - start) * fraction
+                canvas.drawRoundRect(start, center - half, x.coerceAtLeast(start + line), center + half, half, half, fill)
+                val radius = dp(if (dragging) 9 else 7).toFloat()
+                canvas.drawCircle(x, center, radius + dp(1), halo)
+                canvas.drawCircle(x, center, radius, fill)
             }
             override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
-                fun at() { fraction = (event.x / width.coerceAtLeast(1)).coerceIn(0f, 1f); invalidate() }
+                fun at() { fraction = ((event.x - dp(14)) / (width - dp(28)).coerceAtLeast(1)).coerceIn(0f, 1f); invalidate() }
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); dragging = true; at() }
                     android.view.MotionEvent.ACTION_MOVE -> at()
@@ -4618,7 +4635,9 @@ class MainActivity : Activity() {
             visibility = View.GONE
             contentDescription = "Position dans l’aperçu"
         }
-        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(22), Gravity.BOTTOM))
+        cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(36), Gravity.BOTTOM))
+        // Badge de durée remonté au-dessus de la barre pendant l’aperçu.
+        val badge = (0 until cover.childCount).map(cover::getChildAt).lastOrNull { it is TextView }
         val showProgress = { position: Double, duration: Double ->
             if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
@@ -4626,6 +4645,7 @@ class MainActivity : Activity() {
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
             if (state == null) fraction = 0f
+            badge?.animate()?.translationY(if (state == null) 0f else -dp(20).toFloat())?.setDuration(160)?.start()
             timeline.bringToFront()
             if (state != null) {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
