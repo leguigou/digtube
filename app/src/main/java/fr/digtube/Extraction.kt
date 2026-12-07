@@ -54,7 +54,7 @@ internal object Extraction {
     fun prefetch(ids: List<String>) {
         val now = System.currentTimeMillis()
         prepared.entries.removeIf { now - it.value.first > 40 * 60_000 }
-        ids.filter { it !in prepared }.forEach { id ->
+        ids.filter { !prepared.containsKey(it) }.forEach { id ->
             prepared[id] = now to preparer.submit(java.util.concurrent.Callable { init(); StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) })
         }
         // Au plus une dizaine en mémoire.
