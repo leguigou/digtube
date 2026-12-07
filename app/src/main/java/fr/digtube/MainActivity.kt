@@ -5482,10 +5482,21 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(8))
             elevation = dp(6).toFloat()
         }
-        sheet.addView(label(title, 18, textColor, true).apply {
+        // Titre et bouton fermer (croix dans un cercle) en haut à droite.
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(label(title, 18, textColor, true).apply {
             setPadding(dp(12), dp(5), 0, dp(9))
             isAccessibilityHeading = true
-        })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(FrameLayout(this).apply {
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }, null)
+            contentDescription = "Fermer"
+            isFocusable = true
+            addView(icon(Glyph.CLOSE, textColor), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4); bottomMargin = dp(4) })
+        sheet.addView(head, LinearLayout.LayoutParams(-1, -2))
         val list = column()
         options.forEach { (glyph, name, action) ->
             val item = row().apply {
