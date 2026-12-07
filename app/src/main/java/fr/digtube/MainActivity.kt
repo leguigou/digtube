@@ -94,6 +94,7 @@ class MainActivity : Activity() {
     internal lateinit var library: Library
     private lateinit var channelPage: ChannelPage
     private val aiPanel by lazy { AiPanel(this) }
+    private val downloads by lazy { Downloads(this) }
     private var channelBack = Screen.CHANNELS
     private var channelBackY = 0
     private var discoveryCache: List<Video>? = null
@@ -2511,6 +2512,7 @@ class MainActivity : Activity() {
             notice(if (now) "Noté : moins de vidéos comme celle-ci." else "Vidéo rétablie.", short = true)
         })
         actions.addView(pillAction(Glyph.SHARE, "Partager") { share(current) })
+        actions.addView(pillAction(Glyph.DOWNLOAD, "Télécharger") { downloads.open(current) })
         if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE))
             actions.addView(pillAction(Glyph.PIP, "Mini-lecteur") { enterPictureInPictureNow() })
         actions.addView(pillAction(Glyph.EXTERNAL, "YouTube") { openExternal(videoUri(current)) })
@@ -2757,7 +2759,8 @@ class MainActivity : Activity() {
                     add(Triple(Glyph.HISTORY, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
                     add(Triple(Glyph.PLAY, "Avancer de 0,25 s") { seekPausedVideo(.25) })
                 }
-                add(Triple(Glyph.DOWNLOAD, "Enregistrer une capture") { captureShort(surface, current) })
+                add(Triple(Glyph.DOWNLOAD, "Télécharger le Short") { downloads.open(current) })
+                add(Triple(Glyph.CAMERA, "Enregistrer une capture") { captureShort(surface, current) })
                 if (shortIndex > 0) add(Triple(Glyph.BACK, "Short précédent") { moveShort(-1) })
                 if (shortIndex < shortPlaylist.lastIndex || shortPlayerSession?.hasMore == true) {
                     add(Triple(Glyph.CHEVRON, "Short suivant") { moveShort(1) })
@@ -5012,6 +5015,7 @@ class MainActivity : Activity() {
                     notice(if (now) "Vidéo écartée. Annulable dans Historique › J’aime › Pas pour moi." else "Vidéo rétablie.", short = true)
                 },
                 Triple(Glyph.SHARE, "Partager") { share(video) },
+                Triple(Glyph.DOWNLOAD, "Télécharger") { downloads.open(video) },
                 Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
             ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PLUS, "Suivre la chaîne ${video.channel}".trim()) {
                 // Chaîne ni suivie ni aimée : on peut s’y abonner (localement) sans quitter le fil.
