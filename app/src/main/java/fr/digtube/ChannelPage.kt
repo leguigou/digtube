@@ -482,23 +482,59 @@ internal class ChannelPage(private val a: MainActivity) {
         val strip = a.row().apply { gravity = Gravity.CENTER_VERTICAL }
         val scroller = object : HorizontalScrollView(a) {
             var pageWidth = 0
-            fun settle() {
-                if (pageWidth == 0) return
-                val page = ((scrollX + pageWidth / 2) / pageWidth).coerceIn(0, images.lastIndex)
-                smoothScrollTo(page * pageWidth, 0)
+            private var startPage = 0
+            private var downX = 0f
+            private var downY = 0f
+            private var tracker: android.view.VelocityTracker? = null
+            private val slop = android.view.ViewConfiguration.get(a).scaledTouchSlop
+            private val flingSpeed = android.view.ViewConfiguration.get(a).scaledMinimumFlingVelocity * 3
+            private fun pageAt() = ((scrollX + pageWidth / 2) / pageWidth).coerceIn(0, images.lastIndex)
+
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                        if (pageWidth > 0) startPage = pageAt()
+                        tracker?.recycle()
+                        tracker = android.view.VelocityTracker.obtain()
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        // Geste plutôt horizontal : le fil vertical ne doit plus voler le glissement.
+                        val dx = kotlin.math.abs(event.x - downX)
+                        val dy = kotlin.math.abs(event.y - downY)
+                        if (dx > slop && dx > dy) parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                tracker?.addMovement(event)
+                return super.dispatchTouchEvent(event)
             }
+
             override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
                 val handled = super.onTouchEvent(event)
-                if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
-                    post { settle() }
+                val action = event.actionMasked
+                if (pageWidth > 0 && (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL)) {
+                    tracker?.computeCurrentVelocity(1000)
+                    val velocity = if (action == android.view.MotionEvent.ACTION_UP) tracker?.xVelocity ?: 0f else 0f
+                    tracker?.recycle()
+                    tracker = null
+                    // Une image à la fois : un geste vif ou un glissement d’un quart de page suffit à changer d’image.
+                    val dragged = scrollX - startPage * pageWidth
+                    val target = when {
+                        velocity < -flingSpeed -> startPage + 1
+                        velocity > flingSpeed -> startPage - 1
+                        dragged > pageWidth / 4 -> startPage + 1
+                        dragged < -pageWidth / 4 -> startPage - 1
+                        else -> startPage
+                    }.coerceIn(0, images.lastIndex)
+                    smoothScrollTo(target * pageWidth, 0)
                 }
                 return handled
             }
+
+            // L’élan libre ferait défiler plusieurs images : l’arrêt sur image est géré au lâcher.
             override fun fling(velocityX: Int) {
-                if (pageWidth == 0) return super.fling(velocityX)
-                val current = ((scrollX + pageWidth / 2) / pageWidth)
-                val target = (current + when { velocityX > 600 -> 1; velocityX < -600 -> -1; else -> 0 }).coerceIn(0, images.lastIndex)
-                smoothScrollTo(target * pageWidth, 0)
+                if (pageWidth == 0) super.fling(velocityX)
             }
         }
         scroller.isHorizontalScrollBarEnabled = false

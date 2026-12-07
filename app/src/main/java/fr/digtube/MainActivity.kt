@@ -123,6 +123,8 @@ class MainActivity : Activity() {
     private val feedPostAttempts = HashMap<String, Long>()
     private var feedPostRequest = 0
     private var feedPostsCollecting = false
+    /** Posts déjà montrés dans l’accueil pendant cette ouverture de l’appli : ils passent après les autres. */
+    private val recentPosts = LinkedHashSet<String>()
     private var forceHomePosts = false
     private var homePostsChanged: (() -> Unit)? = null
     private var searchResults = Page<Video>(emptyList())
@@ -858,8 +860,12 @@ class MainActivity : Activity() {
         val shownPostIds = HashSet<String>()
         val shownPostOwners = HashSet<String>()
         var previousOwner: String? = null
+        // Tirage propre à chaque actualisation : ordre des posts et emplacements des encarts changent.
+        val layoutSeed = Recommender.shuffleSeed xor (refreshRound.toLong() * 0x9E3779B97F4A7C15uL.toLong())
+        val layoutRandom = java.util.Random(layoutSeed)
         fun fillPosts() {
-            val pool = feedPosts.orEmpty()
+            val pool = feedPosts.orEmpty().sortedWith(compareBy<Pair<Channel, Post>> { (_, post) -> post.id in recentPosts }
+                .thenBy { (_, post) -> java.util.Random(post.id.hashCode().toLong() xor layoutSeed).nextDouble() })
             val scroll = readingOrigin
             val top = if (scroll != null && scroll.scrollY > 0) IntArray(2).also(scroll::getLocationInWindow)[1] else null
             postSlots.forEach { holder ->
@@ -874,6 +880,9 @@ class MainActivity : Activity() {
                 } ?: return
                 val (owner, post) = candidate
                 shownPostIds += post.id
+                recentPosts.remove(post.id)
+                recentPosts += post.id
+                while (recentPosts.size > 80) recentPosts.remove(recentPosts.first())
                 shownPostOwners += owner.id
                 previousOwner = owner.id
                 val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
@@ -891,8 +900,11 @@ class MainActivity : Activity() {
 
         // Les emplacements alternent entre Shorts et posts. Les blocs Shorts alternent entre grille et carrousel.
         var clipCursor = 0
-        var slot = 0
+        // Premier encart : Shorts ou post selon le tirage, puis alternance.
+        var slot = layoutRandom.nextInt(2)
         var gridNext = refreshRound % 2 == 0
+        // Écart entre deux encarts : 4 à 8 vidéos, tiré au sort à chaque fois.
+        var nextBlock = 4 + layoutRandom.nextInt(5)
         fun block(target: LinearLayout) {
             val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
             val wantPost = slot++ % 2 == 1
@@ -914,7 +926,10 @@ class MainActivity : Activity() {
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
             card(target, video, Screen.HOME, why(video))
-            if (index % 6 == 0) block(target)
+            if (index >= nextBlock) {
+                block(target)
+                nextBlock = index + 4 + layoutRandom.nextInt(5)
+            }
         }
         stream.firstOrNull()?.let { card(list, it, Screen.HOME, why(it)) }
         block(list)
