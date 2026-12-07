@@ -1,0 +1,314 @@
+package fr.digtube
+
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.media3.common.Player
+import kotlin.math.abs
+
+/**
+ * Commandes du lecteur direct (vidéos classiques), sans gros bandeau sombre :
+ * icônes en haut à droite, lecture au centre, temps / chapitre / plein écran au-dessus d’une barre rouge
+ * découpée par chapitres, en bas. Un toucher sur la vidéo les affiche ou les masque.
+ */
+internal class DirectControls(
+    private val a: MainActivity,
+    private val player: DirectPlayer,
+    private val isFullscreen: () -> Boolean,
+    private val onFullscreen: () -> Unit,
+    private val onPip: () -> Unit,
+    private val onCapture: () -> Unit,
+    private val onQuality: (Int) -> Unit,
+    /** Les commandes apparaissent ou disparaissent (pour la barre image par image flottante). */
+    private val onVisibility: (Boolean) -> Unit
+) {
+    private val red = 0xFFFF0033.toInt()
+    private val handler = Handler(Looper.getMainLooper())
+    var visible = false
+        private set
+    private var pip = false
+
+    private val root = FrameLayout(a).apply {
+        isClickable = true
+        setOnClickListener { if (visible) hide() else show() }
+    }
+    private val layer = FrameLayout(a).apply {
+        visibility = View.GONE
+        // Voile léger (pas de bandeau) : juste assez pour lire les icônes blanches.
+        setBackgroundColor(0x40000000)
+    }
+    private val top = a.row().apply { setPadding(a.dp(4), a.dp(4), a.dp(4), 0) }
+    private val center = a.row().apply { gravity = Gravity.CENTER }
+    private val time = a.label("", 14, Color.WHITE, true).apply { pill(this) }
+    private val chapter = a.label("", 14, Color.WHITE, true).apply {
+        pill(this)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        isFocusable = true
+        setOnClickListener { chapterList() }
+    }
+    private val fullscreen = round(Glyph.FULLSCREEN, "Plein écran", 44) { onFullscreen(); handler.post { render() } }
+    private var dragging = false
+    private var dragFraction = 0f
+
+    private val timeline = object : View(a) {
+        private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x4DFFFFFF }
+        private val buffered = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x80FFFFFF.toInt() }
+        private val played = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = red }
+
+        override fun onDraw(canvas: Canvas) {
+            val duration = player.duration
+            if (duration <= 0) return
+            val start = a.dp(16).toFloat()
+            val end = width - a.dp(16).toFloat()
+            val center = height - a.dp(12).toFloat()
+            val line = a.dp(if (dragging) 5 else 3).toFloat()
+            val fraction = if (dragging) dragFraction else (player.position / duration).toFloat().coerceIn(0f, 1f)
+            val bufferedFraction = (player.exo.bufferedPosition / 1000.0 / duration).toFloat().coerceIn(0f, 1f)
+            // Segments séparés par un petit vide à chaque début de chapitre.
+            val cuts = (player.chapters.map { (it.first / duration).toFloat() }.filter { it > 0.002f && it < 0.998f } + 1f)
+            val gap = if (cuts.size > 1) a.dp(2).toFloat() else 0f
+            var from = 0f
+            cuts.forEach { cut ->
+                val left = start + (end - start) * from
+                val right = start + (end - start) * cut - if (cut < 1f) gap else 0f
+                fun part(limit: Float, paint: Paint) {
+                    val stop = minOf(right, start + (end - start) * limit)
+                    if (stop > left) canvas.drawRoundRect(left, center - line / 2, stop, center + line / 2, line / 2, line / 2, paint)
+                }
+                part(1f, base)
+                part(bufferedFraction, buffered)
+                part(fraction, played)
+                from = cut
+            }
+            canvas.drawCircle(start + (end - start) * fraction, center, a.dp(if (dragging) 9 else 7).toFloat(), played)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val duration = player.duration
+            if (duration <= 0) return false
+            fun at() {
+                dragFraction = ((event.x - a.dp(16)) / (width - a.dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
+                time.text = "${clock(dragFraction * duration)} / ${clock(duration)}"
+                chapter.text = chapterAt(dragFraction * duration)?.let { "$it ›" }
+                invalidate()
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { parent?.requestDisallowInterceptTouchEvent(true); dragging = true; handler.removeCallbacks(autoHide); at() }
+                MotionEvent.ACTION_MOVE -> at()
+                MotionEvent.ACTION_UP -> { at(); dragging = false; player.seekTo(dragFraction * duration); render(); scheduleHide() }
+                MotionEvent.ACTION_CANCEL -> { dragging = false; render() }
+            }
+            return true
+        }
+    }
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!visible) return
+            render()
+            handler.postDelayed(this, 250)
+        }
+    }
+    private val autoHide = Runnable { if (player.isPlaying && !dragging) hide() }
+
+    private fun pill(view: TextView) = view.apply {
+        background = a.rounded(0x66000000, 18)
+        setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6))
+    }
+
+    private fun round(glyph: Glyph, name: String, size: Int, fill: Int = 0x59000000, action: () -> Unit) = FrameLayout(a).apply {
+        background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }, null)
+        contentDescription = name
+        isFocusable = true
+        addView(a.icon(glyph, Color.WHITE), FrameLayout.LayoutParams(a.dp(size * 11 / 20), a.dp(size * 11 / 20), Gravity.CENTER))
+        layoutParams = LinearLayout.LayoutParams(a.dp(size), a.dp(size))
+        setOnClickListener { action(); scheduleHide() }
+    }
+
+    private fun flat(glyph: Glyph, name: String, tint: Int = Color.WHITE, action: () -> Unit) =
+        a.iconButton(glyph, name, tint) { action(); scheduleHide() }
+
+    fun attach() {
+        player.view.useController = false
+        layer.addView(top, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+        layer.addView(center, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        val bottom = a.row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(a.dp(14), 0, a.dp(10), 0) }
+        bottom.addView(time)
+        bottom.addView(chapter, LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(8); weight = 0f })
+        bottom.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
+        bottom.addView(fullscreen)
+        layer.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = a.dp(26) })
+        layer.addView(timeline, FrameLayout.LayoutParams(-1, a.dp(30), Gravity.BOTTOM))
+        root.addView(layer, FrameLayout.LayoutParams(-1, -1))
+        player.view.addView(root, FrameLayout.LayoutParams(-1, -1))
+        player.exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (visible) { render(); scheduleHide() }
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                // Fin de vidéo : on montre les commandes pour relancer.
+                if (state == Player.STATE_ENDED && !pip) show()
+            }
+        })
+    }
+
+    fun show() {
+        if (pip) return
+        visible = true
+        layer.visibility = View.VISIBLE
+        layer.alpha = 0f
+        layer.animate().alpha(1f).setDuration(150).start()
+        render()
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
+        scheduleHide()
+        onVisibility(true)
+    }
+
+    fun hide() {
+        if (!visible) return
+        visible = false
+        handler.removeCallbacks(ticker)
+        handler.removeCallbacks(autoHide)
+        layer.animate().alpha(0f).setDuration(150).withEndAction { if (!visible) layer.visibility = View.GONE }.start()
+        onVisibility(false)
+    }
+
+    fun pip(on: Boolean) {
+        pip = on
+        if (on) { hide(); layer.visibility = View.GONE }
+    }
+
+    fun release() {
+        handler.removeCallbacksAndMessages(null)
+    }
+
+    private fun scheduleHide() {
+        handler.removeCallbacks(autoHide)
+        if (visible && player.isPlaying) handler.postDelayed(autoHide, 3200)
+    }
+
+    /** Reconstruit les icônes selon l’état (lecture / pause, sous-titres, chapitres, plein écran) et met le temps à jour. */
+    private fun render() {
+        val playing = player.isPlaying
+        val duration = player.duration
+        val position = player.position
+        top.removeAllViews()
+        if (!playing) top.addView(flat(Glyph.CAMERA, "Capturer cette image") { onCapture() })
+        top.addView(flat(Glyph.PIP, "Mini-lecteur") { onPip() })
+        top.addView(flat(Glyph.SPEED, "Vitesse de lecture") { speedSheet() })
+        if (player.captionsAvailable) top.addView(flat(Glyph.CAPTIONS, if (player.captions) "Désactiver les sous-titres" else "Activer les sous-titres",
+            if (player.captions) a.accent else Color.WHITE) { player.captions = !player.captions; render() })
+        top.addView(flat(Glyph.SETTINGS, "Réglages de lecture") { settingsSheet() })
+
+        center.removeAllViews()
+        val chapters = player.chapters.size > 1
+        if (!playing) {
+            // En pause : image précédente / suivante autour du bouton lecture.
+            center.addView(round(Glyph.BACK, "Image précédente", 52) { player.step(-1); render() })
+        } else {
+            center.addView(round(Glyph.SKIP_BACK, if (chapters) "Chapitre précédent" else "Reculer de 10 secondes", 52) { previous() })
+        }
+        center.addView(round(if (playing) Glyph.PAUSE else Glyph.PLAY, if (playing) "Pause" else "Lecture", 68, 0x66000000) {
+            if (player.exo.playbackState == Player.STATE_ENDED) player.seekTo(0.0)
+            if (playing) player.pause() else player.play()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(a.dp(28), 0, a.dp(28), 0) })
+        if (!playing) {
+            center.addView(round(Glyph.CHEVRON, "Image suivante", 52) { player.step(1); render() })
+        } else {
+            center.addView(round(Glyph.SKIP_NEXT, if (chapters) "Chapitre suivant" else "Avancer de 10 secondes", 52) { next() })
+        }
+
+        if (!dragging) {
+            time.text = if (duration > 0) "${clock(position)} / ${clock(duration)}" else clock(position)
+            val title = chapterAt(position)
+            chapter.text = title?.let { "$it ›" }
+            chapter.visibility = if (title.isNullOrBlank()) View.GONE else View.VISIBLE
+        }
+        val full = isFullscreen()
+        (fullscreen.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (full) Glyph.FULLSCREEN_EXIT else Glyph.FULLSCREEN, Color.WHITE))
+        fullscreen.contentDescription = if (full) "Quitter le plein écran" else "Plein écran"
+        timeline.invalidate()
+    }
+
+    private fun chapterAt(seconds: Double): String? =
+        player.chapters.lastOrNull { it.first <= seconds + 0.25 }?.second?.takeIf { player.chapters.size > 1 }
+
+    private fun previous() {
+        val position = player.position
+        if (player.chapters.size > 1) {
+            // Plus de 3 s dans le chapitre : retour à son début ; sinon chapitre précédent.
+            val starts = player.chapters.map { it.first }
+            val current = starts.lastOrNull { it <= position + 0.25 } ?: 0.0
+            player.seekTo(if (position - current > 3) current else starts.lastOrNull { it < current - 0.25 } ?: 0.0)
+        } else player.seekTo(maxOf(0.0, position - 10))
+        render()
+    }
+
+    private fun next() {
+        val position = player.position
+        val target = if (player.chapters.size > 1) player.chapters.map { it.first }.firstOrNull { it > position + 0.5 }
+            else position + 10
+        if (target != null && (player.duration <= 0 || target < player.duration)) player.seekTo(target)
+        render()
+    }
+
+    private fun chapterList() {
+        handler.removeCallbacks(autoHide)
+        a.optionSheet("Chapitres", player.chapters.map { (start, title) ->
+            Triple(Glyph.PLAY, "${clock(start)} · $title") { player.seekTo(start); render(); scheduleHide() }
+        })
+    }
+
+    private fun speedSheet() {
+        handler.removeCallbacks(autoHide)
+        val current = player.speed
+        a.optionSheet("Vitesse de lecture", listOf(.25f, .5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).map { value ->
+            val text = (if (value == 1f) "Normale" else "${value.toString().trimEnd('0').trimEnd('.')}×")
+            Triple(if (abs(value - current) < .01f) Glyph.CHECK else Glyph.SPEED, text) { player.speed = value; render(); scheduleHide() }
+        })
+    }
+
+    private fun settingsSheet() {
+        handler.removeCallbacks(autoHide)
+        val speed = player.speed
+        val options = mutableListOf(
+            Triple(Glyph.SETTINGS, "Qualité · ${player.quality.ifBlank { "auto" }} (max ${a.library.directQuality}p)") { qualitySheet() },
+            Triple(Glyph.SPEED, "Vitesse · ${if (speed == 1f) "normale" else "${speed}×"}") { speedSheet() })
+        if (player.captionsAvailable) options += Triple(Glyph.CAPTIONS, if (player.captions) "Sous-titres · activés" else "Sous-titres · désactivés") {
+            player.captions = !player.captions; render()
+        }
+        if (player.chapters.size > 1) options += Triple(Glyph.LIST, "Chapitres (${player.chapters.size})") { chapterList() }
+        a.optionSheet("Lecture", options)
+    }
+
+    private fun qualitySheet() {
+        val current = a.library.directQuality
+        a.optionSheet("Qualité maximale", listOf(2160, 1440, 1080, 720, 480, 360).map { height ->
+            Triple(if (height == current) Glyph.CHECK else Glyph.PLAY, if (height == 2160) "4K" else "${height}p") {
+                if (height != current) onQuality(height)
+            }
+        })
+    }
+
+    private fun clock(seconds: Double): String {
+        val total = seconds.toLong().coerceAtLeast(0)
+        val h = total / 3600
+        val m = (total % 3600) / 60
+        val s = total % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    }
+}

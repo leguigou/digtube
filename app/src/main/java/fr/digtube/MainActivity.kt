@@ -196,6 +196,7 @@ class MainActivity : Activity() {
     private var showFrameTools: (Boolean) -> Unit = {}
     /** Images déjà parcourues pendant le glissement en cours (lecteur direct). */
     private var framesStepped = 0
+    private var directControls: DirectControls? = null
     private var shortInfo: ((Long) -> Unit)? = null
     /** Vidéo pour laquelle le flux direct a échoué : on la relit avec le lecteur YouTube intégré. */
     private var directRefused: String? = null
@@ -1882,13 +1883,15 @@ class MainActivity : Activity() {
                         cancel.recycle()
                     }
                 }
-                // Lecteur direct : chaque 14 dp de glissement = une image (vers la gauche : avancer, vers la droite : reculer).
+                // Lecteur direct : chaque cran de 40 dp = une seule image, avec un petit retour haptique
+                // (vers la gauche : avancer, vers la droite : reculer).
                 val stepper = direct
                 if (playerDrag == PlayerDrag.SEEK && stepper != null) {
-                    val target = ((touchX - event.rawX) / dp(14)).toInt()
+                    val target = ((touchX - event.rawX) / dp(40)).toInt()
                     if (target != framesStepped) {
                         stepper.step(target - framesStepped)
                         framesStepped = target
+                        web.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                     }
                 }
                 if (playerDrag != null) return true
@@ -2424,8 +2427,22 @@ class MainActivity : Activity() {
                 onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
                 onPlayingChanged = { playing -> if (direct === directPlayer) { playerPaused = !playing; showFrameTools(playing) } })
             direct = directPlayer
-            showFrameTools = frameTools(directPlayer, video, dp(8))
-            directPlayer.view.setFullscreenButtonClickListener { full -> setDirectFullscreen(full) }
+            // Commandes maison : icônes sur la vidéo, barre rouge par chapitres, pas de bandeau sombre.
+            val controls = DirectControls(this, directPlayer,
+                isFullscreen = { directFullscreen },
+                onFullscreen = { setDirectFullscreen(!directFullscreen) },
+                onPip = { enterPictureInPictureNow() },
+                onCapture = { captureShortFrame(directPlayer.view, video) {} },
+                onQuality = { height ->
+                    library.directQuality = height
+                    notice("Qualité maximale : ${if (height == 2160) "4K" else "${height}p"}.", short = true)
+                    watch(video, watchBack, startAt = directPlayer.position)
+                },
+                onVisibility = { if (direct === directPlayer) showFrameTools(!playerPaused) })
+            directControls = controls
+            // D’abord les commandes, puis la barre image par image par-dessus (sinon elle ne recevrait pas les touchers).
+            controls.attach()
+            showFrameTools = frameTools(directPlayer, video, dp(8), covered = { controls.visible })
             viewport.addView(directPlayer.view, FrameLayout.LayoutParams(-1, -1))
             directPlayer.start()
             updatePictureInPicture()
@@ -3158,6 +3175,8 @@ class MainActivity : Activity() {
         shortTick = null
         shortInfo = null
         showFrameTools = {}
+        directControls?.release()
+        directControls = null
         playerGesture = false
         playerDrag = null
         updatePictureInPicture()
@@ -3229,7 +3248,8 @@ class MainActivity : Activity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         val view: View? = direct?.view ?: player
-        direct?.view?.useController = !isInPictureInPictureMode
+        direct?.view?.useController = false
+        directControls?.pip(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
             if (fullscreen == null && view != null) liftVideo(view)
         } else if (!directFullscreen) {
@@ -4748,7 +4768,8 @@ class MainActivity : Activity() {
      * Barre « image par image » du lecteur direct, visible à la pause : image précédente, capture sans interface,
      * image suivante. Placée dans la vue du lecteur : elle suit le plein écran, en portrait comme en paysage.
      */
-    private fun frameTools(player: DirectPlayer, video: Video, top: Int, host: FrameLayout = player.view): (Boolean) -> Unit {
+    private fun frameTools(player: DirectPlayer, video: Video, top: Int, host: FrameLayout = player.view,
+                           covered: () -> Boolean = { false }): (Boolean) -> Unit {
         val bar = row().apply {
             background = rounded(0x99000000.toInt(), 26)
             setPadding(dp(4), dp(2), dp(4), dp(2))
@@ -4760,7 +4781,8 @@ class MainActivity : Activity() {
         bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
         host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })
         return { playing ->
-            bar.visibility = if (playing || isInPictureInPictureMode || player.duration <= 0) View.GONE else View.VISIBLE
+            // Masquée quand les commandes complètes sont affichées (elles ont déjà ‹ et ›).
+            bar.visibility = if (playing || isInPictureInPictureMode || player.duration <= 0 || covered()) View.GONE else View.VISIBLE
         }
     }
 
