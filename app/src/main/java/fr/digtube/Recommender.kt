@@ -74,13 +74,16 @@ data class Tuning(
     val history: Int = 30,
     val inlinePreviews: Boolean = true,
     /** Poids des vidéos liées à ce que tu as aimé ou regardé (0 = ne pas les chercher). */
-    val related: Int = 60
+    val related: Int = 60,
+    /** Sévérité du filtre des chaînes inconnues proposées par YouTube (0 = aucun filtre). */
+    val relevance: Int = 40
 ) {
     fun encode(): JSONObject = JSONObject()
         .put("channelLikes", channelLikes).put("videoLikes", videoLikes).put("follows", follows)
         .put("keywords", keywords).put("freshness", freshness).put("discovery", discovery)
         .put("memoryDays", memoryDays).put("hideLiked", hideLiked).put("shortsInHome", shortsInHome)
         .put("dislikes", dislikes).put("history", history).put("inlinePreviews", inlinePreviews).put("related", related)
+        .put("relevance", relevance)
 
     companion object {
         val MEMORY_CHOICES = listOf(7, 30, 90, 365, 0)
@@ -97,7 +100,8 @@ data class Tuning(
                 hideLiked = json.optBoolean("hideLiked", base.hideLiked), shortsInHome = json.optBoolean("shortsInHome", base.shortsInHome),
                 dislikes = weight("dislikes", base.dislikes), history = weight("history", base.history),
                 inlinePreviews = json.optBoolean("inlinePreviews", base.inlinePreviews),
-                related = weight("related", base.related)
+                related = weight("related", base.related),
+                relevance = weight("relevance", base.relevance)
             )
         }
     }
@@ -201,6 +205,19 @@ class Recommender(
 
     fun knows(channelId: String) = channelId in channelLove || channelId in videoLove || channelId in followed ||
         (watchLove[channelId] ?: 0.0) > .2
+
+    /**
+     * Filtre en amont des vidéos de chaînes que tu ne connais pas (vidéos liées, découverte) : le titre ou le nom de la
+     * chaîne doit partager assez de mots avec tes centres d’intérêt (J’aime, chaînes aimées, historique), et ne pas
+     * ressembler à ce que tu as écarté. Une chaîne connue passe toujours. Sans profil encore, rien n’est filtré.
+     */
+    fun relevant(video: Video): Boolean {
+        if (knows(video.channelId)) return true
+        if (dislikeScore(video.title) >= .5) return false
+        if (tuning.relevance == 0 || interests.size < 5) return true
+        val topic = keywordScore("${video.title} ${video.channel}")
+        return topic >= .15 * tuning.relevance / 100.0
+    }
 
     fun channelScore(channelId: String): Double {
         val liked = channelLove[channelId] ?: 0.0

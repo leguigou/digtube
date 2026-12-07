@@ -856,7 +856,7 @@ class MainActivity : Activity() {
         if (recommender.tuning.discovery == 0 || interests.isEmpty()) return
         discoveryCache = emptyList()
         val catalog = Catalog(library.apiKey)
-        task({ catalog.discover(interests) }, reportError = false) { found ->
+        task({ catalog.discover(interests).filter(recommender::relevant) }, reportError = false) { found ->
             discoveryCache = found
             found.forEach { knownVideos.put(it.id, it) }
             feedCache?.let { renderFeed(shelf, it) }
@@ -2114,7 +2114,17 @@ class MainActivity : Activity() {
             val skip = HashSet(excluded).apply { addAll(suggestedChannels.map { it.profile.id }) }
             show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
             worker.execute {
-                val result = runCatching { catalog.discoverChannels(interests, cursor, skip) }
+                val profile = library.recommender()
+                val result = runCatching {
+                    // Même filtre que le fil : au moins une vidéo trouvée doit correspondre à tes centres d’intérêt.
+                    catalog.discoverChannels(interests, cursor, skip).let { page ->
+                        page.copy(items = page.items.filter { lead ->
+                            lead.titles.isEmpty() || lead.titles.any { title ->
+                                profile.relevant(Video(id = "", title = title, channel = lead.profile.name, channelId = lead.profile.id))
+                            }
+                        })
+                    }
+                }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     channelDiscoveryBusy = false
@@ -3891,6 +3901,13 @@ class MainActivity : Activity() {
             tuning.related) {
             relatedCache = null
             tuning.copy(related = it)
+        }
+        slider("Filtre des chaînes inconnues", "Écarte les vidéos de chaînes que tu ne suis pas quand leur sujet ne " +
+            "correspond pas à tes centres d’intérêt (J’aime, historique). Plus c’est haut, plus c’est strict. 0 = aucun filtre.",
+            tuning.relevance) {
+            relatedCache = null
+            discoveryCache = null
+            tuning.copy(relevance = it)
         }
         slider("Découverte", "Part de chaînes que tu ne connais pas encore (recherche avec la clé API).", tuning.discovery) {
             discoveryCache = null

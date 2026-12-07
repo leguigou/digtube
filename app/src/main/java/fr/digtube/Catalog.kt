@@ -73,7 +73,7 @@ data class Post(
 )
 
 /** Chaîne trouvée sur YouTube pour la découverte, avec ce qui l’a fait remonter. */
-data class ChannelLead(val profile: ChannelProfile, val reason: String)
+data class ChannelLead(val profile: ChannelProfile, val reason: String, val titles: List<String> = emptyList())
 
 data class Playlist(val id: String, val title: String, val thumbnail: String, val count: Long?)
 
@@ -951,7 +951,8 @@ class Catalog(private val key: String) {
         val leads = ranked.mapNotNull { (id, titles) ->
             val profile = profiles[id] ?: return@mapNotNull null
             val example = titles.first().take(70)
-            ChannelLead(profile, if (titles.size > 1) "${titles.size} vidéos sur tes sujets, dont « $example »" else "Vidéo sur tes sujets : « $example »")
+            ChannelLead(profile, if (titles.size > 1) "${titles.size} vidéos sur tes sujets, dont « $example »" else "Vidéo sur tes sujets : « $example »",
+                titles)
         }
         return Page(leads, data.optString("nextPageToken").ifBlank { null })
     }
