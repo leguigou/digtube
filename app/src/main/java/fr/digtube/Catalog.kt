@@ -496,6 +496,10 @@ class Library(context: Context) {
     var hideChannelExplained: Boolean
         get() = prefs.getBoolean("hide_channel_explained", false)
         set(value) { prefs.edit().putBoolean("hide_channel_explained", value).apply() }
+    /** Durée maximale (s) en dessous de laquelle une vidéo non signalée par YouTube est rangée avec les Shorts. */
+    var shortMaxSeconds: Int
+        get() = prefs.getInt("short_max_seconds", 60)
+        set(value) { prefs.edit().putInt("short_max_seconds", value).apply() }
     /** Vidéos de l’accueil et de la recherche sur toute la largeur de l’écran, sans coins arrondis. */
     var wideVideos: Boolean
         get() = prefs.getBoolean("wide_videos", false)

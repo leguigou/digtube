@@ -890,7 +890,8 @@ class MainActivity : Activity() {
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
         val seen = feedImpressions
         // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
-        fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..60L } ?: false) ||
+        val shortLimit = library.shortMaxSeconds.toLong()
+        fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..shortLimit } ?: false) ||
             video.title.contains("#short", ignoreCase = true)
         fun classify(list: List<Video>) = list.map { if (!it.explicitShort && likelyShort(it)) it.copy(explicitShort = true) else it }
         val videos = classify(source)
@@ -3984,6 +3985,33 @@ class MainActivity : Activity() {
         toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
         toggle("Afficher mes chaînes en haut de l’accueil", library.homeChannels) { library.homeChannels = it; tuning }
         toggle("Vidéos sur toute la largeur (sans coins arrondis)", library.wideVideos) { library.wideVideos = it; tuning }
+        // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
+        fun shortLabel(seconds: Int) = when {
+            seconds == 0 -> "Désactivé"
+            seconds < 60 -> "$seconds s"
+            seconds % 60 == 0 -> "${seconds / 60} min"
+            else -> "${seconds / 60} min ${seconds % 60}"
+        }
+        val shortHead = row().apply { setPadding(0, dp(12), 0, 0) }
+        shortHead.addView(label("Durée maximale d’un Short", 15, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+        val shortAmount = label(shortLabel(library.shortMaxSeconds), 13, accent, true)
+        shortHead.addView(shortAmount)
+        box.addView(shortHead)
+        box.addView(label("Les vidéos de l’accueil plus courtes que ça (ou marquées #shorts) rejoignent les Shorts.", 12, muted))
+        box.addView(android.widget.SeekBar(this).apply {
+            max = 12
+            progress = library.shortMaxSeconds / 15
+            contentDescription = "Durée maximale d’un Short"
+            progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.slider))
+            thumbTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.slider))
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
+                    shortAmount.text = shortLabel(progress * 15)
+                }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) { library.shortMaxSeconds = bar.progress * 15 }
+            })
+        }, LinearLayout.LayoutParams(-1, dp(40)))
         val interests = library.recommender().topInterests(6)
         if (interests.isNotEmpty()) {
             box.addView(label("Tes sujets du moment : " + interests.joinToString(", "), 13, muted).apply { setPadding(0, dp(8), 0, 0) })
