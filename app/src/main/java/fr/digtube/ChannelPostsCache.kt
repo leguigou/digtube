@@ -13,8 +13,13 @@ internal class ChannelPostsCache(
     private val now: () -> Long = System::currentTimeMillis
 ) {
     data class Entry(val fetchedAt: Long, val posts: List<Post>) {
-        fun fresh(at: Long): Boolean {
-            val lifetime = if (posts.isEmpty()) 10 * 60_000L else 30 * 60_000L
+        /** [relaxed] : pour l’Accueil, les posts changent rarement, on garde la lecture plus longtemps. */
+        fun fresh(at: Long, relaxed: Boolean = false): Boolean {
+            val lifetime = when {
+                posts.isEmpty() -> if (relaxed) 30 * 60_000L else 10 * 60_000L
+                relaxed -> 3 * 60 * 60_000L
+                else -> 30 * 60_000L
+            }
             return at - fetchedAt in 0 until lifetime
         }
     }
@@ -34,9 +39,9 @@ internal class ChannelPostsCache(
             ?.also { memory.put(id, it) }
     }
 
-    fun load(id: String, force: Boolean = false): Entry = synchronized(channelLocks[(id.hashCode() and Int.MAX_VALUE) % channelLocks.size]) {
+    fun load(id: String, force: Boolean = false, relaxed: Boolean = false): Entry = synchronized(channelLocks[(id.hashCode() and Int.MAX_VALUE) % channelLocks.size]) {
         val (fresh, started) = synchronized(this) {
-            val entry = cached(id)?.takeIf { !force && it.fresh(now()) }
+            val entry = cached(id)?.takeIf { !force && it.fresh(now(), relaxed) }
             if (entry == null && rateLimitedUntil > now()) throw GoogleHttpFailure(429, retryAt = rateLimitedUntil)
             entry to revision
         }

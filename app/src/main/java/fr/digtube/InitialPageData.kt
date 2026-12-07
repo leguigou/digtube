@@ -4,7 +4,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
 
-private val initialDataAssignment =
+internal val initialDataAssignment =
     Regex("""(?:\bvar\s+ytInitialData|\bwindow\s*\[\s*["']ytInitialData["']\s*])\s*=\s*(?=[{'"])""")
 
 internal fun initialPageData(page: String): JSONObject? {

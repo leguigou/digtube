@@ -526,7 +526,7 @@ class MainActivity : Activity() {
         postReads.execute {
             val cached = owners.mapNotNull { owner -> channelPosts.cached(owner.id)?.let { owner.id to it } }.toMap()
             val now = System.currentTimeMillis()
-            val refresh = owners.filter { force || cached[it.id]?.fresh(now) != true }
+            val refresh = owners.filter { force || cached[it.id]?.fresh(now, relaxed = true) != true }
                 .sortedBy { maxOf(cached[it.id]?.fetchedAt ?: 0L, attempts[it.id] ?: 0L) }.take(6)
             runOnUiThread {
                 if (isDestroyed || request != feedPostRequest) return@runOnUiThread
@@ -544,7 +544,7 @@ class MainActivity : Activity() {
                     feedPostAttempts[owner.id] = System.currentTimeMillis()
                     active++
                     postWorker.execute {
-                        val result = runCatching { channelPosts.load(owner.id, force) }
+                        val result = runCatching { channelPosts.load(owner.id, force, relaxed = true) }
                         runOnUiThread update@{
                             if (isDestroyed || request != feedPostRequest) return@update
                             active--
@@ -570,6 +570,11 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || generation != expected) return@runOnUiThread
                 if (entry != null) cached(entry.posts)
+                // Lecture récente (moins de 30 min) : déjà affichée, pas de nouvel appel réseau.
+                if (!force && entry != null && entry.fresh(System.currentTimeMillis())) {
+                    done(Result.success(entry.posts))
+                    return@runOnUiThread
+                }
                 postWorker.execute {
                     val result = runCatching { channelPosts.load(id, force).posts }
                     runOnUiThread {
@@ -5070,11 +5075,24 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(10) })
             strip.addView(cell)
         }
+        val scroller = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(strip)
+        }
+        // La barre est reconstruite à chaque changement d’onglet : on la replace sur l’onglet choisi avant le premier
+        // affichage, sinon elle revenait sur « Accueil » (glissement visible).
+        scroller.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (scroller.width == 0) return true
+                scroller.viewTreeObserver.removeOnPreDrawListener(this)
+                val cell = strip.getChildAt(selected) ?: return true
+                val target = (cell.left - (scroller.width - cell.width) / 2).coerceIn(0, maxOf(0, strip.width - scroller.width))
+                if (target != scroller.scrollX) { scroller.scrollTo(target, 0); return false }
+                return true
+            }
+        })
         return column().apply {
-            addView(android.widget.HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(strip)
-            })
+            addView(scroller)
             addView(rule())
         }
     }

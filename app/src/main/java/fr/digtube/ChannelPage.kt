@@ -88,7 +88,11 @@ internal class ChannelPage(private val a: MainActivity) {
         loading.clear()
         header = a.column().also(body::addView)
         tabSlot = a.column().also(body::addView)
-        content = a.column().also { body.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        // Hauteur minimale d’un écran : changer d’onglet ne fait plus remonter la page pendant le chargement.
+        content = a.column().also {
+            it.minimumHeight = (a.resources.displayMetrics.heightPixels * .8f).toInt()
+            body.addView(it, LinearLayout.LayoutParams(-1, -2))
+        }
         renderHeader()
         renderTabs()
         renderContent()
