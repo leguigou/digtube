@@ -266,7 +266,7 @@ class Recommender(
     }
 
     /** [boost] : bonus de 0 à 1 par vidéo (vidéos liées), pondéré par le réglage « Vidéos liées ». */
-    fun rank(videos: List<Video>, filterSimilar: (Video) -> Boolean = { true }, boost: Map<String, Double> = emptyMap()): List<Video> {
+    fun rank(videos: List<Video>, boost: Map<String, Double> = emptyMap(), filterSimilar: (Video) -> Boolean = { true }): List<Video> {
         val ranked = videos.distinctBy(Video::id).mapNotNull { video ->
             val liked = video.id in likedIds
             if (video.id in dislikedIds || (tuning.hideLiked && liked) || video.channelId in hidden) return@mapNotNull null
