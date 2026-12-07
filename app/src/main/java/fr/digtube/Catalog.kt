@@ -983,8 +983,11 @@ class Catalog(private val key: String) {
      */
     fun posts(id: String): List<Post> {
         require(YouTubeLinks.isChannelId(id))
-        val page = publicPage("https://www.youtube.com/channel/$id/posts?hl=fr", limit = 4_000_000)
-        val data = initialPageData(page)
+        // Lecture arrêtée dès la fin du bloc de données : le reste de la page (scripts) est inutile.
+        val url = "https://www.youtube.com/channel/$id/posts?hl=fr"
+        val data = initialPageData(publicPage(url, limit = 4_000_000, untilInitialData = true))
+            // Par sécurité, si la page a une forme inattendue : lecture complète.
+            ?: initialPageData(publicPage(url, limit = 4_000_000))
             ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
         val found = mutableListOf<JSONObject>()
         fun walk(node: Any?) {
@@ -1032,7 +1035,7 @@ class Catalog(private val key: String) {
         )
     }
 
-    private fun publicPage(url: String, limit: Int = 1_500_000): String {
+    private fun publicPage(url: String, limit: Int = 1_500_000, untilInitialData: Boolean = false): String {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8_000
         connection.readTimeout = 10_000
@@ -1042,15 +1045,23 @@ class Catalog(private val key: String) {
         try {
             val status = connection.responseCode
             if (status !in 200..299) throw googleFailure(status, connection)
-            return connection.inputStream.use { stream ->
-                val buffer = ByteArray(limit)
-                var total = 0
-                while (total < buffer.size) {
-                    val count = stream.read(buffer, total, buffer.size - total)
+            // Lecture progressive (pas de tampon de [limit] octets alloué d’avance). Avec [untilInitialData], on
+            // s’arrête au </script> qui suit ytInitialData : souvent la moitié de la page est ainsi évitée.
+            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val page = StringBuilder(256 * 1024)
+                val chunk = CharArray(64 * 1024)
+                var dataAt = -1
+                while (page.length < limit) {
+                    val count = reader.read(chunk, 0, minOf(chunk.size, limit - page.length))
                     if (count < 0) break
-                    total += count
+                    val from = maxOf(0, page.length - 64)
+                    page.append(chunk, 0, count)
+                    if (untilInitialData) {
+                        if (dataAt < 0) dataAt = initialDataAssignment.find(page, from)?.range?.first ?: -1
+                        if (dataAt >= 0 && page.indexOf("</script>", maxOf(dataAt, from)) >= 0) break
+                    }
                 }
-                String(buffer, 0, total, Charsets.UTF_8)
+                page.toString()
             }
         } finally {
             connection.disconnect()

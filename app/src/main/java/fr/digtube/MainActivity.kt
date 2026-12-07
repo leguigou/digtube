@@ -123,6 +123,8 @@ class MainActivity : Activity() {
     private val feedPostAttempts = HashMap<String, Long>()
     private var feedPostRequest = 0
     private var feedPostsCollecting = false
+    /** Posts déjà montrés dans l’accueil pendant cette ouverture de l’appli : ils passent après les autres. */
+    private val recentPosts = LinkedHashSet<String>()
     private var forceHomePosts = false
     private var homePostsChanged: (() -> Unit)? = null
     private var searchResults = Page<Video>(emptyList())
@@ -524,7 +526,7 @@ class MainActivity : Activity() {
         postReads.execute {
             val cached = owners.mapNotNull { owner -> channelPosts.cached(owner.id)?.let { owner.id to it } }.toMap()
             val now = System.currentTimeMillis()
-            val refresh = owners.filter { force || cached[it.id]?.fresh(now) != true }
+            val refresh = owners.filter { force || cached[it.id]?.fresh(now, relaxed = true) != true }
                 .sortedBy { maxOf(cached[it.id]?.fetchedAt ?: 0L, attempts[it.id] ?: 0L) }.take(6)
             runOnUiThread {
                 if (isDestroyed || request != feedPostRequest) return@runOnUiThread
@@ -542,7 +544,7 @@ class MainActivity : Activity() {
                     feedPostAttempts[owner.id] = System.currentTimeMillis()
                     active++
                     postWorker.execute {
-                        val result = runCatching { channelPosts.load(owner.id, force) }
+                        val result = runCatching { channelPosts.load(owner.id, force, relaxed = true) }
                         runOnUiThread update@{
                             if (isDestroyed || request != feedPostRequest) return@update
                             active--
@@ -568,6 +570,11 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed || generation != expected) return@runOnUiThread
                 if (entry != null) cached(entry.posts)
+                // Lecture récente (moins de 30 min) : déjà affichée, pas de nouvel appel réseau.
+                if (!force && entry != null && entry.fresh(System.currentTimeMillis())) {
+                    done(Result.success(entry.posts))
+                    return@runOnUiThread
+                }
                 postWorker.execute {
                     val result = runCatching { channelPosts.load(id, force).posts }
                     runOnUiThread {
@@ -858,8 +865,12 @@ class MainActivity : Activity() {
         val shownPostIds = HashSet<String>()
         val shownPostOwners = HashSet<String>()
         var previousOwner: String? = null
+        // Tirage propre à chaque actualisation : ordre des posts et emplacements des encarts changent.
+        val layoutSeed = Recommender.shuffleSeed xor (refreshRound.toLong() * 0x9E3779B97F4A7C15uL.toLong())
+        val layoutRandom = java.util.Random(layoutSeed)
         fun fillPosts() {
-            val pool = feedPosts.orEmpty()
+            val pool = feedPosts.orEmpty().sortedWith(compareBy<Pair<Channel, Post>> { (_, post) -> post.id in recentPosts }
+                .thenBy { (_, post) -> java.util.Random(post.id.hashCode().toLong() xor layoutSeed).nextDouble() })
             val scroll = readingOrigin
             val top = if (scroll != null && scroll.scrollY > 0) IntArray(2).also(scroll::getLocationInWindow)[1] else null
             postSlots.forEach { holder ->
@@ -874,6 +885,9 @@ class MainActivity : Activity() {
                 } ?: return
                 val (owner, post) = candidate
                 shownPostIds += post.id
+                recentPosts.remove(post.id)
+                recentPosts += post.id
+                while (recentPosts.size > 80) recentPosts.remove(recentPosts.first())
                 shownPostOwners += owner.id
                 previousOwner = owner.id
                 val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
@@ -891,8 +905,11 @@ class MainActivity : Activity() {
 
         // Les emplacements alternent entre Shorts et posts. Les blocs Shorts alternent entre grille et carrousel.
         var clipCursor = 0
-        var slot = 0
+        // Premier encart : Shorts ou post selon le tirage, puis alternance.
+        var slot = layoutRandom.nextInt(2)
         var gridNext = refreshRound % 2 == 0
+        // Écart entre deux encarts : 4 à 8 vidéos, tiré au sort à chaque fois.
+        var nextBlock = 4 + layoutRandom.nextInt(5)
         fun block(target: LinearLayout) {
             val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
             val wantPost = slot++ % 2 == 1
@@ -914,7 +931,10 @@ class MainActivity : Activity() {
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
             card(target, video, Screen.HOME, why(video))
-            if (index % 6 == 0) block(target)
+            if (index >= nextBlock) {
+                block(target)
+                nextBlock = index + 4 + layoutRandom.nextInt(5)
+            }
         }
         stream.firstOrNull()?.let { card(list, it, Screen.HOME, why(it)) }
         block(list)
@@ -5055,11 +5075,24 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(10) })
             strip.addView(cell)
         }
+        val scroller = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(strip)
+        }
+        // La barre est reconstruite à chaque changement d’onglet : on la replace sur l’onglet choisi avant le premier
+        // affichage, sinon elle revenait sur « Accueil » (glissement visible).
+        scroller.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (scroller.width == 0) return true
+                scroller.viewTreeObserver.removeOnPreDrawListener(this)
+                val cell = strip.getChildAt(selected) ?: return true
+                val target = (cell.left - (scroller.width - cell.width) / 2).coerceIn(0, maxOf(0, strip.width - scroller.width))
+                if (target != scroller.scrollX) { scroller.scrollTo(target, 0); return false }
+                return true
+            }
+        })
         return column().apply {
-            addView(android.widget.HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(strip)
-            })
+            addView(scroller)
             addView(rule())
         }
     }
