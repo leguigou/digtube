@@ -1780,8 +1780,8 @@ class MainActivity : Activity() {
         return wrap
     }
 
-    private fun shorts() {
-        val session = shortSession ?: run {
+    /** Session du fil Shorts (onglet Shorts), créée au besoin : sert aussi à prolonger les Shorts ouverts ailleurs. */
+    private fun ensureShortSession(): ShortSession = shortSession ?: run {
             val followed = library.channels() + account.profile?.subscriptions?.items.orEmpty()
             val rec = library.recommender()
             val familiar = library.likedChannels().map { Channel(it.id, it.name) } +
@@ -1800,7 +1800,10 @@ class MainActivity : Activity() {
                 shortSession = it
                 publishShorts(it, limit = 2)
             }
-        }
+    }
+
+    private fun shorts() {
+        val session = ensureShortSession()
         body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
             openExternal(Uri.parse("https://www.youtube.com/shorts"))
         })
@@ -1920,10 +1923,17 @@ class MainActivity : Activity() {
                 publishShorts(session, limit = if (warmUp) (2 - session.items.size).coerceAtLeast(0) else null)
                 if (shortSession === session) shortSessionChanged?.invoke()
                 val activeGrid = screen == Screen.SHORTS && shortSession === session && shortQuery.isBlank()
-                val activePlayer = screen == Screen.SHORT_PLAYER && shortPlayerSession === session
+                val activePlayer = screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
                 if (warmUp && (activeGrid || activePlayer)) {
                     loadShortPage(session, retry = true)
                     return@runOnUiThread
+                }
+                if (screen == Screen.SHORT_PLAYER && shortPlayerSession == null && shortTail === session) {
+                    extendShortPlaylist()
+                    if (pendingShortAdvance == shortIndex && shortIndex + 1 in shortPlaylist.indices) {
+                        pendingShortAdvance = null
+                        moveShort(1)
+                    }
                 }
                 if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
                     pendingShortAdvance = null
@@ -2096,7 +2106,25 @@ class MainActivity : Activity() {
         pendingShortAdvance = null
         shortPlaylist = videos
         shortIndex = index
+        shortTail = null
         watch(videos[index], from, true)
+        // Une liste courte se prolonge tout de suite avec le fil Shorts (le grid, lui, fixe sa session juste après).
+        frame.postDelayed({ extendShortPlaylist() }, 1500)
+    }
+
+    /**
+     * Shorts ouverts depuis l’accueil, une chaîne ou une liste : la suite vient du fil Shorts recommandé, ajoutée bien
+     * avant d’arriver au bout (8 Shorts d’avance). On fait défiler à l’infini, sans message « dernière vidéo ».
+     */
+    private var shortTail: ShortSession? = null
+
+    private fun extendShortPlaylist() {
+        if (shortPlayerSession != null || screen != Screen.SHORT_PLAYER) return
+        val tail = shortTail ?: ensureShortSession().also { shortTail = it }
+        val present = shortPlaylist.mapTo(HashSet(), Video::id)
+        val extra = tail.items.filter { it.id !in present }
+        if (extra.isNotEmpty()) shortPlaylist = shortPlaylist + extra
+        if (shortPlaylist.size - shortIndex <= 8 && tail.hasMore) loadShortPage(tail, preferBuffered = true)
     }
 
     private fun moveShort(delta: Int) {
@@ -2104,6 +2132,18 @@ class MainActivity : Activity() {
         if (session != null) shortPlaylist = session.items.toList()
         val next = shortIndex + delta
         if (next !in shortPlaylist.indices) {
+            if (delta < 0) return
+            if (session == null) {
+                // Liste ouverte ailleurs : on enchaîne sur le fil Shorts (chargé si besoin), sans message.
+                extendShortPlaylist()
+                if (next in shortPlaylist.indices) { moveShort(delta); return }
+                val tail = shortTail
+                if (tail != null && tail.hasMore) {
+                    pendingShortAdvance = shortIndex
+                    loadShortPage(tail, retry = true, preferBuffered = true)
+                }
+                return
+            }
             if (delta > 0 && session?.hasMore == true) {
                 if (System.currentTimeMillis() < session.retryAt) {
                     notice("YouTube limite temporairement les requêtes.")
@@ -2114,14 +2154,14 @@ class MainActivity : Activity() {
                 loadShortPage(session, retry = true, preferBuffered = true)
                 return
             }
-            notice(if (delta > 0) "Dernière vidéo de cette liste." else "Première vidéo de cette liste.")
             return
         }
         pendingShortAdvance = null
         shortIndex = next
         watch(shortPlaylist[next], watchBack, true)
         // La recherche de la suite attend un peu : la bande passante va d’abord au Short qui démarre.
-        if (session != null && next >= shortPlaylist.size - 4) frame.postDelayed({ loadShortPage(session, preferBuffered = true) }, 1500)
+        if (session != null && next >= shortPlaylist.size - 8) frame.postDelayed({ loadShortPage(session, preferBuffered = true) }, 1500)
+        if (session == null) frame.postDelayed({ extendShortPlaylist() }, 1500)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
