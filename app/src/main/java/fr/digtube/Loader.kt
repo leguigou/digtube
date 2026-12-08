@@ -1,6 +1,5 @@
 package fr.digtube
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -9,7 +8,6 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -46,12 +44,6 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
         quadTo(-.16f, -.16f, 0f, -1f)
         close()
     }
-    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 2400
-        repeatCount = ValueAnimator.INFINITE
-        interpolator = LinearInterpolator()
-        addUpdateListener { phase = it.animatedValue as Float; invalidate() }
-    }
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -60,9 +52,8 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startedAt = android.os.SystemClock.uptimeMillis()
-        animator.start()
+        postInvalidateOnAnimation()
     }
-    override fun onDetachedFromWindow() { animator.cancel(); super.onDetachedFromWindow() }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(resolveSize((210 * scale * density).toInt(), widthMeasureSpec),
@@ -72,6 +63,10 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
     private fun dp(value: Float) = value * density * scale
 
     override fun onDraw(canvas: Canvas) {
+        // Horloge réelle plutôt qu’un ValueAnimator : l’animation tourne même si Android a réduit ou coupé les
+        // animations (accessibilité, économie d’énergie). Elle s’arrête d’elle-même quand la vue quitte l’écran.
+        phase = ((android.os.SystemClock.uptimeMillis() - startedAt) % 2400) / 2400f
+        if (isAttachedToWindow) postInvalidateOnAnimation()
         val cx = width / 2f
         val ground = height - dp(16f)
         // Deux rebonds par tour : la hauteur suit |sin|, l’écrasement arrive au contact du sol.

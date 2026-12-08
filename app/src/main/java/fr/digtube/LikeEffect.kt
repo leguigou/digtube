@@ -1,11 +1,5 @@
 package fr.digtube
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.Keyframe
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,7 +9,6 @@ import android.graphics.SweepGradient
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.LinearInterpolator
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -31,7 +24,8 @@ import kotlin.random.Random
 internal object LikeEffect {
     fun play(view: View, liked: Boolean, palette: IntArray, muted: Int) {
         view.performHapticFeedback(if (liked) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
-        if (!ValueAnimator.areAnimatorsEnabled()) return
+        // Pas de ValueAnimator : avec « Supprimer les animations », l’économie d’énergie ou une échelle d’animation à 0,
+        // Android les termine instantanément et rien ne se voyait. L’effet suit l’horloge réelle, image par image.
         bounce(view, liked)
         val root = view.rootView.findViewById<ViewGroup>(android.R.id.content) ?: return
         if (!view.isAttachedToWindow || root.width == 0) return
@@ -49,32 +43,45 @@ internal object LikeEffect {
         burst.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         burst.elevation = 12f * view.resources.displayMetrics.density
         root.addView(burst, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (liked) 950 else 520
-            interpolator = LinearInterpolator()
-            addUpdateListener { burst.progress = it.animatedValue as Float; burst.invalidate() }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) { root.removeView(burst) }
-            })
-            start()
-        }
+        runFrames(if (liked) 950 else 520, { burst.progress = it; burst.invalidate() }) { root.removeView(burst) }
+    }
+
+    /** Animation sur l’horloge réelle (Choreographer), insensible à l’échelle de durée des animations d’Android. */
+    fun runFrames(durationMs: Long, onFrame: (Float) -> Unit, onEnd: () -> Unit = {}) {
+        val start = android.os.SystemClock.uptimeMillis()
+        val choreographer = android.view.Choreographer.getInstance()
+        choreographer.postFrameCallback(object : android.view.Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                val t = ((android.os.SystemClock.uptimeMillis() - start) / durationMs.toFloat()).coerceIn(0f, 1f)
+                onFrame(t)
+                if (t < 1f) choreographer.postFrameCallback(this) else onEnd()
+            }
+        })
+    }
+
+    /** Valeur à l’instant [t] d’une suite d’images clés également espacées, adoucie entre deux clés. */
+    private fun keys(t: Float, values: FloatArray): Float {
+        val position = t * (values.size - 1)
+        val index = position.toInt().coerceAtMost(values.size - 2)
+        val local = position - index
+        val eased = local * local * (3 - 2 * local)
+        return values[index] + (values[index + 1] - values[index]) * eased
     }
 
     /** Écrasement puis rebond élastique (J’aime) ou dégonflement (retrait). */
     private fun bounce(view: View, liked: Boolean) {
         view.animate().cancel()
-        fun frames(name: String, vararg values: Float) = PropertyValuesHolder.ofKeyframe(name,
-            *values.mapIndexed { index, value -> Keyframe.ofFloat(index / (values.size - 1f), value) }.toTypedArray())
-        val animator = if (liked) ObjectAnimator.ofPropertyValuesHolder(view,
-            frames("scaleX", 1f, .72f, 1.38f, .9f, 1.07f, 1f),
-            frames("scaleY", 1f, .62f, 1.3f, .95f, 1.04f, 1f),
-            frames("rotation", 0f, -10f, 9f, -5f, 2f, 0f)
-        ).setDuration(680) else ObjectAnimator.ofPropertyValuesHolder(view,
-            frames("scaleX", 1f, 1.12f, .7f, 1f),
-            frames("scaleY", 1f, .9f, .7f, 1f),
-            frames("translationY", 0f, 0f, view.resources.displayMetrics.density * 3, 0f)
-        ).setDuration(420)
-        animator.start()
+        val drop = view.resources.displayMetrics.density * 3
+        val scaleX = if (liked) floatArrayOf(1f, .72f, 1.38f, .9f, 1.07f, 1f) else floatArrayOf(1f, 1.12f, .7f, 1f)
+        val scaleY = if (liked) floatArrayOf(1f, .62f, 1.3f, .95f, 1.04f, 1f) else floatArrayOf(1f, .9f, .7f, 1f)
+        val rotation = if (liked) floatArrayOf(0f, -10f, 9f, -5f, 2f, 0f) else floatArrayOf(0f, 0f, 0f, 0f)
+        val shift = if (liked) floatArrayOf(0f, 0f) else floatArrayOf(0f, 0f, drop, 0f)
+        runFrames(if (liked) 680 else 420, { t ->
+            view.scaleX = keys(t, scaleX)
+            view.scaleY = keys(t, scaleY)
+            view.rotation = keys(t, rotation)
+            view.translationY = keys(t, shift)
+        })
     }
 
     private class Particle(val angle: Float, val distance: Float, val size: Float, val color: Int,
