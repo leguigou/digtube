@@ -324,6 +324,13 @@ class MainActivity : Activity() {
 
     private fun show(next: Screen, scrollY: Int = 0) {
         generation++
+        freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        freshFeedPill = null
+        pendingFreshFeed?.let { fresh ->
+            pendingFreshFeed = null
+            feedHead = emptyList()
+            feedCache = fresh
+        }
         homeChannelStrip = null
         feedPreview.detach()
         onNearBottom = null
@@ -754,36 +761,155 @@ class MainActivity : Activity() {
             .sortedByDescending(recommender::channelScore)
     }
 
-    private fun fetchFeed(status: View, done: (List<Video>) -> Unit) {
+    /** Chargement du fil : 6 chaînes à la fois, sur leur propre file (la découverte et le reste n’attendent plus). */
+    private val feedPool = Executors.newFixedThreadPool(6)
+
+    /**
+     * Charge les flux des chaînes EN PARALLÈLE et affiche le fil au fil de l’eau : dès que 3 chaînes ont répondu (ou
+     * après 1,5 s s’il y en a au moins une), puis complété au plus toutes les 0,6 s à mesure que les autres arrivent.
+     * Les 4 premières cartes restent en place (feedHead). [status] nul : actualisation silencieuse en arrière-plan,
+     * [done] n’est appelé qu’une fois, avec le fil complet.
+     */
+    private fun fetchFeed(status: View?, done: (List<Video>) -> Unit) {
         val catalog = Catalog(library.apiKey)
         val ids = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
         val priority = FEED_SOURCES / 2
         val ordered = if (ids.size <= FEED_SOURCES) ids else ids.take(priority) +
             ids.drop(priority).shuffled(kotlin.random.Random(Recommender.shuffleSeed))
-        task({
-            ordered.take(FEED_SOURCES).map { runCatching { catalog.uploads(it) } }
-        }, reportError = false) { results ->
-            val videos = results.flatMap { it.getOrDefault(emptyList()) }
-            if (results.any { it.isSuccess }) {
-                if (feedSources != ordered) {
-                    feedSources = ordered
-                    feedSourceOffset = FEED_SOURCES
-                    feedExhausted = false
-                }
-                feedCache = videos
-                videos.forEach { knownVideos.put(it.id, it) }
+        val targets = ordered.take(FEED_SOURCES)
+        val background = status == null
+        val expected = generation
+        val results = arrayOfNulls<Result<List<Video>>>(targets.size)
+        var arrived = 0
+        var shown = false
+        var waited = false
+        var renderPending = false
+        fun collected() = results.filterNotNull().flatMap { it.getOrDefault(emptyList()) }
+        fun successes() = results.count { it?.isSuccess == true }
+        fun current() = expected == generation && !isDestroyed
+        fun adoptSources() {
+            if (feedSources != ordered) {
+                feedSources = ordered
+                feedSourceOffset = FEED_SOURCES
+                feedExhausted = false
             }
+        }
+        fun publish() {
+            val videos = collected()
+            feedCache = videos
+            videos.forEach { knownVideos.put(it.id, it) }
+            done(videos)
+        }
+        fun firstShow(final: Boolean) {
+            shown = true
+            val failed = final && successes() == 0
+            if (!failed) adoptSources()
             // L’animation laisse la place au fil, ou à un message si rien n’a pu être chargé.
-            (status.parent as? android.view.ViewGroup)?.let { parent ->
+            (status?.parent as? android.view.ViewGroup)?.let { parent ->
                 val index = parent.indexOfChild(status)
                 parent.removeView(status)
-                if (results.all { it.isFailure }) parent.addView(column().also { holder ->
+                if (failed) parent.addView(column().also { holder ->
                     empty(holder, Glyph.REFRESH, "Fil indisponible pour le moment. Tire la page vers le bas pour réessayer.")
                 }, index)
             }
-            done(videos)
+            if (failed) done(emptyList()) else publish()
             restorePosition()
         }
+        fun maybeShow() {
+            if (shown || background || !current()) return
+            val final = arrived == targets.size
+            if (final || successes() >= 3 || (waited && successes() >= 1)) firstShow(final)
+        }
+        targets.forEachIndexed { index, id ->
+            feedPool.execute {
+                val result = runCatching { catalog.uploads(id) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    results[index] = result
+                    arrived++
+                    val final = arrived == targets.size
+                    if (final && successes() > 0) {
+                        val videos = collected()
+                        // Gardé pour un affichage immédiat au prochain lancement.
+                        images.execute { FeedSnapshot.save(this, videos) }
+                    }
+                    if (background) {
+                        if (final && successes() > 0) { adoptSources(); done(collected()) }
+                        return@runOnUiThread
+                    }
+                    if (!current()) {
+                        // Écran quitté entre-temps : le fil complet sert quand même au retour sur l’accueil.
+                        if (final && successes() > 0 && feedCache == null) { adoptSources(); feedCache = collected() }
+                        return@runOnUiThread
+                    }
+                    if (!shown) { maybeShow(); return@runOnUiThread }
+                    if (!renderPending) {
+                        renderPending = true
+                        feedHandler.postDelayed({
+                            renderPending = false
+                            if (current()) publish()
+                        }, if (final) 0L else 600L)
+                    }
+                }
+            }
+        }
+        if (!background) feedHandler.postDelayed({ waited = true; maybeShow() }, 1500)
+    }
+
+    private val feedHandler by lazy { android.os.Handler(mainLooper) }
+    /** Fil frais en attente derrière la pastille « Nouvelles vidéos » : adopté si tu quittes l’accueil sans la toucher. */
+    private var pendingFreshFeed: List<Video>? = null
+
+    /** Fil du lancement précédent affiché, fil frais reçu en arrière-plan mais pas encore montré. */
+    private var feedFromSnapshot = false
+    private var snapshotTried = false
+    private var freshFeedPill: View? = null
+
+    /**
+     * Le fil frais est arrivé alors que l’accueil montrait celui du lancement précédent : en haut de page, il remplace
+     * l’ancien directement ; si tu as déjà défilé, une pastille « Nouvelles vidéos » attend ton toucher (rien ne bouge
+     * sous ton doigt).
+     */
+    private fun offerFreshFeed(shelf: LinearLayout, fresh: List<Video>) {
+        feedFromSnapshot = false
+        fresh.forEach { knownVideos.put(it.id, it) }
+        val shownIds = feedCache.orEmpty().mapTo(HashSet(), Video::id)
+        val added = fresh.count { it.id !in shownIds && !it.explicitShort }
+        fun apply() {
+            freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+            freshFeedPill = null
+            pendingFreshFeed = null
+            feedHead = emptyList()
+            feedCache = fresh
+            if (screen == Screen.HOME && shelf.isAttachedToWindow) renderFeed(shelf, fresh)
+        }
+        val scroll = readingOrigin
+        if (screen != Screen.HOME || !shelf.isAttachedToWindow || scroll == null || scroll.scrollY < dp(160) || added == 0) {
+            apply()
+            return
+        }
+        val root = findViewById<FrameLayout>(android.R.id.content) ?: return apply()
+        val pill = label("↑  $added nouvelle${if (added > 1) "s" else ""} vidéo${if (added > 1) "s" else ""}", 14, onAccent, true).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
+                cornerRadius = dp(20).toFloat()
+            }
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            elevation = dp(8).toFloat()
+            isFocusable = true
+            setOnClickListener {
+                apply()
+                readingOrigin?.smoothScrollTo(0, 0)
+            }
+        }
+        freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        freshFeedPill = pill
+        pendingFreshFeed = fresh
+        root.addView(pill, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(HEADER_HEIGHT + 14)
+        })
+        pill.translationY = -dp(40).toFloat()
+        pill.alpha = 0f
+        LikeEffect.runFrames(260, { t -> pill.translationY = -dp(40) * (1 - t); pill.alpha = t })
     }
 
     private fun home() {
@@ -795,6 +921,18 @@ class MainActivity : Activity() {
         } else null
         val shelf = column()
         body.addView(shelf)
+        // Premier affichage de la session : le fil du lancement précédent s’affiche tout de suite, le frais arrive derrière.
+        if (feedCache == null && refreshRound == 0 && !snapshotTried) {
+            snapshotTried = true
+            FeedSnapshot.load(this)?.let { saved ->
+                feedCache = saved
+                feedFromSnapshot = true
+                saved.forEach { knownVideos.put(it.id, it) }
+                val round = refreshRound
+                // Un « tirer pour actualiser » entre-temps a déjà rechargé le fil : ce résultat est alors ignoré.
+                fetchFeed(null) { fresh -> if (refreshRound == round) offerFreshFeed(shelf, fresh) }
+            }
+        }
         val cached = feedCache
         if (cached != null) {
             renderFeed(shelf, cached)
@@ -6073,11 +6211,18 @@ class MainActivity : Activity() {
         repeat(skeletons) { index ->
             val card = column().apply { setPadding(0, dp(if (index == 0) 18 else 14), 0, 0) }
             val tone = if (night) surface else line
-            card.addView(View(this).apply { background = rounded(tone, 18) }, LinearLayout.LayoutParams(-1, dp(190)))
-            card.addView(View(this).apply { background = rounded(tone, 7) },
-                LinearLayout.LayoutParams(-1, dp(14)).apply { setMargins(0, dp(12), dp(40), 0) })
-            card.addView(View(this).apply { background = rounded(tone, 7) },
-                LinearLayout.LayoutParams(dp(140), dp(12)).apply { topMargin = dp(8) })
+            // Même gabarit qu’une vraie carte : image 16:9, puis avatar rond et deux lignes de texte.
+            card.addView(MediaFrame(16f / 9f).apply { background = rounded(tone, 20) }, LinearLayout.LayoutParams(-1, -2))
+            val meta = row().apply { gravity = Gravity.TOP; setPadding(0, dp(12), 0, 0) }
+            meta.addView(View(this).apply {
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(tone) }
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
+            val lines = column().apply { setPadding(dp(12), dp(2), dp(40), 0) }
+            lines.addView(View(this).apply { background = rounded(tone, 7) }, LinearLayout.LayoutParams(-1, dp(14)))
+            lines.addView(View(this).apply { background = rounded(tone, 7) },
+                LinearLayout.LayoutParams(dp(150), dp(12)).apply { topMargin = dp(8) })
+            meta.addView(lines, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(meta)
             val pulse = android.animation.ObjectAnimator.ofFloat(card, View.ALPHA, 1f, .45f).apply {
                 duration = 850
                 startDelay = index * 280L
