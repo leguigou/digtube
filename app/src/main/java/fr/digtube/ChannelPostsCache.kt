@@ -88,7 +88,8 @@ internal class ChannelPostsCache(
             throw error
         }
         directory.listFiles().orEmpty().filter { it.extension == "json" }
-            .sortedByDescending(File::lastModified).drop(64).forEach(File::delete)
+            // Dates lues une fois avant le tri (elles peuvent changer pendant le tri si un autre fil écrit).
+            .map { it to it.lastModified() }.sortedByDescending { it.second }.drop(64).forEach { it.first.delete() }
     }
 
     private fun encode(entry: Entry): JSONObject = JSONObject().put("fetchedAt", entry.fetchedAt)
