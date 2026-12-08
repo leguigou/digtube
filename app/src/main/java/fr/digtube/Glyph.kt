@@ -202,11 +202,10 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 path(20f, 15f, 15f, 15f, 15f, 20f); path(9f, 20f, 9f, 15f, 4f, 15f)
             }
             Glyph.PORTRAIT -> {
-                // Téléphone tenu debout, avec deux flèches haut/bas : « lire en vertical, comme un Short ».
-                canvas.drawRoundRect(7.5f, 3f, 16.5f, 21f, 2.5f, 2.5f, paint)
-                canvas.drawLine(10.5f, 18f, 13.5f, 18f, paint)
-                path(10f, 8.5f, 12f, 6.5f, 14f, 8.5f)
-                path(10f, 12.5f, 12f, 14.5f, 14f, 12.5f)
+                // Plein écran vertical : coins d’un cadre haut et étroit (même style que FULLSCREEN), lecture au centre.
+                path(6.5f, 7f, 6.5f, 2.5f, 11f, 2.5f); path(13f, 2.5f, 17.5f, 2.5f, 17.5f, 7f)
+                path(17.5f, 17f, 17.5f, 21.5f, 13f, 21.5f); path(11f, 21.5f, 6.5f, 21.5f, 6.5f, 17f)
+                path(10.2f, 8.8f, 15f, 12f, 10.2f, 15.2f, fill = true)
             }
             Glyph.SAVE -> {
                 // Disquette : coin coupé en haut à droite, volet en haut, étiquette en bas.
