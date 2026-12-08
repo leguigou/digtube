@@ -2485,7 +2485,7 @@ class MainActivity : Activity() {
                     }
                 },
                 onTick = { signal -> if (direct === directPlayer && (inForeground || isInPictureInPictureMode)) acceptPlayback(signal) },
-                onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
+                onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list); if (direct === directPlayer) upNextRefresh?.invoke() },
                 onPlayingChanged = { playing -> if (direct === directPlayer) { playerPaused = !playing; showFrameTools(playing) } })
             direct = directPlayer
             // Commandes maison : icônes sur la vidéo, barre rouge par chapitres, pas de bandeau sombre.
@@ -2575,13 +2575,54 @@ class MainActivity : Activity() {
             followButton()
         }
         comments(panel, video)
-        val moreVideos = library.rank(feedCache.orEmpty() + searchResults.items)
-            .filter { it.id != video.id && !it.explicitShort }.take(8)
-        if (moreVideos.isNotEmpty()) {
-            gap(panel)
-            section(panel, "À regarder ensuite", null)
-            moreVideos.forEach { compactRow(panel, it, from, showChannel = true) }
+        val upNext = column()
+        panel.addView(upNext)
+        fun fillUpNext() {
+            val picks = upNextPicks(video)
+            upNext.removeAllViews()
+            if (picks.isEmpty()) return
+            gap(upNext)
+            section(upNext, "À regarder ensuite", null)
+            picks.forEach { compactRow(upNext, it, from, showChannel = true) }
         }
+        fillUpNext()
+        // Les vidéos liées (autres créateurs) arrivent avec le flux direct : la liste est alors complétée.
+        upNextRefresh = { if (upNext.isAttachedToWindow) fillUpNext() }
+    }
+
+    private var upNextRefresh: (() -> Unit)? = null
+
+    /**
+     * « À regarder ensuite » varié : vidéos du fil, découvertes et vidéos liées (YouTube) mélangées, en excluant
+     * celles déjà vues, écartées ou de chaînes masquées. Au plus 2 de la chaîne en cours et 1 par autre chaîne
+     * (assoupli seulement s’il en manque), en privilégiant les vidéos récentes.
+     */
+    private fun upNextPicks(video: Video, count: Int = 10): List<Video> {
+        val watched = library.watched().mapTo(HashSet()) { it.video.id }
+        val disliked = library.dislikedIds()
+        val recentCutoff = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
+        val related = RelatedFeed.cached(video.id).orEmpty()
+        val pool = library.rank(feedCache.orEmpty() + discoveryCache.orEmpty() + feedExtra + related + searchResults.items)
+            .filter { it.id != video.id && !it.explicitShort && it.id !in watched && it.id !in disliked && it.channelId !in hiddenIds }
+            .distinctBy(Video::id)
+        // Les nouveautés (moins de 2 semaines) passent devant, l’ordre du classement est gardé à l’intérieur.
+        val (fresh, older) = pool.partition { (it.publishedInstant?.toEpochMilli() ?: 0) >= recentCutoff }
+        val ordered = fresh + older
+        val result = ArrayList<Video>()
+        val perChannel = HashMap<String, Int>()
+        for (limit in 1..3) {
+            for (candidate in ordered) {
+                if (result.size >= count) break
+                if (candidate in result) continue
+                val key = candidate.channelId.ifBlank { candidate.channel }
+                val cap = if (key == video.channelId) limit + 1 else limit
+                if ((perChannel[key] ?: 0) >= cap) continue
+                perChannel[key] = (perChannel[key] ?: 0) + 1
+                result += candidate
+            }
+            if (result.size >= count) break
+        }
+        return result
     }
 
     /** La vidéo occupe toute la surface. Les commandes se superposent au-dessus de la barre de lecture. */
@@ -3267,6 +3308,7 @@ class MainActivity : Activity() {
         shortTick = null
         shortInfo = null
         showFrameTools = {}
+        upNextRefresh = null
         directControls?.release()
         directControls = null
         playerGesture = false
