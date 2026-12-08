@@ -231,6 +231,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashRecorder()
         library = Library(this)
         startFeedRotation()
         AndroidIdentity.packageName = packageName
@@ -270,6 +271,48 @@ class MainActivity : Activity() {
         localVideo?.let(studio::open)
         account.restore(awaitingConsent)
         if (savedInstanceState == null && localVideo == null) frame.post { offerRestore() }
+        frame.postDelayed({ offerCrashReport() }, 600)
+    }
+
+    // ---------- Rapport de plantage : enregistré sur le téléphone, proposé au lancement suivant
+
+    private val crashFile get() = java.io.File(filesDir, "last_crash.txt")
+
+    /** Garde la trace de l’erreur (version, appareil, pile d’appels) avant qu’Android ferme l’appli. */
+    private fun installCrashRecorder() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        if (previous is CrashRecorder) return
+        Thread.setDefaultUncaughtExceptionHandler(CrashRecorder(crashFile, previous, runCatching {
+            "DigTube ${packageManager.getPackageInfo(packageName, 0).versionName} · Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}"
+        }.getOrDefault("DigTube")))
+    }
+
+    private class CrashRecorder(private val file: java.io.File, private val previous: Thread.UncaughtExceptionHandler?,
+                                private val header: String) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, error: Throwable) {
+            runCatching {
+                val trace = java.io.StringWriter().also { error.printStackTrace(java.io.PrintWriter(it)) }.toString()
+                file.writeText("$header\n${java.time.ZonedDateTime.now()}\nFil : ${thread.name}\n\n${trace.take(20_000)}")
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    /** Après un plantage : propose de copier le rapport (pour le transmettre), puis l’efface. */
+    private fun offerCrashReport() {
+        val file = crashFile
+        if (!file.isFile || isDestroyed) return
+        val report = runCatching { file.readText() }.getOrDefault("")
+        file.delete()
+        if (report.isBlank()) return
+        val first = report.lineSequence().drop(4).firstOrNull { it.isNotBlank() }.orEmpty().take(160)
+        confirmSheet(Glyph.CLOSE, "DigTube s’est fermé suite à un bug",
+            "Le rapport technique a été enregistré (version, modèle du téléphone, erreur ; aucune donnée personnelle).\n\n$first",
+            "Copier le rapport", cancel = "Ignorer") {
+            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Rapport DigTube", report))
+            notice("Rapport copié : colle-le dans la conversation.", short = true)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2562,8 +2605,8 @@ class MainActivity : Activity() {
             playback.addView(pauseBadge, FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER))
             tapLayer.setOnClickListener {
                 if (direct !== directPlayer) return@setOnClickListener
-                if (directPlayer.isPlaying) directPlayer.pause() else directPlayer.play()
-                val paused = !directPlayer.isPlaying
+                if (directPlayer.wantsToPlay) directPlayer.pause() else directPlayer.play()
+                val paused = !directPlayer.wantsToPlay
                 playerPaused = paused
                 pauseBadge.visibility = if (paused) View.VISIBLE else View.GONE
                 if (paused) pop(pauseBadge)
@@ -2712,7 +2755,7 @@ class MainActivity : Activity() {
                     info.animate().alpha(if (on) 0f else 1f).setDuration(120).start()
                     // Pause pendant le glissement ; au relâcher, reprise seulement si la vidéo tournait.
                     if (direct === directPlayer) {
-                        if (on) { scrubbing = true; resumeAfterScrub = directPlayer.isPlaying; directPlayer.pause() }
+                        if (on) { scrubbing = true; resumeAfterScrub = directPlayer.wantsToPlay; directPlayer.pause() }
                         else { scrubbing = false; if (resumeAfterScrub) directPlayer.play() }
                     }
                 })
@@ -2780,18 +2823,35 @@ class MainActivity : Activity() {
                         }
                     }
                 })
-                add(Triple(Glyph.PLAY, "Vitesse de lecture") {
+                add(Triple(Glyph.SPEED, "Vitesse de lecture") {
                     if (web != null) shortPlaybackSpeed(web) else directPlayer?.let(::directPlaybackSpeed)
                 })
+                // Définition réellement lue (flux direct) et plafond réglable sans quitter le Short.
+                if (web == null && directPlayer != null) add(Triple(Glyph.SETTINGS,
+                    "Qualité · ${directPlayer.quality.ifBlank { "…" }} (max ${if (library.directQuality == 2160) "4K" else "${library.directQuality}p"})") {
+                    optionSheet("Qualité maximale", listOf(2160, 1440, 1080, 720, 480, 360).map { height ->
+                        Triple(if (height == library.directQuality) Glyph.CHECK else Glyph.PLAY, if (height == 2160) "4K" else "${height}p") {
+                            if (height != library.directQuality) {
+                                library.directQuality = height
+                                watch(current, watchBack, true, startAt = directPlayer.position)
+                            }
+                        }
+                    })
+                })
                 if (playerPaused) {
-                    add(Triple(Glyph.HISTORY, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
-                    add(Triple(Glyph.PLAY, "Avancer de 0,25 s") { seekPausedVideo(.25) })
+                    if (web == null && directPlayer != null) {
+                        add(Triple(Glyph.BACK, "Image précédente") { directPlayer.step(-1) })
+                        add(Triple(Glyph.FORWARD, "Image suivante") { directPlayer.step(1) })
+                    } else {
+                        add(Triple(Glyph.BACK, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
+                        add(Triple(Glyph.FORWARD, "Avancer de 0,25 s") { seekPausedVideo(.25) })
+                    }
                 }
                 add(Triple(Glyph.DOWNLOAD, "Télécharger le Short") { downloads.open(current) })
                 add(Triple(Glyph.CAMERA, "Enregistrer une capture") { captureShort(surface, current) })
                 if (shortIndex > 0) add(Triple(Glyph.BACK, "Short précédent") { moveShort(-1) })
                 if (shortIndex < shortPlaylist.lastIndex || shortPlayerSession?.hasMore == true) {
-                    add(Triple(Glyph.CHEVRON, "Short suivant") { moveShort(1) })
+                    add(Triple(Glyph.FORWARD, "Short suivant") { moveShort(1) })
                 }
                 add(Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(current)) })
             })

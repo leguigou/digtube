@@ -114,6 +114,8 @@ internal class DirectPlayer(
                 val position = exo.currentPosition
                 val playing = exo.playWhenReady
                 runCatching { exo.setMediaSource(source(stream), position); exo.prepare(); exo.playWhenReady = playing }
+                // La reconstruction remet les sous-titres à « coupés » : on rétablit la demande.
+                field = value
             }
             exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !value)
@@ -183,6 +185,8 @@ internal class DirectPlayer(
     }
 
     val isPlaying get() = !released && exo.isPlaying
+    /** Lecture demandée, même si l’image n’avance pas encore (chargement) : base des boutons lecture / pause. */
+    val wantsToPlay get() = !released && exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
     /** Chapitres de la vidéo (début en secondes, titre), vides s’il n’y en a pas. */
     var chapters: List<Pair<Double, String>> = emptyList()
         private set

@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FULLSCREEN, FULLSCREEN_EXIT, SPEED
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -70,6 +70,7 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 canvas.drawLine(15f, 14f, 15f, 20f, paint)
             }
             Glyph.BACK -> path(13.5f, 5f, 6.5f, 12f, 13.5f, 19f, 6.5f, 12f, 20f, 12f)
+            Glyph.FORWARD -> path(10.5f, 5f, 17.5f, 12f, 10.5f, 19f, 17.5f, 12f, 4f, 12f)
             Glyph.HEART, Glyph.HEART_FILLED -> {
                 val heart = Path().apply {
                     moveTo(12f, 20f)
