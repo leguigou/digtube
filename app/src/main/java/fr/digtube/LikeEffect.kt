@@ -22,8 +22,15 @@ import kotlin.random.Random
  * L’effet est dessiné dans la surcouche de la fenêtre : il déborde librement des cartes et des listes.
  */
 internal object LikeEffect {
+    /** Réglage « Forcer les animations » : sinon, l’effet respecte les animations coupées par Android. */
+    @Volatile var force = true
+
+    /** Les animations décoratives doivent-elles jouer ? Oui si Android les permet ou si l’utilisateur les force. */
+    fun animate() = force || android.animation.ValueAnimator.areAnimatorsEnabled()
+
     fun play(view: View, liked: Boolean, palette: IntArray, muted: Int) {
         view.performHapticFeedback(if (liked) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
+        if (!animate()) return
         // Pas de ValueAnimator : avec « Supprimer les animations », l’économie d’énergie ou une échelle d’animation à 0,
         // Android les termine instantanément et rien ne se voyait. L’effet suit l’horloge réelle, image par image.
         bounce(view, liked)

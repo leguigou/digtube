@@ -233,6 +233,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         installCrashRecorder()
         library = Library(this)
+        applyAnimationChoice()
         startFeedRotation()
         AndroidIdentity.packageName = packageName
         AndroidIdentity.certSha1 = signingSha1()
@@ -4139,6 +4140,14 @@ class MainActivity : Activity() {
         toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
         toggle("Afficher mes chaînes en haut de l’accueil", library.homeChannels) { library.homeChannels = it; tuning }
         toggle("Vidéos sur toute la largeur (sans coins arrondis)", library.wideVideos) { library.wideVideos = it; tuning }
+        toggle("Forcer les animations dans DigTube", library.forceAnimations) {
+            library.forceAnimations = it
+            applyAnimationChoice()
+            tuning
+        }
+        box.addView(label("Joue les animations de l’appli (J’aime, chargement, transitions) même si Android les a réduites " +
+            "ou coupées, par exemple avec « Supprimer les animations » ou l’économie d’énergie. Le réglage du téléphone " +
+            "reste inchangé pour les autres applis.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
         fun shortLabel(seconds: Int) = when {
             seconds == 0 -> "Désactivé"
@@ -5527,6 +5536,21 @@ class MainActivity : Activity() {
             -dp(4).toFloat(), dp(3).toFloat(), 0f).setDuration(380).start()
     }
 
+    /**
+     * « Forcer les animations » : rétablit, pour DigTube seulement, l’échelle de durée normale des animations.
+     * Passe par une méthode interne d’Android (ValueAnimator.setDurationScale) : si le téléphone la refuse, seules
+     * les animations qui suivent l’horloge réelle (J’aime, chargement) restent forcées.
+     */
+    private fun applyAnimationChoice() {
+        val force = library.forceAnimations
+        LikeEffect.force = force
+        if (!force) return
+        runCatching {
+            android.animation.ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
+                .invoke(null, 1f)
+        }
+    }
+
     internal fun pop(view: View) {
         view.animate().cancel()
         view.scaleX = .75f
@@ -6102,6 +6126,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        applyAnimationChoice()
         feedPreview.resume(true)
         inForeground = true
         scheduleShortExposures()

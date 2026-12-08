@@ -508,6 +508,10 @@ class Library(context: Context) {
     var homeChannels: Boolean
         get() = prefs.getBoolean("home_channels", true)
         set(value) { prefs.edit().putBoolean("home_channels", value).apply() }
+    /** Animations de DigTube jouées même si Android les a réduites ou coupées (accessibilité, économie d’énergie). */
+    var forceAnimations: Boolean
+        get() = prefs.getBoolean("force_animations", true)
+        set(value) { prefs.edit().putBoolean("force_animations", value).apply() }
     var pictureInPicture: Boolean
         get() = prefs.getBoolean("picture_in_picture", true)
         set(value) { prefs.edit().putBoolean("picture_in_picture", value).apply() }
