@@ -3270,11 +3270,11 @@ class MainActivity : Activity() {
                 })
                 if (playerPaused) {
                     if (web == null && directPlayer != null) {
-                        add(Triple(Glyph.BACK, "Image précédente") { directPlayer.step(-1) })
-                        add(Triple(Glyph.FORWARD, "Image suivante") { directPlayer.step(1) })
+                        add(Triple(Glyph.CHEVRON_LEFT, "Image précédente") { directPlayer.step(-1) })
+                        add(Triple(Glyph.CHEVRON, "Image suivante") { directPlayer.step(1) })
                     } else {
-                        add(Triple(Glyph.BACK, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
-                        add(Triple(Glyph.FORWARD, "Avancer de 0,25 s") { seekPausedVideo(.25) })
+                        add(Triple(Glyph.CHEVRON_LEFT, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
+                        add(Triple(Glyph.CHEVRON, "Avancer de 0,25 s") { seekPausedVideo(.25) })
                     }
                 }
                 add(Triple(Glyph.DOWNLOAD, "Télécharger le Short") { downloads.open(current) })
@@ -5538,7 +5538,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }
-        bar.addView(tool(Glyph.BACK, "Image précédente") { player.step(-1) })
+        bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente") { player.step(-1) })
         bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video, tapped) {} })
         bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
         host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })

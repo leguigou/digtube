@@ -279,7 +279,7 @@ internal class DirectControls(
             paint(toggle, Glyph.PAUSE, "Pause")
         } else {
             // En pause : image précédente / suivante autour du bouton lecture.
-            paint(left, Glyph.BACK, "Image précédente")
+            paint(left, Glyph.CHEVRON_LEFT, "Image précédente")
             paint(right, Glyph.CHEVRON, "Image suivante")
             paint(toggle, Glyph.PLAY, "Lecture")
         }
