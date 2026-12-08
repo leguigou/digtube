@@ -7,7 +7,7 @@ class ShortRecommendationsTest {
     private fun clip(id: String, creator: String = id, title: String = id) =
         Video(id, title = title, channelId = creator, explicitShort = true)
 
-    @Test fun startsWithDifferentCreatorsAndReservesDiscoveryPositions() {
+    @Test fun startsWithDifferentCreatorsAndReservesOneDiscoveryPosition() {
         val repeated = (0..5).map { clip("same-$it", "familiar") }
         val fresh = (0..6).map { clip("fresh-$it") }
         val explore = listOf(clip("old-discovery"), clip("discover-1"), clip("discover-2"))
@@ -15,8 +15,8 @@ class ShortRecommendationsTest {
             explore.mapTo(HashSet(), Video::id), setOf("familiar"), emptyMap())
         val top = result.take(10)
         assertEquals(2, top.count { it.channelId == "familiar" })
-        assertTrue(top.any { it.id == "discover-1" })
-        assertTrue(top.any { it.id == "discover-2" })
+        // Une seule découverte par dizaine.
+        assertEquals(1, top.count { it.id == "discover-1" || it.id == "discover-2" })
         assertFalse(top.any { it.id == "old-discovery" })
         assertEquals((repeated + fresh + explore).toSet(), result.toSet())
     }

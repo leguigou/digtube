@@ -23,11 +23,13 @@ internal fun shortTopics(interests: Map<String, Double>, seed: Long): Pair<List<
         topic to words.split(' ').sumOf { interests[it] ?: 0.0 }
     }
     val related = matches.filter { it.second > 0 }.sortedByDescending { it.second }.take(5).map { it.first }
-    val exploration = matches.filter { it.first !in related }.map { it.first }
+    // Deux thèmes de découverte par session seulement (tirés au sort) : avant, tous les autres thèmes étaient
+    // cherchés en alternance avec tes chaînes et noyaient le fil sous des sujets sans rapport.
+    val exploration = matches.filter { it.first !in related }.take(2).map { it.first }
     return related to exploration
 }
 
-/** Réserve deux positions par dizaine quand des Shorts de découverte sont disponibles. */
+/** Réserve une position par dizaine quand des Shorts de découverte sont disponibles. */
 internal fun arrangeShorts(
     ranked: List<Video>,
     previous: List<Video>,
@@ -54,8 +56,9 @@ internal fun arrangeShorts(
             creators.clear()
             discoveries = 0
         }
-        fun underLimit(video: Video) = (creators[creator(video)] ?: 0) < 2
-        val discoveryDue = (slot >= 3 && discoveries == 0) || (slot >= 8 && discoveries < 2)
+        // Une seule découverte par dizaine, placée vers le milieu.
+        fun underLimit(video: Video) = (creators[creator(video)] ?: 0) < 2 && !(discoveries >= 1 && newDiscovery(video))
+        val discoveryDue = slot >= 5 && discoveries == 0
         val pick = (if (discoveryDue) ordered.indexOfFirst { underLimit(it) && newDiscovery(it) } else -1)
             .takeIf { it >= 0 } ?: ordered.indexOfFirst(::underLimit).takeIf { it >= 0 } ?: 0
         val video = ordered.removeAt(pick)
