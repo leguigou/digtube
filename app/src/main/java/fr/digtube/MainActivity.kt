@@ -2701,15 +2701,24 @@ class MainActivity : Activity() {
             bottomMargin = dp(72)
         })
         if (directPlayer != null) {
+            var scrubbing = false
+            var resumeAfterScrub = false
             // Barre de progression du flux direct (le lecteur YouTube affiche la sienne).
             // Barre rouge (comme les aperçus du fil) : plus épaisse au toucher, temps affiché, image qui suit le doigt.
             val timeline = ScrubBar(this, ::dp, duration = { directPlayer.duration },
                 onScrub = { seconds -> if (direct === directPlayer) directPlayer.scrub(seconds) },
                 onCommit = { seconds -> if (direct === directPlayer) directPlayer.seekTo(seconds) },
-                onDragging = { on -> info.animate().alpha(if (on) 0f else 1f).setDuration(120).start() })
+                onDragging = { on ->
+                    info.animate().alpha(if (on) 0f else 1f).setDuration(120).start()
+                    // Pause pendant le glissement ; au relâcher, reprise seulement si la vidéo tournait.
+                    if (direct === directPlayer) {
+                        if (on) { scrubbing = true; resumeAfterScrub = directPlayer.isPlaying; directPlayer.pause() }
+                        else { scrubbing = false; if (resumeAfterScrub) directPlayer.play() }
+                    }
+                })
             shortTick = { position, duration ->
                 timeline.update(position, duration)
-                pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
+                pauseBadge.visibility = if (playerPaused && !scrubbing && directPlayer.duration > 0) View.VISIBLE else View.GONE
             }
             chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(14) })
         }
