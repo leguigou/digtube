@@ -52,7 +52,7 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startedAt = android.os.SystemClock.uptimeMillis()
-        postInvalidateOnAnimation()
+        invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -66,7 +66,7 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
         // Horloge réelle plutôt qu’un ValueAnimator : l’animation tourne même si Android a réduit ou coupé les
         // animations (accessibilité, économie d’énergie). Elle s’arrête d’elle-même quand la vue quitte l’écran.
         phase = ((android.os.SystemClock.uptimeMillis() - startedAt) % 2400) / 2400f
-        if (isAttachedToWindow) postInvalidateOnAnimation()
+        if (isAttachedToWindow && LikeEffect.animate()) postInvalidateOnAnimation()
         val cx = width / 2f
         val ground = height - dp(16f)
         // Deux rebonds par tour : la hauteur suit |sin|, l’écrasement arrive au contact du sol.
