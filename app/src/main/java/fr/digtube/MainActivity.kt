@@ -508,21 +508,40 @@ class MainActivity : Activity() {
                     distance = ((event.rawY - startY) * .5f).coerceIn(0f, threshold * 1.4f)
                     if (distance <= 0f && event.rawY < startY) { pulling = false; bubble.alpha = 0f; return@setOnTouchListener false }
                     bubble.translationY = rest + distance + dp(8)
-                    bubble.alpha = (distance / threshold).coerceAtMost(1f)
-                    arrow.rotation = distance / threshold * 300f
-                    arrow.alpha = if (distance >= threshold) 1f else .55f
+                    // Pastille vite opaque (elle ne laisse plus voir le texte dessous) ; elle grossit jusqu’au seuil.
+                    val progress = (distance / threshold).coerceAtMost(1f)
+                    bubble.alpha = (distance / dp(14)).coerceAtMost(1f)
+                    bubble.scaleX = .6f + .4f * progress
+                    bubble.scaleY = .6f + .4f * progress
+                    arrow.rotation = progress * 300f
+                    arrow.alpha = if (distance >= threshold) 1f else .7f
                     true
                 }
                 android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                     if (!pulling) return@setOnTouchListener false
                     pulling = false
+                    // Animations sur l’horloge réelle : avec les animations Android coupées, view.animate() finissait
+                    // instantanément et la pastille restait parfois figée à l’écran.
+                    val from = bubble.translationY
+                    fun hide() {
+                        val start = bubble.translationY
+                        LikeEffect.runFrames(200, { t ->
+                            bubble.translationY = start + (rest - start) * t
+                            bubble.alpha = 1f - t
+                        }) { bubble.alpha = 0f; bubble.translationY = rest; bubble.scaleX = 1f; bubble.scaleY = 1f }
+                    }
                     if (distance >= threshold && event.actionMasked == android.view.MotionEvent.ACTION_UP) {
                         scroll.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
-                        bubble.animate().translationY(rest + threshold * .7f).setDuration(150).start()
-                        arrow.animate().rotationBy(360f).setDuration(380).withEndAction(action).start()
-                    } else {
-                        bubble.animate().translationY(rest).alpha(0f).setDuration(180).start()
-                    }
+                        val target = rest + threshold * .7f
+                        val turn = arrow.rotation
+                        bubble.alpha = 1f
+                        arrow.alpha = 1f
+                        // Un tour complet de la flèche, puis l’actualisation part et la pastille s’en va.
+                        LikeEffect.runFrames(520, { t ->
+                            bubble.translationY = from + (target - from) * minOf(1f, t * 3f)
+                            arrow.rotation = turn + 360f * t
+                        }) { action(); hide() }
+                    } else hide()
                     true
                 }
                 else -> false
