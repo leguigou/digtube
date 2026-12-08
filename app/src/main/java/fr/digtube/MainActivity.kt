@@ -1297,6 +1297,7 @@ class MainActivity : Activity() {
             val followed = library.channels().any { it.id == channel.id }
             tile.addView(button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
                 if (followed) library.unfollow(channel.id) else library.follow(channel)
+                followBurst(tapped, !followed)
                 feedCache = null
                 notice(if (followed) "Abonnement retiré : ${channel.name}" else "Abonné à ${channel.name}")
                 show(Screen.SEARCH, readingOrigin?.scrollY ?: 0)
@@ -2280,6 +2281,7 @@ class MainActivity : Activity() {
         val actions = row().apply { setPadding(0, dp(8), 0, 0) }
         val subscribe = button("S’abonner", true) {
             applyChoice("Chaîne suivie dans DigTube.") {
+                followBurst(tapped, true)
                 library.follow(channel)
                 feedCache = null
                 shortSession = null
@@ -2891,8 +2893,8 @@ class MainActivity : Activity() {
             follow.setOnClickListener {
                 if (followed) library.unfollow(id) else library.follow(Channel(id, current.channel.ifBlank { id }))
                 feedCache = null
+                followBurst(follow, !followed)
                 paintChannel()
-                pop(follow)
             }
         }
         paintChannel()
@@ -5693,6 +5695,7 @@ class MainActivity : Activity() {
         val followed = library.channels().any { it.id == channel.id }
         return button(if (followed) "Suivie" else "Suivre", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
             if (followed) library.unfollow(channel.id) else library.follow(channel)
+            followBurst(tapped, !followed)
             feedCache = null
             changed()
         }.apply { if (wide) layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(4), dp(4), dp(4)) } }
@@ -5717,6 +5720,15 @@ class MainActivity : Activity() {
     }
 
     /** Effet visuel du J’aime : rebond du cœur, onde en dégradé et pluie de petits cœurs et d’étincelles. */
+    /** Dernier bouton touché : point de départ des effets (Suivre…) déclenchés depuis son action. */
+    internal var tapped: View? = null
+
+    /** Effet de l’abonnement : pastille ✓, onde et confettis ; petit nuage gris au désabonnement. */
+    internal fun followBurst(view: View?, followed: Boolean) {
+        if (view == null) return
+        FollowEffect.play(view, followed, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)), muted)
+    }
+
     internal fun likeBurst(view: View, liked: Boolean) =
         LikeEffect.play(view, liked, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)), muted)
 
@@ -6208,7 +6220,7 @@ class MainActivity : Activity() {
             }
             stateListAnimator = null
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(2), dp(5), dp(6), dp(5)) }
-            setOnClickListener { action() }
+            setOnClickListener { tapped = this; action() }
         }
 
     internal fun input(hintText: String, value: String = "") = EditText(this).apply {

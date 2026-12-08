@@ -374,6 +374,7 @@ internal class AiPanel(private val a: MainActivity) {
         val followed = a.library.channels().any { it.id == channel.id }
         box.addView(a.button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
             if (followed) a.library.unfollow(channel.id) else a.library.follow(channel)
+            a.followBurst(a.tapped, !followed)
             a.invalidateFeed()
             a.notice(if (followed) "Abonnement retiré : ${channel.name}" else "Abonné à ${channel.name}")
             render()
