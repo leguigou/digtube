@@ -937,7 +937,10 @@ class MainActivity : Activity() {
         val seen = feedImpressions
         // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
         val shortLimit = library.shortMaxSeconds.toLong()
+        val vertical = library.verticalIds()
+        // Vidéo verticale déjà repérée et de 3 min au plus : c’est un Short même si YouTube ne le signale pas.
         fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..shortLimit } ?: false) ||
+            (video.id in vertical && (video.seconds ?: 0L) <= 180) ||
             video.title.contains("#short", ignoreCase = true)
         fun classify(list: List<Video>) = list.map { if (!it.explicitShort && likelyShort(it)) it.copy(explicitShort = true) else it }
         val videos = classify(source)
@@ -2595,7 +2598,35 @@ class MainActivity : Activity() {
         }
         fillUpNext()
         // Les vidéos liées (autres créateurs) arrivent avec le flux direct : la liste est alors complétée.
-        upNextRefresh = { if (upNext.isAttachedToWindow) fillUpNext() }
+        upNextRefresh = { if (upNext.isAttachedToWindow) { fillUpNext(); checkUpNextFormats(video) } }
+        checkUpNextFormats(video)
+    }
+
+    /** Miniatures déjà analysées pendant cette session (verticales ou non). */
+    private val formatChecked = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * Analyse en arrière-plan les miniatures des vidéos proposées : une vidéo verticale (bandes noires sur les côtés)
+     * est retirée de « À regarder ensuite » et remplacée par la suivante, analysée à son tour.
+     */
+    private fun checkUpNextFormats(video: Video) {
+        val todo = upNextPicks(video).filter { it.id !in formatChecked }
+        if (todo.isEmpty()) return
+        images.execute {
+            val found = todo.filter { candidate ->
+                formatChecked.add(candidate.id)
+                val url = candidate.thumbnail.takeIf { it.startsWith("https://") } ?: "https://i.ytimg.com/vi/${candidate.id}/hqdefault.jpg"
+                val bitmap = thumbnails.get(url) ?: imageStore.read(ImageKind.VIDEOS, url)
+                    ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, imageStore.decodeOptions(ImageKind.VIDEOS))
+                            ?.also { imageStore.write(ImageKind.VIDEOS, url, bytes); thumbnails.put(url, it) }
+                    }
+                bitmap != null && runCatching { VerticalThumbs.isVertical(bitmap) }.getOrDefault(false)
+            }.map(Video::id)
+            if (found.isEmpty()) return@execute
+            library.addVertical(found)
+            runOnUiThread { if (!isDestroyed) upNextRefresh?.invoke() }
+        }
     }
 
     private var upNextRefresh: (() -> Unit)? = null
@@ -2616,7 +2647,9 @@ class MainActivity : Activity() {
         // (réglage, 60 s au moins), ni Short gardé.
         val shortLimit = maxOf(library.shortMaxSeconds, 60).toLong()
         val savedShorts = library.shorts().mapTo(HashSet(), Video::id)
-        fun isShort(it: Video) = it.explicitShort || it.id in savedShorts ||
+        val vertical = library.verticalIds()
+        // Format vertical (repéré sur la miniature) : écarté aussi, quelle que soit sa durée.
+        fun isShort(it: Video) = it.explicitShort || it.id in savedShorts || it.id in vertical ||
             (it.seconds?.let { s -> s in 1L..shortLimit } ?: false) || it.title.contains("#short", ignoreCase = true)
         val pool = library.rank(feedCache.orEmpty() + discoveryCache.orEmpty() + feedExtra + related + searchResults.items)
             .filter { it.id != video.id && !isShort(it) && it.id !in watched && it.id !in disliked && it.channelId !in hiddenIds }
@@ -4753,7 +4786,16 @@ class MainActivity : Activity() {
             foreground = ripple(Color.TRANSPARENT, 20)
             setOnClickListener { openVideo() }
         }
-        cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
+        // Accueil : une miniature verticale (bandes noires sur les côtés) d’une vidéo de 3 min au plus ou de durée
+        // inconnue trahit un Short que YouTube n’a pas signalé. La carte s’efface et la vidéo rejoindra les Shorts.
+        val checkFormat = from == Screen.HOME && !video.explicitShort && (video.seconds ?: 0L) <= 180 && video.id !in formatChecked
+        cover.addView(thumbnail(video, if (!checkFormat) null else { bitmap ->
+            if (formatChecked.add(video.id) && runCatching { VerticalThumbs.isVertical(bitmap) }.getOrDefault(false)) {
+                library.addVertical(listOf(video.id))
+                feedCache = feedCache?.map { if (it.id == video.id) it.copy(explicitShort = true) else it }
+                item.animate().alpha(0f).setDuration(200).withEndAction { removeVideoCard(item) }.start()
+            }
+        }), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
         item.addView(cover, LinearLayout.LayoutParams(-1, -2).apply { if (wide) { leftMargin = -dp(16); rightMargin = -dp(16) } })
         if (wide) {
@@ -5256,28 +5298,30 @@ class MainActivity : Activity() {
         String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
-    internal fun thumbnail(video: Video): ImageView {
+    internal fun thumbnail(video: Video, onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val url = video.thumbnail.takeIf { it.startsWith("https://") }
             ?: "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
-        return image(url, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS)
+        return image(url, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap)
     }
 
-    internal fun image(url: String, kind: ImageKind = ImageKind.of(url)): ImageView {
+    internal fun image(url: String, kind: ImageKind = ImageKind.of(url), onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        loadImage(url, image, kind)
+        loadImage(url, image, kind, onBitmap)
         return image
     }
 
     internal val imageStore by lazy { ImageStore(this) }
 
-    internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url)) {
+    /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
+    internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
+                           onBitmap: ((android.graphics.Bitmap) -> Unit)? = null) {
         if (!url.startsWith("https://")) return
         imageWindow[image] = url to kind
         val existing = thumbnails.get(url)
-        if (existing != null) { image.setImageBitmap(existing); return }
+        if (existing != null) { image.setImageBitmap(existing); onBitmap?.invoke(existing); return }
         images.execute {
             // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
             val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
@@ -5290,6 +5334,7 @@ class MainActivity : Activity() {
                         image.setImageBitmap(bitmap)
                         image.alpha = 0f
                         image.animate().alpha(1f).setDuration(180).start()
+                        onBitmap?.invoke(bitmap)
                     }
                 }
             }
