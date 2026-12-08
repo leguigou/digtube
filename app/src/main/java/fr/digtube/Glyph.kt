@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -207,6 +207,12 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 canvas.drawLine(10.5f, 18f, 13.5f, 18f, paint)
                 path(10f, 8.5f, 12f, 6.5f, 14f, 8.5f)
                 path(10f, 12.5f, 12f, 14.5f, 14f, 12.5f)
+            }
+            Glyph.SAVE -> {
+                // Disquette : coin coupé en haut à droite, volet en haut, étiquette en bas.
+                path(4.5f, 3.5f, 16.5f, 3.5f, 20.5f, 7.5f, 20.5f, 20.5f, 3.5f, 20.5f, 3.5f, 3.5f, 4.5f, 3.5f)
+                path(8f, 3.5f, 8f, 8.5f, 15f, 8.5f, 15f, 3.5f)
+                canvas.drawRoundRect(7.5f, 13f, 16.5f, 20.5f, 1.2f, 1.2f, paint)
             }
             Glyph.SPEED -> {
                 canvas.drawArc(3f, 5f, 21f, 23f, 160f, 220f, false, paint)
