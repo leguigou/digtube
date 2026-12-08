@@ -6173,8 +6173,15 @@ class MainActivity : Activity() {
     }
 
     /** Bouton pilule : dégradé pour l’action principale, teinte douce sinon, icône facultative. */
-    internal fun button(value: String, primary: Boolean = false, glyph: Glyph? = null, action: () -> Unit) =
-        android.widget.Button(this).apply {
+    internal fun button(value: String, primary: Boolean = false, glyph: Glyph? = null, action: () -> Unit): android.widget.Button =
+        object : android.widget.Button(this) {
+            // Bouton désactivé (vérification en cours…) : tout le bouton s’estompe, le texte garde sa couleur.
+            // Avant, seul le texte passait en gris et devenait illisible sur le dégradé violet-rose.
+            override fun setEnabled(enabled: Boolean) {
+                super.setEnabled(enabled)
+                alpha = if (enabled) 1f else .55f
+            }
+        }.apply {
             text = value
             textSize = 14.5f
             isAllCaps = false
@@ -6190,8 +6197,7 @@ class MainActivity : Activity() {
             minimumWidth = dp(48)
             setPadding(dp(if (glyph != null) 16 else 20), 0, dp(20), 0)
             val ink = if (primary) onAccent else textColor
-            val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
-            setTextColor(android.content.res.ColorStateList(states, intArrayOf(muted, ink)))
+            setTextColor(ink)
             val base = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
                 .apply { cornerRadius = dp(23).toFloat() } else rounded(surface, 23)
             background = android.graphics.drawable.RippleDrawable(
