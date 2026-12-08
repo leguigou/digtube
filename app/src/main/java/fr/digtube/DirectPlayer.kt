@@ -185,6 +185,8 @@ internal class DirectPlayer(
     }
 
     val isPlaying get() = !released && exo.isPlaying
+    /** Lecture demandée, même si l’image n’avance pas encore (chargement) : base des boutons lecture / pause. */
+    val wantsToPlay get() = !released && exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
     /** Chapitres de la vidéo (début en secondes, titre), vides s’il n’y en a pas. */
     var chapters: List<Pair<Double, String>> = emptyList()
         private set

@@ -110,7 +110,7 @@ internal class DirectControls(
                 MotionEvent.ACTION_DOWN -> {
                     parent?.requestDisallowInterceptTouchEvent(true); dragging = true; handler.removeCallbacks(autoHide)
                     // Pause tant que le doigt est sur la barre (sinon la lecture fait sauter l’image) ; reprise au relâcher si besoin.
-                    resumeAfterDrag = player.isPlaying
+                    resumeAfterDrag = player.wantsToPlay
                     player.pause()
                     at()
                     player.scrub(dragFraction * duration); lastScrub = event.eventTime
@@ -138,7 +138,7 @@ internal class DirectControls(
             handler.postDelayed(this, 250)
         }
     }
-    private val autoHide = Runnable { if (player.isPlaying && !dragging) hide() }
+    private val autoHide = Runnable { if (player.wantsToPlay && !dragging) hide() }
 
     private fun pill(view: TextView) = view.apply {
         background = a.rounded(0x66000000, 18)
@@ -162,6 +162,7 @@ internal class DirectControls(
         player.view.useController = false
         layer.addView(top, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         layer.addView(center, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        buildButtons()
         val bottom = a.row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(a.dp(14), 0, a.dp(10), 0) }
         bottom.addView(time)
         bottom.addView(chapter, LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(8); weight = 0f })
@@ -173,6 +174,9 @@ internal class DirectControls(
         player.view.addView(root, FrameLayout.LayoutParams(-1, -1))
         player.exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (visible) { render(); scheduleHide() }
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (visible) { render(); scheduleHide() }
             }
             override fun onPlaybackStateChanged(state: Int) {
@@ -215,38 +219,63 @@ internal class DirectControls(
 
     private fun scheduleHide() {
         handler.removeCallbacks(autoHide)
-        if (visible && player.isPlaying) handler.postDelayed(autoHide, 2000)
+        if (visible && player.wantsToPlay) handler.postDelayed(autoHide, 2000)
     }
 
     /** Reconstruit les icônes selon l’état (lecture / pause, sous-titres, chapitres, plein écran) et met le temps à jour. */
-    private fun render() {
-        val playing = player.isPlaying
-        val duration = player.duration
-        val position = player.position
-        top.removeAllViews()
-        if (!playing) top.addView(flat(Glyph.CAMERA, "Capturer cette image") { onCapture() })
+    // Boutons créés une seule fois (dans attach) : les reconstruire à chaque mise à jour du temps faisait
+    // disparaître le bouton sous le doigt entre l’appui et le relâcher, d’où des touchers perdus.
+    private lateinit var camera: FrameLayout
+    private lateinit var captionsButton: FrameLayout
+    private lateinit var left: FrameLayout
+    private lateinit var toggle: FrameLayout
+    private lateinit var right: FrameLayout
+
+    private fun paint(button: FrameLayout, glyph: Glyph, name: String, tint: Int = Color.WHITE) {
+        (button.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(glyph, tint))
+        button.contentDescription = name
+    }
+
+    private fun buildButtons() {
+        camera = flat(Glyph.CAMERA, "Capturer cette image") { onCapture() }
+        top.addView(camera)
         top.addView(flat(Glyph.PIP, "Mini-lecteur") { onPip() })
         top.addView(flat(Glyph.SPEED, "Vitesse de lecture") { speedSheet() })
-        if (player.captionsAvailable) top.addView(flat(Glyph.CAPTIONS, if (player.captions) "Désactiver les sous-titres" else "Activer les sous-titres",
-            if (player.captions) a.accent else Color.WHITE) { player.captions = !player.captions; render() })
+        captionsButton = flat(Glyph.CAPTIONS, "Activer les sous-titres") { player.captions = !player.captions; render() }
+        top.addView(captionsButton)
         top.addView(flat(Glyph.SETTINGS, "Réglages de lecture") { settingsSheet() })
+        // L’état est lu au moment du toucher, pas au moment du dessin.
+        left = round(Glyph.SKIP_BACK, "Reculer", 52) { if (player.wantsToPlay) previous() else { player.step(-1); render() } }
+        toggle = round(Glyph.PAUSE, "Pause", 68, 0x66000000) {
+            if (player.exo.playbackState == Player.STATE_ENDED) { player.seekTo(0.0); player.play() }
+            else if (player.wantsToPlay) player.pause() else player.play()
+            render()
+        }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(a.dp(28), 0, a.dp(28), 0) }
+        right = round(Glyph.SKIP_NEXT, "Avancer", 52) { if (player.wantsToPlay) next() else { player.step(1); render() } }
+        center.addView(left)
+        center.addView(toggle)
+        center.addView(right)
+    }
 
-        center.removeAllViews()
+    /** Met à jour icônes, temps et chapitre (sans recréer les boutons). */
+    private fun render() {
+        val playing = player.wantsToPlay
+        val duration = player.duration
+        val position = player.position
+        camera.visibility = if (playing) View.GONE else View.VISIBLE
+        captionsButton.visibility = if (player.captionsAvailable) View.VISIBLE else View.GONE
+        paint(captionsButton, Glyph.CAPTIONS, if (player.captions) "Désactiver les sous-titres" else "Activer les sous-titres",
+            if (player.captions) a.accent else Color.WHITE)
         val chapters = player.chapters.size > 1
-        if (!playing) {
+        if (playing) {
+            paint(left, Glyph.SKIP_BACK, if (chapters) "Chapitre précédent" else "Reculer de 10 secondes")
+            paint(right, Glyph.SKIP_NEXT, if (chapters) "Chapitre suivant" else "Avancer de 10 secondes")
+            paint(toggle, Glyph.PAUSE, "Pause")
+        } else {
             // En pause : image précédente / suivante autour du bouton lecture.
-            center.addView(round(Glyph.BACK, "Image précédente", 52) { player.step(-1); render() })
-        } else {
-            center.addView(round(Glyph.SKIP_BACK, if (chapters) "Chapitre précédent" else "Reculer de 10 secondes", 52) { previous() })
-        }
-        center.addView(round(if (playing) Glyph.PAUSE else Glyph.PLAY, if (playing) "Pause" else "Lecture", 68, 0x66000000) {
-            if (player.exo.playbackState == Player.STATE_ENDED) player.seekTo(0.0)
-            if (playing) player.pause() else player.play()
-        }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(a.dp(28), 0, a.dp(28), 0) })
-        if (!playing) {
-            center.addView(round(Glyph.CHEVRON, "Image suivante", 52) { player.step(1); render() })
-        } else {
-            center.addView(round(Glyph.SKIP_NEXT, if (chapters) "Chapitre suivant" else "Avancer de 10 secondes", 52) { next() })
+            paint(left, Glyph.BACK, "Image précédente")
+            paint(right, Glyph.CHEVRON, "Image suivante")
+            paint(toggle, Glyph.PLAY, "Lecture")
         }
 
         if (!dragging) {

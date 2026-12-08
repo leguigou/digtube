@@ -2605,8 +2605,8 @@ class MainActivity : Activity() {
             playback.addView(pauseBadge, FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER))
             tapLayer.setOnClickListener {
                 if (direct !== directPlayer) return@setOnClickListener
-                if (directPlayer.isPlaying) directPlayer.pause() else directPlayer.play()
-                val paused = !directPlayer.isPlaying
+                if (directPlayer.wantsToPlay) directPlayer.pause() else directPlayer.play()
+                val paused = !directPlayer.wantsToPlay
                 playerPaused = paused
                 pauseBadge.visibility = if (paused) View.VISIBLE else View.GONE
                 if (paused) pop(pauseBadge)
@@ -2755,7 +2755,7 @@ class MainActivity : Activity() {
                     info.animate().alpha(if (on) 0f else 1f).setDuration(120).start()
                     // Pause pendant le glissement ; au relâcher, reprise seulement si la vidéo tournait.
                     if (direct === directPlayer) {
-                        if (on) { scrubbing = true; resumeAfterScrub = directPlayer.isPlaying; directPlayer.pause() }
+                        if (on) { scrubbing = true; resumeAfterScrub = directPlayer.wantsToPlay; directPlayer.pause() }
                         else { scrubbing = false; if (resumeAfterScrub) directPlayer.play() }
                     }
                 })
