@@ -2101,13 +2101,13 @@ class MainActivity : Activity() {
         })
     }
 
-    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen) {
+    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen, startAt: Double = 0.0) {
         shortPlayerSession = null
         pendingShortAdvance = null
         shortPlaylist = videos
         shortIndex = index
         shortTail = null
-        watch(videos[index], from, true)
+        watch(videos[index], from, true, startAt)
         // Une liste courte se prolonge tout de suite avec le fil Shorts (le grid, lui, fixe sa session juste après).
         frame.postDelayed({ extendShortPlaylist() }, 1500)
     }
@@ -2767,6 +2767,12 @@ class MainActivity : Activity() {
                     notice("Qualité maximale : ${if (height == 2160) "4K" else "${height}p"}.", short = true)
                     watch(video, watchBack, startAt = directPlayer.position)
                 },
+                onPortrait = {
+                    // Vidéo verticale lue comme un Short, au même moment ; la suite vient du fil Shorts.
+                    val at = directPlayer.position
+                    if (directFullscreen) setDirectFullscreen(false)
+                    openShorts(listOf(video), 0, watchBack, startAt = at)
+                },
                 onVisibility = { if (direct === directPlayer) showFrameTools(!playerPaused) })
             directControls = controls
             // D’abord les commandes, puis la barre image par image par-dessus (sinon elle ne recevrait pas les touchers).
@@ -3264,11 +3270,11 @@ class MainActivity : Activity() {
                 })
                 if (playerPaused) {
                     if (web == null && directPlayer != null) {
-                        add(Triple(Glyph.BACK, "Image précédente") { directPlayer.step(-1) })
-                        add(Triple(Glyph.FORWARD, "Image suivante") { directPlayer.step(1) })
+                        add(Triple(Glyph.CHEVRON_LEFT, "Image précédente") { directPlayer.step(-1) })
+                        add(Triple(Glyph.CHEVRON, "Image suivante") { directPlayer.step(1) })
                     } else {
-                        add(Triple(Glyph.BACK, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
-                        add(Triple(Glyph.FORWARD, "Avancer de 0,25 s") { seekPausedVideo(.25) })
+                        add(Triple(Glyph.CHEVRON_LEFT, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
+                        add(Triple(Glyph.CHEVRON, "Avancer de 0,25 s") { seekPausedVideo(.25) })
                     }
                 }
                 add(Triple(Glyph.DOWNLOAD, "Télécharger le Short") { downloads.open(current) })
@@ -5532,7 +5538,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }
-        bar.addView(tool(Glyph.BACK, "Image précédente") { player.step(-1) })
+        bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente") { player.step(-1) })
         bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video, tapped) {} })
         bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
         host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })

@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -99,6 +99,7 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             Glyph.CHECK -> path(5f, 12.5f, 10f, 17.5f, 19f, 7f)
             Glyph.CLOSE -> { canvas.drawLine(6f, 6f, 18f, 18f, paint); canvas.drawLine(18f, 6f, 6f, 18f, paint) }
             Glyph.CHEVRON -> path(9f, 5f, 16f, 12f, 9f, 19f)
+            Glyph.CHEVRON_LEFT -> path(15f, 5f, 8f, 12f, 15f, 19f)
             Glyph.SEND -> path(3.5f, 11.2f, 20.5f, 3.5f, 13.2f, 20.5f, 10.8f, 13.2f, fill = true)
             Glyph.IMAGE -> {
                 paint.style = Paint.Style.STROKE
@@ -199,6 +200,13 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             Glyph.FULLSCREEN_EXIT -> {
                 path(4f, 9f, 9f, 9f, 9f, 4f); path(15f, 4f, 15f, 9f, 20f, 9f)
                 path(20f, 15f, 15f, 15f, 15f, 20f); path(9f, 20f, 9f, 15f, 4f, 15f)
+            }
+            Glyph.PORTRAIT -> {
+                // Téléphone tenu debout, avec deux flèches haut/bas : « lire en vertical, comme un Short ».
+                canvas.drawRoundRect(7.5f, 3f, 16.5f, 21f, 2.5f, 2.5f, paint)
+                canvas.drawLine(10.5f, 18f, 13.5f, 18f, paint)
+                path(10f, 8.5f, 12f, 6.5f, 14f, 8.5f)
+                path(10f, 12.5f, 12f, 14.5f, 14f, 12.5f)
             }
             Glyph.SPEED -> {
                 canvas.drawArc(3f, 5f, 21f, 23f, 160f, 220f, false, paint)
