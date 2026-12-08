@@ -5227,6 +5227,7 @@ class MainActivity : Activity() {
             }
         }), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
+        newBadge(cover, video)
         item.addView(cover, LinearLayout.LayoutParams(-1, -2).apply { if (wide) { leftMargin = -dp(16); rightMargin = -dp(16) } })
         if (wide) {
             // Les conteneurs entre la carte et la page ne doivent pas rogner le débord.
@@ -5380,6 +5381,7 @@ class MainActivity : Activity() {
         }
         cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
+        newBadge(cover, video, small = true)
         line.addView(cover, LinearLayout.LayoutParams(0, -2, .45f))
         val copy = column().apply { setPadding(dp(12), 0, 0, 0) }
         copy.addView(label(video.label, 15, textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
@@ -5408,6 +5410,35 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private var watchedIdsAt = 0L
+    private var watchedIdsSnapshot: Set<String> = emptySet()
+
+    /** Nouveauté : publiée il y a moins de 48 h et jamais regardée. */
+    private fun isNew(video: Video): Boolean {
+        val published = video.publishedInstant?.toEpochMilli() ?: return false
+        val now = System.currentTimeMillis()
+        if (now - published !in 0L until 48L * 3600 * 1000) return false
+        // L’historique est relu au plus toutes les 2 s (une page affiche des dizaines de cartes d’un coup).
+        if (now - watchedIdsAt > 2000) {
+            watchedIdsSnapshot = library.watched().mapTo(HashSet()) { it.video.id }
+            watchedIdsAt = now
+        }
+        return video.id !in watchedIdsSnapshot
+    }
+
+    /** Petite étiquette « Nouveau » en haut à gauche de la miniature. */
+    private fun newBadge(cover: FrameLayout, video: Video, small: Boolean = false) {
+        if (!isNew(video)) return
+        cover.addView(label("Nouveau", if (small) 11 else 13, Color.WHITE, true).apply {
+            background = rounded(0xcc0b0c12.toInt(), if (small) 6 else 8)
+            setPadding(dp(if (small) 6 else 9), dp(if (small) 1 else 3), dp(if (small) 6 else 9), dp(if (small) 1 else 3))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            val margin = dp(if (small) 6 else 9)
+            setMargins(margin, margin, 0, 0)
+        })
     }
 
     private fun durationBadge(cover: FrameLayout, video: Video) {
@@ -5579,6 +5610,7 @@ class MainActivity : Activity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         tile.addView(shade, FrameLayout.LayoutParams(-1, dp(102), Gravity.BOTTOM))
+        newBadge(tile, video)
         val title = label(video.label, 15, android.graphics.Color.WHITE, true).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
