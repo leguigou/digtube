@@ -2823,18 +2823,35 @@ class MainActivity : Activity() {
                         }
                     }
                 })
-                add(Triple(Glyph.PLAY, "Vitesse de lecture") {
+                add(Triple(Glyph.SPEED, "Vitesse de lecture") {
                     if (web != null) shortPlaybackSpeed(web) else directPlayer?.let(::directPlaybackSpeed)
                 })
+                // Définition réellement lue (flux direct) et plafond réglable sans quitter le Short.
+                if (web == null && directPlayer != null) add(Triple(Glyph.SETTINGS,
+                    "Qualité · ${directPlayer.quality.ifBlank { "…" }} (max ${if (library.directQuality == 2160) "4K" else "${library.directQuality}p"})") {
+                    optionSheet("Qualité maximale", listOf(2160, 1440, 1080, 720, 480, 360).map { height ->
+                        Triple(if (height == library.directQuality) Glyph.CHECK else Glyph.PLAY, if (height == 2160) "4K" else "${height}p") {
+                            if (height != library.directQuality) {
+                                library.directQuality = height
+                                watch(current, watchBack, true, startAt = directPlayer.position)
+                            }
+                        }
+                    })
+                })
                 if (playerPaused) {
-                    add(Triple(Glyph.HISTORY, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
-                    add(Triple(Glyph.PLAY, "Avancer de 0,25 s") { seekPausedVideo(.25) })
+                    if (web == null && directPlayer != null) {
+                        add(Triple(Glyph.BACK, "Image précédente") { directPlayer.step(-1) })
+                        add(Triple(Glyph.FORWARD, "Image suivante") { directPlayer.step(1) })
+                    } else {
+                        add(Triple(Glyph.BACK, "Reculer de 0,25 s") { seekPausedVideo(-.25) })
+                        add(Triple(Glyph.FORWARD, "Avancer de 0,25 s") { seekPausedVideo(.25) })
+                    }
                 }
                 add(Triple(Glyph.DOWNLOAD, "Télécharger le Short") { downloads.open(current) })
                 add(Triple(Glyph.CAMERA, "Enregistrer une capture") { captureShort(surface, current) })
                 if (shortIndex > 0) add(Triple(Glyph.BACK, "Short précédent") { moveShort(-1) })
                 if (shortIndex < shortPlaylist.lastIndex || shortPlayerSession?.hasMore == true) {
-                    add(Triple(Glyph.CHEVRON, "Short suivant") { moveShort(1) })
+                    add(Triple(Glyph.FORWARD, "Short suivant") { moveShort(1) })
                 }
                 add(Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(current)) })
             })
