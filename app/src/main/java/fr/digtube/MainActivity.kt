@@ -45,6 +45,7 @@ class MainActivity : Activity() {
         private const val SHORT_TIMELINE_CLEARANCE_DP = 112
         const val EXPORT_JSON = 61
         const val EXPORT_CSV = 62
+        const val CAPTURE_FOLDER = 63
         const val IMPORT_DATA = 63
         const val HEADER_HEIGHT = 60
         const val BACKUP_NAME = "digtube-sauvegarde.json"
@@ -2630,6 +2631,7 @@ class MainActivity : Activity() {
     }
 
     private var upNextRefresh: (() -> Unit)? = null
+    private var captureFolderRefresh: (() -> Unit)? = null
     /** « Picture-in-picture » du menu d’une vidéo : la lecture s’ouvre puis passe en mini-lecteur dès qu’elle démarre. */
     private var pipWhenPlaying = false
 
@@ -3031,9 +3033,16 @@ class MainActivity : Activity() {
                 } else {
                     images.execute {
                         val saved = runCatching { savePicture(bitmap, "DigTube-${video.id}-${System.currentTimeMillis()}.png") }
+                        // Aperçu réduit pour la bannière (l’original, en pleine définition, est libéré tout de suite).
+                        val preview = saved.getOrNull()?.let {
+                            val height = dp(56)
+                            android.graphics.Bitmap.createScaledBitmap(bitmap, maxOf(1, bitmap.width * height / bitmap.height), height, true)
+                        }
                         bitmap.recycle()
                         runOnUiThread {
-                            notice(if (saved.isSuccess) "Capture enregistrée dans Images/DigTube." else "La capture n’a pas pu être enregistrée.")
+                            val uri = saved.getOrNull()
+                            if (uri != null && preview != null && !isDestroyed) captureBanner(preview, uri)
+                            else notice("La capture n’a pas pu être enregistrée.")
                         }
                     }
                 }
@@ -3108,12 +3117,104 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun savePicture(image: android.graphics.Bitmap, name: String) {
+    /** Nom lisible du dossier des captures, pour les messages et les réglages. */
+    private fun captureFolderName(folder: String = library.captureFolder): String = when {
+        folder.startsWith("tree:") -> runCatching {
+            val tree = Uri.parse(folder.removePrefix("tree:"))
+            android.provider.DocumentsContract.getTreeDocumentId(tree).substringAfter(':').ifBlank { "Dossier choisi" }
+        }.getOrDefault("Dossier choisi")
+        folder.startsWith("Pictures/") -> "Images/" + folder.removePrefix("Pictures/")
+        else -> folder
+    }
+
+    /**
+     * Bannière en bas de l’écran après une capture : miniature de l’image, message, boutons Voir et Partager.
+     * Elle disparaît seule après 5 s ou d’un glissement.
+     */
+    private fun captureBanner(preview: android.graphics.Bitmap, uri: Uri) {
+        val root = findViewById<FrameLayout>(android.R.id.content) ?: return
+        val banner = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(if (night) 0xF0202028.toInt() else 0xF0FFFFFF.toInt(), 18)
+            elevation = dp(10).toFloat()
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            isClickable = true
+        }
+        banner.addView(ImageView(this).apply {
+            setImageBitmap(preview)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(surface, 10)
+            clipToOutline = true
+            contentDescription = "Aperçu de la capture"
+        }, LinearLayout.LayoutParams(minOf(preview.width, dp(100)), dp(56)))
+        val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
+        copy.addView(label("Capture enregistrée", 14, textColor, true))
+        copy.addView(label(captureFolderName(), 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+        banner.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        fun dismiss() {
+            banner.animate().translationY(dp(120).toFloat()).alpha(0f).setDuration(200).withEndAction { root.removeView(banner) }.start()
+        }
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/png").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        banner.addView(label("Voir", 14, accent, true).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = ripple(Color.TRANSPARENT, 12)
+            setOnClickListener { dismiss(); runCatching { startActivity(view) }.onFailure { notice("Aucune appli pour ouvrir l’image.") } }
+        })
+        banner.addView(label("Partager", 14, accent, true).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = ripple(Color.TRANSPARENT, 12)
+            setOnClickListener {
+                dismiss()
+                val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                runCatching { startActivity(Intent.createChooser(send, "Partager la capture")) }
+            }
+        })
+        // Glisser vers le bas pour fermer.
+        var downY = 0f
+        banner.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> downY = event.rawY
+                MotionEvent.ACTION_MOVE -> banner.translationY = (event.rawY - downY).coerceAtLeast(0f)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    if (banner.translationY > dp(30)) dismiss() else banner.animate().translationY(0f).setDuration(150).start()
+            }
+            true
+        }
+        root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(24)) })
+        banner.translationY = dp(120).toFloat()
+        banner.animate().translationY(0f).setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        banner.postDelayed({ if (banner.isAttachedToWindow) dismiss() }, 5000)
+    }
+
+    /** Enregistre la capture dans le dossier choisi (Réglages › Lecture vidéo) et renvoie son adresse. */
+    private fun savePicture(image: android.graphics.Bitmap, name: String): Uri {
+        val folder = library.captureFolder
+        if (folder.startsWith("tree:")) {
+            // Dossier choisi avec le sélecteur d’Android. Si l’accès a été retiré, on retombe sur Images/DigTube.
+            val saved = runCatching {
+                val tree = Uri.parse(folder.removePrefix("tree:"))
+                val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                    android.provider.DocumentsContract.getTreeDocumentId(tree))
+                val file = android.provider.DocumentsContract.createDocument(contentResolver, parent, "image/png", name)
+                    ?: error("Dossier indisponible.")
+                try {
+                    val written = contentResolver.openOutputStream(file)?.use { image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                    check(written == true)
+                } catch (failure: Exception) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, file) }
+                    throw failure
+                }
+                file
+            }
+            saved.getOrNull()?.let { return it }
+            runOnUiThread { notice("Le dossier choisi n’est plus accessible : capture enregistrée dans Images/DigTube.") }
+        }
         val resolver = contentResolver
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
             put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DigTube")
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, folder.takeUnless { it.startsWith("tree:") } ?: "Pictures/DigTube")
             put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
         }
         val output = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -3128,6 +3229,7 @@ class MainActivity : Activity() {
             resolver.delete(output, null, null)
             throw failure
         }
+        return output
     }
 
     private fun resolveVideo(video: Video, update: (Video) -> Unit) {
@@ -4273,6 +4375,33 @@ class MainActivity : Activity() {
         box.addView(label("Pendant la lecture d’une vidéo, revenir à l’écran d’accueil du téléphone la garde dans une petite fenêtre " +
             "déplaçable. Fonctionne avec les deux lecteurs ; le lecteur direct est le plus fiable.", 12, muted)
             .apply { setPadding(dp(4), 0, dp(4), dp(4)) })
+        // Dossier des captures d’image (bouton appareil photo du lecteur et des Shorts).
+        box.addView(label("Dossier des captures", 15, textColor, true).apply { setPadding(0, dp(14), 0, dp(4)) })
+        val folderChips = row()
+        val current = label("", 12, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        fun renderFolders() {
+            folderChips.removeAllViews()
+            val folder = library.captureFolder
+            listOf("Pictures/DigTube" to "Images/DigTube", "DCIM/DigTube" to "Appareil photo (DCIM)",
+                "Pictures/Screenshots" to "Captures d’écran").forEach { (path, name) ->
+                folderChips.addView(chip(name, folder == path) { library.captureFolder = path; renderFolders() })
+            }
+            folderChips.addView(chip(if (folder.startsWith("tree:")) "📁 ${captureFolderName()}" else "Autre dossier…", folder.startsWith("tree:")) {
+                captureFolderRefresh = ::renderFolders
+                runCatching { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), CAPTURE_FOLDER) }
+                    .onFailure { notice("Le sélecteur de dossiers n’est pas disponible.") }
+            }.apply {
+                // Un dossier déjà choisi se rechoisit d’un nouvel appui.
+                if (folder.startsWith("tree:")) setOnClickListener {
+                    captureFolderRefresh = ::renderFolders
+                    runCatching { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), CAPTURE_FOLDER) }
+                }
+            })
+            current.text = "Les captures vont dans : ${captureFolderName()}"
+        }
+        renderFolders()
+        box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(folderChips) })
+        box.addView(current)
     }
 
     private fun level(value: Int) = when {
@@ -6145,6 +6274,15 @@ class MainActivity : Activity() {
         if (requestCode == Studio.OPEN_VIDEO && resultCode == RESULT_OK) data?.data?.let(studio::open)
         if (resultCode == RESULT_OK) data?.data?.let { uri ->
             when (requestCode) {
+                CAPTURE_FOLDER -> {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        library.captureFolder = "tree:$uri"
+                        captureFolderRefresh?.invoke()
+                        notice("Les captures iront dans ${captureFolderName()}.", short = true)
+                    }.onFailure { notice("Ce dossier ne peut pas être utilisé.") }
+                }
                 EXPORT_JSON -> writeExport(uri, json = true)
                 EXPORT_CSV -> writeExport(uri, json = false)
                 IMPORT_DATA -> readImport(uri)
