@@ -161,7 +161,7 @@ class Recommender(
         if (tokens.isEmpty()) return 0.0
         val skipped = tokens.sumOf { skimmedTopics[it] ?: 0.0 }
         val liked = tokens.sumOf { interests[it] ?: 0.0 }
-        return .15 * tuning.history / 100.0 * ((skipped - liked) / sqrt(tokens.size.toDouble())).coerceIn(0.0, 1.0)
+        return .35 * tuning.history / 100.0 * ((skipped - liked) / sqrt(tokens.size.toDouble())).coerceIn(0.0, 1.0)
     }
 
     private data class DislikedTitle(val words: Set<String>, val strength: Double)
@@ -217,6 +217,38 @@ class Recommender(
         if (tuning.relevance == 0 || interests.size < 5) return true
         val topic = keywordScore("${video.title} ${video.channel}")
         return topic >= .15 * tuning.relevance / 100.0
+    }
+
+    /**
+     * Chaînes de Shorts passées rapidement au moins deux fois, sans aucun Short regardé jusqu’au bout ni J’aime :
+     * elles ne sont plus proposées dans le fil Shorts.
+     */
+    private val skippedShortChannels: Set<String> by lazy {
+        if (tuning.history == 0) return@lazy emptySet()
+        watched.asSequence().filter { it.short && it.video.channelId.isNotBlank() }.groupBy { it.video.channelId }
+            .filter { (id, list) ->
+                id !in channelLove && id !in videoLove && id !in followed &&
+                    list.count { it.quickSkips >= .6 } >= 2 && list.none { it.engagement >= .5 && it.quickSkips < .5 }
+            }.keys
+    }
+
+    /**
+     * Filtre du fil Shorts, aussi strict que celui de l’accueil : une chaîne connue passe (sauf si tu zappes
+     * systématiquement ses Shorts) ; sinon le titre ne doit ressembler ni à « Pas pour moi » ni aux sujets que tu
+     * zappes, et doit correspondre à tes centres d’intérêt. [exploration] : Short de découverte, admis sans ce
+     * dernier critère (leur nombre est plafonné ailleurs).
+     */
+    fun shortFits(video: Video, exploration: Boolean): Boolean {
+        if (video.id in likedIds) return true
+        if (video.channelId in skippedShortChannels) return false
+        if (knows(video.channelId)) return true
+        if (dislikeScore(video.title) >= .35) return false
+        if (tuning.history > 0) {
+            val tokens = words(video.title)
+            val skipped = tokens.sumOf { skimmedTopics[it] ?: 0.0 }
+            if (skipped >= .5 && skipped > tokens.sumOf { interests[it] ?: 0.0 }) return false
+        }
+        return exploration || relevant(video)
     }
 
     fun channelScore(channelId: String): Double {

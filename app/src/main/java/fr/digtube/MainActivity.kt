@@ -1659,7 +1659,11 @@ class MainActivity : Activity() {
     private fun publishShorts(session: ShortSession, limit: Int? = null) {
         if (session.pending.isEmpty() || limit == 0) return
         val savedIds = library.shorts().mapTo(HashSet(), Video::id)
-        val ranked = library.recommender().rank(session.pending.values.toList()) { it.id !in savedIds }
+        val rec = library.recommender()
+        // Même exigence que l’accueil : les Shorts de chaînes inconnues hors de tes centres d’intérêt sont écartés.
+        session.pending.values.removeAll { it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels) }
+        if (session.pending.isEmpty()) return
+        val ranked = rec.rank(session.pending.values.toList()) { it.id !in savedIds }
         val ordered = arrangeShorts(ranked, session.items,
             library.watched().mapTo(HashSet()) { it.video.id }, session.recent,
             session.discoveryIds, session.knownChannels, feedImpressions)
@@ -2486,7 +2490,10 @@ class MainActivity : Activity() {
                 },
                 onTick = { signal -> if (direct === directPlayer && (inForeground || isInPictureInPictureMode)) acceptPlayback(signal) },
                 onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list); if (direct === directPlayer) upNextRefresh?.invoke() },
-                onPlayingChanged = { playing -> if (direct === directPlayer) { playerPaused = !playing; showFrameTools(playing) } })
+                onPlayingChanged = { playing -> if (direct === directPlayer) {
+                    playerPaused = !playing; showFrameTools(playing)
+                    if (playing && pipWhenPlaying) { pipWhenPlaying = false; enterPictureInPictureNow() }
+                } })
             direct = directPlayer
             // Commandes maison : icônes sur la vidéo, barre rouge par chapitres, pas de bandeau sombre.
             val controls = DirectControls(this, directPlayer,
@@ -2591,6 +2598,8 @@ class MainActivity : Activity() {
     }
 
     private var upNextRefresh: (() -> Unit)? = null
+    /** « Picture-in-picture » du menu d’une vidéo : la lecture s’ouvre puis passe en mini-lecteur dès qu’elle démarre. */
+    private var pipWhenPlaying = false
 
     /**
      * « À regarder ensuite » varié : vidéos du fil, découvertes et vidéos liées (YouTube) mélangées, en excluant
@@ -3309,6 +3318,7 @@ class MainActivity : Activity() {
         shortInfo = null
         showFrameTools = {}
         upNextRefresh = null
+        pipWhenPlaying = false
         directControls?.release()
         directControls = null
         playerGesture = false
@@ -5153,7 +5163,12 @@ class MainActivity : Activity() {
                 Triple(Glyph.SHARE, "Partager") { share(video) },
                 Triple(Glyph.DOWNLOAD, "Télécharger") { downloads.open(video) },
                 Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
-            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PLUS, "Suivre la chaîne ${video.channel}".trim()) {
+            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PIP, "Picture-in-picture") {
+                watch(video, screen)
+                pipWhenPlaying = true
+            }.takeIf {
+                !video.explicitShort && packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+            }) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PLUS, "Suivre la chaîne ${video.channel}".trim()) {
                 // Chaîne ni suivie ni aimée : on peut s’y abonner (localement) sans quitter le fil.
                 library.follow(Channel(video.channelId, video.channel.ifBlank { video.channelId }))
                 notice("Tu suis maintenant ${video.channel.ifBlank { "cette chaîne" }}.", short = true)
