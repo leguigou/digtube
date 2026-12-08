@@ -625,8 +625,9 @@ class Catalog(private val key: String) {
         }
     }
 
-    fun uploads(id: String): List<Video> {
-        val publicFeed = runCatching { feed(id).second }
+    /** [published] : flux public déjà lu (vérification légère), pour ne pas le redemander. */
+    fun uploads(id: String, published: List<Video>? = null): List<Video> {
+        val publicFeed = if (published != null) Result.success(published) else runCatching { feed(id).second }
         if (key.isBlank()) return classifyUploads(id, publicFeed.getOrThrow())
         publicFeed.getOrNull()?.let { published ->
             val extras = runCatching { videos(published.map(Video::id)) }.getOrDefault(emptyList()).associateBy(Video::id)
