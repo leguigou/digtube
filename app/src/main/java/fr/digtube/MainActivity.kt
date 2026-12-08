@@ -41,6 +41,10 @@ class MainActivity : Activity() {
         private const val HOME_SHORT_GRID_SIZE = 4
         private const val HOME_SHORT_CAROUSEL_SIZE = 15
         private const val FEED_SOURCES = 10
+        /** Chaînes vérifiées (flux public, une petite requête chacune) à chaque chargement du fil. */
+        private const val LIGHT_SOURCES = 80
+        /** Chaînes chargées en entier (durées, vues, Shorts) par chargement : celles qui ont du nouveau. */
+        private const val FULL_SOURCES = 16
         private const val FEED_END = "\u0000fin"
         private const val SHORT_TIMELINE_CLEARANCE_DP = 112
         const val EXPORT_JSON = 61
@@ -764,95 +768,131 @@ class MainActivity : Activity() {
     /** Chargement du fil : 6 chaînes à la fois, sur leur propre file (la découverte et le reste n’attendent plus). */
     private val feedPool = Executors.newFixedThreadPool(6)
 
+    internal val channelIndex by lazy { ChannelIndex(this) }
+
     /**
-     * Charge les flux des chaînes EN PARALLÈLE et affiche le fil au fil de l’eau : dès que 3 chaînes ont répondu (ou
-     * après 1,5 s s’il y en a au moins une), puis complété au plus toutes les 0,6 s à mesure que les autres arrivent.
-     * Les 4 premières cartes restent en place (feedHead). [status] nul : actualisation silencieuse en arrière-plan,
-     * [done] n’est appelé qu’une fois, avec le fil complet.
+     * Fil de l’accueil, en deux temps et en parallèle (6 requêtes à la fois) :
+     * 1. vérification légère de TOUTES tes chaînes (80 au plus) : leur flux public, une petite requête chacune. Les
+     *    nouveautés entrent dans l’index des chaînes (gardé sur le téléphone), les désabonnements en sortent ;
+     * 2. chargement complet (durées, vues, Shorts) des seules chaînes qui ont publié du nouveau, les plus récentes
+     *    d’abord (16 au plus ; les autres suivent en approchant du bas du fil).
+     * Le fil vient de l’index : il s’affiche dès la fin de la vérification légère s’il contient déjà des vidéos, sinon
+     * dès que 3 chaînes sont chargées (ou après 1,5 s), puis se complète au plus toutes les 0,6 s. Les 4 premières
+     * cartes restent en place (feedHead). [status] nul : actualisation silencieuse, [done] appelé une fois à la fin.
      */
     private fun fetchFeed(status: View?, done: (List<Video>) -> Unit) {
         val catalog = Catalog(library.apiKey)
-        val ids = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
-        val priority = FEED_SOURCES / 2
-        val ordered = if (ids.size <= FEED_SOURCES) ids else ids.take(priority) +
-            ids.drop(priority).shuffled(kotlin.random.Random(Recommender.shuffleSeed))
-        val targets = ordered.take(FEED_SOURCES)
+        val all = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
+        val ids = all.take(LIGHT_SOURCES)
         val background = status == null
         val expected = generation
-        val results = arrayOfNulls<Result<List<Video>>>(targets.size)
+        val index = channelIndex
+        var targets = emptyList<String>()
+        var later = emptyList<String>()
+        var lightDone = false
         var arrived = 0
+        var fullOk = 0
         var shown = false
         var waited = false
         var renderPending = false
-        fun collected() = results.filterNotNull().flatMap { it.getOrDefault(emptyList()) }
-        fun successes() = results.count { it?.isSuccess == true }
         fun current() = expected == generation && !isDestroyed
         fun adoptSources() {
+            // Suite du fil (en approchant du bas) : les chaînes encore à charger en entier.
+            val complete = ids.filter(index::isComplete)
+            val ordered = complete + later + all.filter { it !in complete && it !in later }
             if (feedSources != ordered) {
                 feedSources = ordered
-                feedSourceOffset = FEED_SOURCES
+                feedSourceOffset = complete.size
                 feedExhausted = false
             }
         }
         fun publish() {
-            val videos = collected()
+            val videos = index.ready()
             feedCache = videos
             videos.forEach { knownVideos.put(it.id, it) }
             done(videos)
         }
-        fun firstShow(final: Boolean) {
+        fun firstShow(failed: Boolean) {
             shown = true
-            val failed = final && successes() == 0
             if (!failed) adoptSources()
             // L’animation laisse la place au fil, ou à un message si rien n’a pu être chargé.
             (status?.parent as? android.view.ViewGroup)?.let { parent ->
-                val index = parent.indexOfChild(status)
+                val position = parent.indexOfChild(status)
                 parent.removeView(status)
                 if (failed) parent.addView(column().also { holder ->
                     empty(holder, Glyph.REFRESH, "Fil indisponible pour le moment. Tire la page vers le bas pour réessayer.")
-                }, index)
+                }, position)
             }
             if (failed) done(emptyList()) else publish()
             restorePosition()
         }
+        fun finished() = lightDone && arrived == targets.size
         fun maybeShow() {
-            if (shown || background || !current()) return
-            val final = arrived == targets.size
-            if (final || successes() >= 3 || (waited && successes() >= 1)) firstShow(final)
-        }
-        targets.forEachIndexed { index, id ->
-            feedPool.execute {
-                val result = runCatching { catalog.uploads(id) }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    results[index] = result
-                    arrived++
-                    val final = arrived == targets.size
-                    if (final && successes() > 0) {
-                        val videos = collected()
-                        // Gardé pour un affichage immédiat au prochain lancement.
-                        images.execute { FeedSnapshot.save(this, videos) }
-                    }
-                    if (background) {
-                        if (final && successes() > 0) { adoptSources(); done(collected()) }
-                        return@runOnUiThread
-                    }
-                    if (!current()) {
-                        // Écran quitté entre-temps : le fil complet sert quand même au retour sur l’accueil.
-                        if (final && successes() > 0 && feedCache == null) { adoptSources(); feedCache = collected() }
-                        return@runOnUiThread
-                    }
-                    if (!shown) { maybeShow(); return@runOnUiThread }
-                    if (!renderPending) {
-                        renderPending = true
-                        feedHandler.postDelayed({
-                            renderPending = false
-                            if (current()) publish()
-                        }, if (final) 0L else 600L)
-                    }
-                }
+            if (shown || background || !current() || !lightDone) return
+            val ready = !index.isEmpty()
+            when {
+                finished() -> firstShow(failed = !ready)
+                ready && (fullOk >= 3 || waited || arrived == 0) -> firstShow(false)
             }
         }
+        fun wrapUp() {
+            images.execute { index.save() }
+            if (background) {
+                if (!index.isEmpty()) { adoptSources(); done(index.ready()) }
+                return
+            }
+            if (!current()) {
+                // Écran quitté entre-temps : le fil sert quand même au retour sur l’accueil.
+                if (feedCache == null && !index.isEmpty()) { adoptSources(); feedCache = index.ready() }
+                return
+            }
+            if (!shown) { maybeShow(); return }
+            adoptSources()
+            if (!renderPending) { renderPending = true; feedHandler.post { renderPending = false; if (current()) publish() } }
+        }
+        fun onFull() {
+            if (isDestroyed) return
+            arrived++
+            if (finished()) { wrapUp(); return }
+            if (background || !current()) return
+            if (!shown) { maybeShow(); return }
+            if (!renderPending) {
+                renderPending = true
+                feedHandler.postDelayed({ renderPending = false; if (current()) publish() }, 600L)
+            }
+        }
+        Thread {
+            // Chaînes plus suivies ni aimées : retirées de l’index avec leurs vidéos.
+            index.retain(all)
+            // 1. Vérification légère de toutes les chaînes, en parallèle.
+            val light = ids.map { id -> id to feedPool.submit<Result<Pair<String, List<Video>>>> { runCatching { catalog.feed(id) } } }
+                .map { (id, future) -> id to future.get() }
+            val published = HashMap<String, List<Video>>()
+            val needs = ArrayList<String>()
+            light.forEach { (id, result) ->
+                result.onSuccess { (name, videos) ->
+                    published[id] = videos
+                    if (index.mergeLight(id, name, videos)) needs += id
+                }.onFailure { if (!index.isComplete(id)) needs += id }
+            }
+            // 2. Chargement complet des chaînes qui ont du nouveau, les plus récentes d’abord.
+            val chosen = needs.sortedByDescending(index::latest).take(FULL_SOURCES)
+            runOnUiThread {
+                targets = chosen
+                later = needs.filter { it !in chosen }
+                lightDone = true
+                if (chosen.isEmpty()) wrapUp() else if (!background && current()) maybeShow()
+            }
+            chosen.forEach { id ->
+                feedPool.execute {
+                    runCatching { catalog.uploads(id, published[id]) }.onSuccess { videos ->
+                        index.mergeFull(id, videos)
+                        runOnUiThread { fullOk++ }
+                    }
+                    runOnUiThread { onFull() }
+                }
+            }
+        }.start()
         if (!background) feedHandler.postDelayed({ waited = true; maybeShow() }, 1500)
     }
 
@@ -924,7 +964,7 @@ class MainActivity : Activity() {
         // Premier affichage de la session : le fil du lancement précédent s’affiche tout de suite, le frais arrive derrière.
         if (feedCache == null && refreshRound == 0 && !snapshotTried) {
             snapshotTried = true
-            FeedSnapshot.load(this)?.let { saved ->
+            channelIndex.ready().takeIf { it.isNotEmpty() }?.let { saved ->
                 feedCache = saved
                 feedFromSnapshot = true
                 saved.forEach { knownVideos.put(it.id, it) }
@@ -1295,7 +1335,13 @@ class MainActivity : Activity() {
             Thread {
                 val catalog = Catalog(apiKey)
                 val found = ArrayList<Video>()
-                rss.forEach { id -> runCatching { catalog.uploads(id) }.onSuccess(found::addAll) }
+                rss.forEach { id ->
+                    runCatching { catalog.uploads(id) }.onSuccess { videos ->
+                        found.addAll(videos)
+                        channelIndex.mergeFull(id, videos)
+                    }
+                }
+                if (rss.isNotEmpty()) channelIndex.save()
                 val nextCursors = HashMap<String, String>()
                 older.forEach { id ->
                     runCatching {
@@ -4010,8 +4056,10 @@ class MainActivity : Activity() {
                         java.io.File(cacheDir, "updates").listFiles().orEmpty().forEach { it.deleteRecursively() }
                     },
                     CacheRow(Glyph.SEARCH, 0xFF9B6BFF.toInt(), "Résultats et flux en mémoire", "Fils, recherches, pages de chaînes et " +
-                        "vidéos déjà chargés. Libérés aussi à la fermeture de l’appli.", 0, "$results élément${if (results > 1) "s" else ""}") {
+                        "vidéos déjà chargés, et index des dernières vidéos de tes chaînes. Libérés aussi à la fermeture de l’appli (sauf l’index).", 0, "$results élément${if (results > 1) "s" else ""}") {
                         feedCache = null; discoveryCache = null
+                        // L’index des dernières vidéos de tes chaînes est reconstruit au prochain chargement du fil.
+                        channelIndex.clear()
                         searchResults = Page(emptyList()); shortResults = Page(emptyList())
                         channelResults = emptyList(); channelPreviews.clear(); expandedChannels.clear()
                         suggestedChannels = emptyList(); knownVideos.evictAll(); channelPage.refresh()
