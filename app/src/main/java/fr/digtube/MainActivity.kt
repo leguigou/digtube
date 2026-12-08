@@ -2619,7 +2619,7 @@ class MainActivity : Activity() {
                 val url = candidate.thumbnail.takeIf { it.startsWith("https://") } ?: "https://i.ytimg.com/vi/${candidate.id}/hqdefault.jpg"
                 val bitmap = thumbnails.get(url) ?: imageStore.read(ImageKind.VIDEOS, url)
                     ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, imageStore.decodeOptions(ImageKind.VIDEOS))
+                        imageStore.decode(ImageKind.VIDEOS, bytes)
                             ?.also { imageStore.write(ImageKind.VIDEOS, url, bytes); thumbnails.put(url, it) }
                     }
                 bitmap != null && runCatching { VerticalThumbs.isVertical(bitmap) }.getOrDefault(false)
@@ -5454,7 +5454,7 @@ class MainActivity : Activity() {
         images.execute {
             // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
             val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, imageStore.decodeOptions(kind))?.also { imageStore.write(kind, url, bytes) }
+                imageStore.decode(kind, bytes)?.also { imageStore.write(kind, url, bytes) }
             }
             bitmap?.let { bitmap ->
                 thumbnails.put(url, bitmap)
