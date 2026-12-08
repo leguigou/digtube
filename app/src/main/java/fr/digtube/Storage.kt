@@ -84,10 +84,14 @@ internal class ImageStore(context: Context) {
     /** Supprime les images les moins récemment vues au-delà de la limite de la famille. */
     @Synchronized
     fun trim(kind: ImageKind) {
-        val files = dir(kind).listFiles().orEmpty().filter(File::isFile).sortedByDescending(File::lastModified)
+        // Date et taille lues UNE fois avant le tri : un autre fil peut toucher un fichier (setLastModified à la
+        // relecture) pendant le tri, ce qui le rendait incohérent (« Comparison method violates its general contract »).
+        val files = dir(kind).listFiles().orEmpty().filter(File::isFile)
+            .map { Triple(it, it.lastModified(), it.length()) }
+            .sortedByDescending { it.second }
         var total = 0L
-        files.forEach { file ->
-            total += file.length()
+        files.forEach { (file, _, length) ->
+            total += length
             if (total > kind.cap) file.delete()
         }
     }
