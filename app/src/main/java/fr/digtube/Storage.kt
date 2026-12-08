@@ -27,6 +27,11 @@ internal enum class ImageKind(val folder: String, val cap: Long) {
  * se recharge instantanément, même hors ligne, et chaque famille se vide séparément.
  */
 internal class ImageStore(context: Context) {
+    private companion object {
+        const val MAX_SIDE = 2048
+        const val MAX_PIXELS = 4_200_000L
+    }
+
     private val root = File(context.cacheDir, "images")
     private var writes = 0
 
@@ -38,13 +43,32 @@ internal class ImageStore(context: Context) {
     fun read(kind: ImageKind, url: String): Bitmap? {
         val file = File(dir(kind), name(url))
         if (!file.isFile) return null
-        return BitmapFactory.decodeFile(file.path, decodeOptions(kind))?.also { file.setLastModified(System.currentTimeMillis()) }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        return BitmapFactory.decodeFile(file.path, decodeOptions(kind, bounds.outWidth, bounds.outHeight))
+            ?.also { file.setLastModified(System.currentTimeMillis()) }
             ?: run { file.delete(); null }
     }
 
-    /** Miniatures (JPEG, sans transparence) en 16 bits : deux fois moins de mémoire, différence invisible. */
-    fun decodeOptions(kind: ImageKind) = BitmapFactory.Options().apply {
+    /** Décode une image téléchargée en limitant sa taille (voir [decodeOptions]). */
+    fun decode(kind: ImageKind, bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions(kind, bounds.outWidth, bounds.outHeight))
+    }
+
+    /**
+     * Miniatures (JPEG, sans transparence) en 16 bits : deux fois moins de mémoire, différence invisible.
+     * Toute image est réduite (par puissances de 2) à 2 048 px de côté et 4 Mpx au plus : une photo de post de
+     * 49 Mpx occupait 195 Mo et Android refusait de la dessiner (plantage « trying to draw too large bitmap »).
+     */
+    fun decodeOptions(kind: ImageKind, width: Int = 0, height: Int = 0) = BitmapFactory.Options().apply {
         if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        var sample = 1
+        if (width > 0 && height > 0) {
+            while (maxOf(width, height) / sample > MAX_SIDE || (width.toLong() / sample) * (height / sample) > MAX_PIXELS) sample *= 2
+        }
+        inSampleSize = sample
     }
 
     fun write(kind: ImageKind, url: String, bytes: ByteArray) {
