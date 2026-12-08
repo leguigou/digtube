@@ -515,6 +515,13 @@ class Library(context: Context) {
         val merged = (verticalIds() + ids).toList().takeLast(800).toSet()
         prefs.edit().putStringSet("vertical_ids", merged).apply()
     }
+    /**
+     * Dossier des captures d’image : un chemin MediaStore (« Pictures/DigTube », « DCIM/DigTube »…) ou « tree:<uri> »
+     * pour un dossier choisi dans le sélecteur d’Android.
+     */
+    var captureFolder: String
+        get() = prefs.getString("capture_folder", "Pictures/DigTube") ?: "Pictures/DigTube"
+        set(value) { prefs.edit().putString("capture_folder", value).apply() }
     /** Animations de DigTube jouées même si Android les a réduites ou coupées (accessibilité, économie d’énergie). */
     var forceAnimations: Boolean
         get() = prefs.getBoolean("force_animations", true)
