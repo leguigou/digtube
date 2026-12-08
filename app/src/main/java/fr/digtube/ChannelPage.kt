@@ -609,8 +609,20 @@ internal class ChannelPage(private val a: MainActivity) {
         val dialog = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
         root.addView(carousel(images, fullscreen = true, start = index), FrameLayout.LayoutParams(-1, -1))
-        root.addView(a.iconButton(Glyph.CLOSE, "Fermer", Color.WHITE) { dialog.dismiss() },
-            FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(8), a.dp(8), 0, 0) })
+        // Fermer : bouton rond de la même taille et à la même hauteur que « Enregistrer » (en haut à droite).
+        root.addView(FrameLayout(a).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0xb30b0c12.toInt())
+                setStroke(a.dp(2), 0x66ffffff)
+            }
+            elevation = a.dp(6).toFloat()
+            foreground = a.ripple(Color.TRANSPARENT, 24)
+            isFocusable = true
+            contentDescription = "Fermer"
+            addView(a.icon(Glyph.CLOSE, Color.WHITE), FrameLayout.LayoutParams(a.dp(24), a.dp(24), Gravity.CENTER))
+            setOnClickListener { dialog.dismiss() }
+        }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(12), a.dp(8), 0, 0) })
         dialog.setContentView(root)
         dialog.show()
     }

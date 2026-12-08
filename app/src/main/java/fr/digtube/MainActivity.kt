@@ -130,6 +130,7 @@ class MainActivity : Activity() {
      * après coup (sinon la première vidéo changeait sous les yeux quelques secondes après l’ouverture).
      */
     private var feedHead: List<String> = emptyList()
+    private val FEED_HEAD = 6
     private var onNearBottom: (() -> Unit)? = null
     private var feedPosts: List<Pair<Channel, Post>>? = null
     private var feedPostOwners = emptyList<Channel>()
@@ -786,7 +787,7 @@ class MainActivity : Activity() {
      * 2. chargement complet (durées, vues, Shorts) des seules chaînes qui ont publié du nouveau, les plus récentes
      *    d’abord (16 au plus ; les autres suivent en approchant du bas du fil).
      * Le fil vient de l’index : il s’affiche dès la fin de la vérification légère s’il contient déjà des vidéos, sinon
-     * dès que 3 chaînes sont chargées (ou après 1,5 s), puis se complète au plus toutes les 0,6 s. Les 4 premières
+     * dès que 3 chaînes sont chargées (ou après 1,5 s), puis se complète au plus toutes les 0,6 s. Les 6 premières
      * cartes restent en place (feedHead). [status] nul : actualisation silencieuse, [done] appelé une fois à la fin.
      */
     private fun fetchFeed(status: View?, done: (List<Video>) -> Unit) {
@@ -915,26 +916,28 @@ class MainActivity : Activity() {
     private var freshFeedPill: View? = null
 
     /**
-     * Le fil frais est arrivé alors que l’accueil montrait celui du lancement précédent : en haut de page, il remplace
-     * l’ancien directement ; si tu as déjà défilé, une pastille « Nouvelles vidéos » attend ton toucher (rien ne bouge
-     * sous ton doigt).
+     * Le fil frais est arrivé alors que l’accueil montrait celui du lancement précédent : s’il apporte des nouveautés,
+     * une pastille « Nouvelles vidéos » attend ton toucher, même en haut de page (rien ne bouge tout seul) ; sinon le
+     * fil est mis à jour en gardant les premières cartes à leur place.
      */
     private fun offerFreshFeed(shelf: LinearLayout, fresh: List<Video>) {
         feedFromSnapshot = false
         fresh.forEach { knownVideos.put(it.id, it) }
         val shownIds = feedCache.orEmpty().mapTo(HashSet(), Video::id)
         val added = fresh.count { it.id !in shownIds && !it.explicitShort }
-        fun apply() {
+        // keepHead : rien de nouveau, les cartes du haut restent où elles sont (pas de vidéos qui changent sous tes yeux).
+        fun apply(keepHead: Boolean = false) {
             freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
             freshFeedPill = null
             pendingFreshFeed = null
-            feedHead = emptyList()
+            if (!keepHead) feedHead = emptyList()
             feedCache = fresh
             if (screen == Screen.HOME && shelf.isAttachedToWindow) renderFeed(shelf, fresh)
         }
-        val scroll = readingOrigin
-        if (screen != Screen.HOME || !shelf.isAttachedToWindow || scroll == null || scroll.scrollY < dp(160) || added == 0) {
-            apply()
+        // Sur l’accueil, les nouveautés attendent toujours ton toucher sur la pastille, même en haut de page :
+        // le fil affiché ne se réordonne jamais tout seul.
+        if (screen != Screen.HOME || !shelf.isAttachedToWindow || added == 0) {
+            apply(keepHead = added == 0)
             return
         }
         val root = findViewById<FrameLayout>(android.R.id.content) ?: return apply()
@@ -1180,7 +1183,13 @@ class MainActivity : Activity() {
             stream.removeAll(pinned.toSet())
             stream.addAll(0, pinned)
         } else {
-            feedHead = stream.take(4).map(Video::id)
+            // Tête du fil : uniquement des chaînes que tu suis (pas de découverte ni de vidéo liée en premier).
+            // Ces cartes restent ensuite en place pendant que le reste du fil finit de charger.
+            val followed = library.channels().mapTo(HashSet(), Channel::id)
+            val head = stream.filter { it.channelId in followed }.take(FEED_HEAD).ifEmpty { stream.take(FEED_HEAD) }
+            stream.removeAll(head.toSet())
+            stream.addAll(0, head)
+            feedHead = head.map(Video::id)
         }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         val clipIds = clips.mapTo(HashSet(), Video::id)
