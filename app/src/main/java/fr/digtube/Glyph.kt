@@ -108,7 +108,12 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 canvas.drawCircle(15.5f, 9f, 1.6f, paint)
                 paint.style = Paint.Style.STROKE
             }
-            Glyph.REFRESH -> { canvas.drawArc(5f, 5f, 19f, 19f, -50f, 290f, false, paint); path(12.5f, 4f, 16.5f, 6.6f, 13.5f, 10f) }
+            Glyph.REFRESH -> {
+                // Cercle ouvert à droite (du bas-droite, par le bas et la gauche, jusqu’en haut), terminé en haut par
+                // une pointe de flèche pleine tournée vers la droite : le sens de rotation se lit d’un coup d’œil.
+                canvas.drawArc(5.5f, 6.5f, 19.5f, 20.5f, 12f, 258f, false, paint)
+                path(12.4f, 3.4f, 17.6f, 6.5f, 12.4f, 9.6f, fill = true)
+            }
             Glyph.PLAY -> path(8f, 5f, 19f, 12f, 8f, 19f, fill = true)
             Glyph.LINK -> {
                 canvas.drawRoundRect(2.5f, 8f, 13.5f, 16f, 4f, 4f, paint)
