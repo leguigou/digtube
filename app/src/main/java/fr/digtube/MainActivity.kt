@@ -2721,7 +2721,7 @@ class MainActivity : Activity() {
                 isFullscreen = { directFullscreen },
                 onFullscreen = { setDirectFullscreen(!directFullscreen) },
                 onPip = { enterPictureInPictureNow() },
-                onCapture = { captureShortFrame(directPlayer.view, video) {} },
+                onCapture = { captureShortFrame(directPlayer.view, video, tapped) {} },
                 onQuality = { height ->
                     library.directQuality = height
                     notice("Qualité maximale : ${if (height == 2160) "4K" else "${height}p"}.", short = true)
@@ -3299,7 +3299,9 @@ class MainActivity : Activity() {
     }
 
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-    private fun captureShortFrame(web: View, video: Video, restoreControls: () -> Unit) {
+    /** [trigger] : bouton appareil photo touché, animé comme un déclencheur (flash sur la vidéo une fois l’image prise). */
+    private fun captureShortFrame(web: View, video: Video, trigger: View? = null, restoreControls: () -> Unit) {
+        trigger?.let(CameraEffect::shutter)
         if (web.width == 0 || web.height == 0) {
             restoreControls()
             return
@@ -3323,6 +3325,8 @@ class MainActivity : Activity() {
                     bitmap.recycle()
                     notice("Image noire : ce téléphone ne permet pas de capturer la vidéo depuis l’appli.")
                 } else {
+                    // L’image est copiée : le flash peut couvrir la vidéo sans apparaître sur la capture.
+                    CameraEffect.flash(web)
                     images.execute {
                         val saved = runCatching { savePicture(bitmap, "DigTube-${video.id}-${System.currentTimeMillis()}.png") }
                         // Aperçu réduit pour la bannière (l’original, en pleine définition, est libéré tout de suite).
@@ -5458,7 +5462,7 @@ class MainActivity : Activity() {
         }
         fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }
         bar.addView(tool(Glyph.BACK, "Image précédente") { player.step(-1) })
-        bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video) {} })
+        bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video, tapped) {} })
         bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
         host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })
         return { playing ->
@@ -6283,7 +6287,7 @@ class MainActivity : Activity() {
         background = ripple(android.graphics.Color.TRANSPARENT, 14)
         contentDescription = name
         isFocusable = true
-        action?.let { setOnClickListener { it() } }
+        action?.let { run -> setOnClickListener { view -> tapped = view; run() } }
     }
 
     internal fun ripple(base: Int, radius: Int) = android.graphics.drawable.RippleDrawable(
