@@ -239,6 +239,7 @@ class MainActivity : Activity() {
         installCrashRecorder()
         library = Library(this)
         applyAnimationChoice()
+        connection.start()
         startFeedRotation()
         AndroidIdentity.packageName = packageName
         AndroidIdentity.certSha1 = signingSha1()
@@ -623,8 +624,16 @@ class MainActivity : Activity() {
         postReads.execute {
             val cached = owners.mapNotNull { owner -> channelPosts.cached(owner.id)?.let { owner.id to it } }.toMap()
             val now = System.currentTimeMillis()
+            // Une chaîne qui a publié une vidéo depuis la dernière lecture de ses posts a plus de chances d’avoir posté
+            // aussi : elle passe en premier (la plus récente d’abord), puis les posts les plus anciens.
+            fun lastUpload(id: String) = runCatching { java.time.OffsetDateTime.parse(channelIndex.latest(id)).toInstant().toEpochMilli() }
+                .getOrDefault(0L)
+            fun read(id: String) = maxOf(cached[id]?.fetchedAt ?: 0L, attempts[id] ?: 0L)
             val refresh = owners.filter { force || cached[it.id]?.fresh(now, relaxed = true) != true }
-                .sortedBy { maxOf(cached[it.id]?.fetchedAt ?: 0L, attempts[it.id] ?: 0L) }.take(6)
+                .sortedWith(compareByDescending<Channel> { lastUpload(it.id) > read(it.id) }
+                    .thenByDescending { if (lastUpload(it.id) > read(it.id)) lastUpload(it.id) else 0L }
+                    .thenBy { read(it.id) })
+                .take(6)
             runOnUiThread {
                 if (isDestroyed || request != feedPostRequest) return@runOnUiThread
                 val entries = cached.toMutableMap()
@@ -1784,7 +1793,9 @@ class MainActivity : Activity() {
             val (related, exploration) = if (rec.tuning.discovery == 0) emptyList<String>() to emptyList()
                 else shortTopics(rec.interests, Recommender.shuffleSeed)
             ShortSession(ShortsFeed(library.apiKey, channels, related, exploration),
-                savedShorts(feedCache.orEmpty()), channels.mapTo(HashSet(), Channel::id),
+                // Les Shorts récents de tes chaînes (index gardé sur le téléphone) servent de départ, même si l’accueil
+                // n’a pas encore été chargé.
+                savedShorts(feedCache ?: channelIndex.ready()), channels.mapTo(HashSet(), Channel::id),
                 recentShortExposures).also {
                 shortSession = it
                 publishShorts(it, limit = 2)
@@ -2836,6 +2847,82 @@ class MainActivity : Activity() {
     }
 
     private var upNextRefresh: (() -> Unit)? = null
+
+    // ---------- Connexion internet perdue : fenêtre au centre avec « Réessayer »
+
+    private val connection by lazy { ConnectionWatch(this) { online -> if (online) connectionBack() else connectionLost() } }
+    private var offlineSheet: View? = null
+
+    private fun connectionLost() {
+        if (isDestroyed || isInPictureInPictureMode || offlineSheet != null) return
+        val root = findViewById<FrameLayout>(android.R.id.content) ?: return
+        val shade = FrameLayout(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            isClickable = true // bloque les touchers derrière
+            elevation = dp(20).toFloat()
+        }
+        val box = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = rounded(card, 26)
+            setPadding(dp(24), dp(26), dp(24), dp(20))
+            elevation = dp(12).toFloat()
+        }
+        box.addView(FrameLayout(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
+            addView(icon(Glyph.REFRESH, accent), FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(dp(60), dp(60)))
+        box.addView(label("Connexion internet interrompue", 18, textColor, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(6))
+        })
+        val detail = label("Vérifie le Wi-Fi ou les données mobiles. Ce qui est déjà chargé reste disponible.", 14, muted).apply {
+            gravity = Gravity.CENTER
+        }
+        box.addView(detail)
+        lateinit var retry: android.widget.Button
+        retry = button("Réessayer", primary = true, glyph = Glyph.REFRESH) {
+            retry.isEnabled = false
+            retry.text = "Vérification…"
+            frame.postDelayed({
+                if (connection.isOnline()) connectionBack()
+                else {
+                    retry.isEnabled = true
+                    retry.text = "Réessayer"
+                    detail.text = "Toujours pas de connexion. Réessaie dans un instant."
+                    LikeEffect.runFrames(360, { t -> box.translationX = dp(8) * kotlin.math.sin(t * 6 * kotlin.math.PI).toFloat() * (1 - t) })
+                }
+            }, 700)
+        }
+        box.addView(retry, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
+        box.addView(label("Continuer hors ligne", 14, muted, true).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(4))
+            isFocusable = true
+            setOnClickListener { dismissOffline() }
+        })
+        shade.addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { setMargins(dp(28), 0, dp(28), 0) })
+        root.addView(shade, FrameLayout.LayoutParams(-1, -1))
+        offlineSheet = shade
+        shade.alpha = 0f
+        LikeEffect.runFrames(220, { t -> shade.alpha = t; box.scaleX = .92f + .08f * t; box.scaleY = .92f + .08f * t })
+    }
+
+    private fun dismissOffline() {
+        val sheet = offlineSheet ?: return
+        offlineSheet = null
+        LikeEffect.runFrames(180, { t -> sheet.alpha = 1f - t }) { (sheet.parent as? android.view.ViewGroup)?.removeView(sheet) }
+    }
+
+    /** La connexion est revenue : la fenêtre se ferme et l’écran courant se recharge s’il n’avait rien pu afficher. */
+    private fun connectionBack() {
+        val wasShown = offlineSheet != null
+        dismissOffline()
+        if (!wasShown || isDestroyed) return
+        notice("Connexion rétablie.", short = true)
+        when (screen) {
+            Screen.HOME -> if (feedCache.isNullOrEmpty()) show(Screen.HOME)
+            Screen.SHORTS, Screen.CHANNELS, Screen.CHANNEL, Screen.SEARCH -> show(screen, readingOrigin?.scrollY ?: 0)
+            else -> Unit
+        }
+    }
     private var captureFolderRefresh: (() -> Unit)? = null
     /** « Picture-in-picture » du menu d’une vidéo : la lecture s’ouvre puis passe en mini-lecteur dès qu’elle démarre. */
     private var pipWhenPlaying = false
@@ -6552,6 +6639,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        connection.stop()
         feedPreview.detach()
         leavePlayer()
         studio.close()
