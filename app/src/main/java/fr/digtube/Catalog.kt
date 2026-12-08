@@ -508,6 +508,13 @@ class Library(context: Context) {
     var homeChannels: Boolean
         get() = prefs.getBoolean("home_channels", true)
         set(value) { prefs.edit().putBoolean("home_channels", value).apply() }
+    /** Vidéos dont la miniature montre un format vertical (bandes noires latérales), mémorisées pour ne pas réanalyser. */
+    fun verticalIds(): Set<String> = prefs.getStringSet("vertical_ids", emptySet()).orEmpty()
+    fun addVertical(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val merged = (verticalIds() + ids).toList().takeLast(800).toSet()
+        prefs.edit().putStringSet("vertical_ids", merged).apply()
+    }
     /** Animations de DigTube jouées même si Android les a réduites ou coupées (accessibilité, économie d’énergie). */
     var forceAnimations: Boolean
         get() = prefs.getBoolean("force_animations", true)

@@ -937,7 +937,10 @@ class MainActivity : Activity() {
         val seen = feedImpressions
         // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
         val shortLimit = library.shortMaxSeconds.toLong()
+        val vertical = library.verticalIds()
+        // Vidéo verticale déjà repérée et de 3 min au plus : c’est un Short même si YouTube ne le signale pas.
         fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..shortLimit } ?: false) ||
+            (video.id in vertical && (video.seconds ?: 0L) <= 180) ||
             video.title.contains("#short", ignoreCase = true)
         fun classify(list: List<Video>) = list.map { if (!it.explicitShort && likelyShort(it)) it.copy(explicitShort = true) else it }
         val videos = classify(source)
@@ -2595,7 +2598,35 @@ class MainActivity : Activity() {
         }
         fillUpNext()
         // Les vidéos liées (autres créateurs) arrivent avec le flux direct : la liste est alors complétée.
-        upNextRefresh = { if (upNext.isAttachedToWindow) fillUpNext() }
+        upNextRefresh = { if (upNext.isAttachedToWindow) { fillUpNext(); checkUpNextFormats(video) } }
+        checkUpNextFormats(video)
+    }
+
+    /** Miniatures déjà analysées pendant cette session (verticales ou non). */
+    private val formatChecked = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    /**
+     * Analyse en arrière-plan les miniatures des vidéos proposées : une vidéo verticale (bandes noires sur les côtés)
+     * est retirée de « À regarder ensuite » et remplacée par la suivante, analysée à son tour.
+     */
+    private fun checkUpNextFormats(video: Video) {
+        val todo = upNextPicks(video).filter { it.id !in formatChecked }
+        if (todo.isEmpty()) return
+        images.execute {
+            val found = todo.filter { candidate ->
+                formatChecked.add(candidate.id)
+                val url = candidate.thumbnail.takeIf { it.startsWith("https://") } ?: "https://i.ytimg.com/vi/${candidate.id}/hqdefault.jpg"
+                val bitmap = thumbnails.get(url) ?: imageStore.read(ImageKind.VIDEOS, url)
+                    ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, imageStore.decodeOptions(ImageKind.VIDEOS))
+                            ?.also { imageStore.write(ImageKind.VIDEOS, url, bytes); thumbnails.put(url, it) }
+                    }
+                bitmap != null && runCatching { VerticalThumbs.isVertical(bitmap) }.getOrDefault(false)
+            }.map(Video::id)
+            if (found.isEmpty()) return@execute
+            library.addVertical(found)
+            runOnUiThread { if (!isDestroyed) upNextRefresh?.invoke() }
+        }
     }
 
     private var upNextRefresh: (() -> Unit)? = null
@@ -2616,7 +2647,9 @@ class MainActivity : Activity() {
         // (réglage, 60 s au moins), ni Short gardé.
         val shortLimit = maxOf(library.shortMaxSeconds, 60).toLong()
         val savedShorts = library.shorts().mapTo(HashSet(), Video::id)
-        fun isShort(it: Video) = it.explicitShort || it.id in savedShorts ||
+        val vertical = library.verticalIds()
+        // Format vertical (repéré sur la miniature) : écarté aussi, quelle que soit sa durée.
+        fun isShort(it: Video) = it.explicitShort || it.id in savedShorts || it.id in vertical ||
             (it.seconds?.let { s -> s in 1L..shortLimit } ?: false) || it.title.contains("#short", ignoreCase = true)
         val pool = library.rank(feedCache.orEmpty() + discoveryCache.orEmpty() + feedExtra + related + searchResults.items)
             .filter { it.id != video.id && !isShort(it) && it.id !in watched && it.id !in disliked && it.channelId !in hiddenIds }
