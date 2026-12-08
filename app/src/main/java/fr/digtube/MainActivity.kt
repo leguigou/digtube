@@ -2101,13 +2101,13 @@ class MainActivity : Activity() {
         })
     }
 
-    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen) {
+    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen, startAt: Double = 0.0) {
         shortPlayerSession = null
         pendingShortAdvance = null
         shortPlaylist = videos
         shortIndex = index
         shortTail = null
-        watch(videos[index], from, true)
+        watch(videos[index], from, true, startAt)
         // Une liste courte se prolonge tout de suite avec le fil Shorts (le grid, lui, fixe sa session juste après).
         frame.postDelayed({ extendShortPlaylist() }, 1500)
     }
@@ -2766,6 +2766,12 @@ class MainActivity : Activity() {
                     library.directQuality = height
                     notice("Qualité maximale : ${if (height == 2160) "4K" else "${height}p"}.", short = true)
                     watch(video, watchBack, startAt = directPlayer.position)
+                },
+                onPortrait = {
+                    // Vidéo verticale lue comme un Short, au même moment ; la suite vient du fil Shorts.
+                    val at = directPlayer.position
+                    if (directFullscreen) setDirectFullscreen(false)
+                    openShorts(listOf(video), 0, watchBack, startAt = at)
                 },
                 onVisibility = { if (direct === directPlayer) showFrameTools(!playerPaused) })
             directControls = controls

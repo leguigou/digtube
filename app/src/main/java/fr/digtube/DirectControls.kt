@@ -30,6 +30,8 @@ internal class DirectControls(
     private val onPip: () -> Unit,
     private val onCapture: () -> Unit,
     private val onQuality: (Int) -> Unit,
+    /** Vidéo filmée à la verticale : la lire en plein écran portrait, comme un Short (nul = bouton absent). */
+    private val onPortrait: (() -> Unit)? = null,
     /** Les commandes apparaissent ou disparaissent (pour la barre image par image flottante). */
     private val onVisibility: (Boolean) -> Unit
 ) {
@@ -59,6 +61,9 @@ internal class DirectControls(
         setOnClickListener { chapterList() }
     }
     private val fullscreen = round(Glyph.FULLSCREEN, "Plein écran", 44) { onFullscreen(); handler.post { render() } }
+    private val portrait = round(Glyph.PORTRAIT, "Lire comme un Short, en plein écran vertical", 44) { onPortrait?.invoke() }.apply {
+        visibility = View.GONE
+    }
     private var dragging = false
     private var dragFraction = 0f
     private var lastScrub = 0L
@@ -167,6 +172,7 @@ internal class DirectControls(
         bottom.addView(time)
         bottom.addView(chapter, LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(8); weight = 0f })
         bottom.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
+        bottom.addView(portrait)
         bottom.addView(fullscreen)
         layer.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = a.dp(26) })
         layer.addView(timeline, FrameLayout.LayoutParams(-1, a.dp(30), Gravity.BOTTOM))
@@ -284,6 +290,9 @@ internal class DirectControls(
             chapter.text = title?.let { "$it ›" }
             chapter.visibility = if (title.isNullOrBlank()) View.GONE else View.VISIBLE
         }
+        // Bouton « comme un Short » seulement pour une vidéo plus haute que large.
+        val size = player.exo.videoSize
+        portrait.visibility = if (onPortrait != null && size.height > size.width && size.width > 0) View.VISIBLE else View.GONE
         val full = isFullscreen()
         (fullscreen.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (full) Glyph.FULLSCREEN_EXIT else Glyph.FULLSCREEN, Color.WHITE))
         fullscreen.contentDescription = if (full) "Quitter le plein écran" else "Plein écran"
