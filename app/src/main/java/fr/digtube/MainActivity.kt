@@ -2611,8 +2611,14 @@ class MainActivity : Activity() {
         val disliked = library.dislikedIds()
         val recentCutoff = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
         val related = RelatedFeed.cached(video.id).orEmpty()
+        // Formats longs uniquement : ni Short signalé, ni #shorts, ni vidéo plus courte que la durée maximale d’un Short
+        // (réglage, 60 s au moins), ni Short gardé.
+        val shortLimit = maxOf(library.shortMaxSeconds, 60).toLong()
+        val savedShorts = library.shorts().mapTo(HashSet(), Video::id)
+        fun isShort(it: Video) = it.explicitShort || it.id in savedShorts ||
+            (it.seconds?.let { s -> s in 1L..shortLimit } ?: false) || it.title.contains("#short", ignoreCase = true)
         val pool = library.rank(feedCache.orEmpty() + discoveryCache.orEmpty() + feedExtra + related + searchResults.items)
-            .filter { it.id != video.id && !it.explicitShort && it.id !in watched && it.id !in disliked && it.channelId !in hiddenIds }
+            .filter { it.id != video.id && !isShort(it) && it.id !in watched && it.id !in disliked && it.channelId !in hiddenIds }
             .distinctBy(Video::id)
         // Les nouveautés (moins de 2 semaines) passent devant, l’ordre du classement est gardé à l’intérieur.
         val (fresh, older) = pool.partition { (it.publishedInstant?.toEpochMilli() ?: 0) >= recentCutoff }
