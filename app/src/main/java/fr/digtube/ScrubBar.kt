@@ -53,11 +53,11 @@ internal class ScrubBar(
         val start = dp(16).toFloat()
         val end = width - dp(16).toFloat()
         val center = height - dp(14).toFloat()
-        val line = dp(if (dragging) 8 else 3).toFloat()
+        val line = dp(if (dragging) 9 else 3).toFloat()
         val x = start + (end - start) * fraction
         canvas.drawRoundRect(start, center - line / 2, end, center + line / 2, line / 2, line / 2, base)
         canvas.drawRoundRect(start, center - line / 2, maxOf(x, start + line), center + line / 2, line / 2, line / 2, played)
-        canvas.drawCircle(x, center, dp(if (dragging) 12 else 6).toFloat(), played)
+        canvas.drawCircle(x, center, dp(if (dragging) 14 else 6).toFloat(), played)
         val total = duration()
         if (dragging && total > 0) {
             val label = "${clock(fraction * total)} / ${clock(total)}"
@@ -90,7 +90,7 @@ internal class ScrubBar(
                 // Aperçu en direct, limité à ~8 recherches par seconde pour rester fluide.
                 if (event.eventTime - lastScrub >= 120) { onScrub(fraction * total); lastScrub = event.eventTime }
             }
-            MotionEvent.ACTION_UP -> { at(); dragging = false; onDragging(false); onCommit(fraction * total); invalidate() }
+            MotionEvent.ACTION_UP -> { at(); dragging = false; onCommit(fraction * total); onDragging(false); invalidate() }
             MotionEvent.ACTION_CANCEL -> { dragging = false; onDragging(false); invalidate() }
         }
         return true

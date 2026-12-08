@@ -198,7 +198,7 @@ class MainActivity : Activity() {
     /** Images déjà parcourues pendant le glissement en cours (lecteur direct). */
     private var framesStepped = 0
     private var directControls: DirectControls? = null
-    private var shortInfo: ((Long) -> Unit)? = null
+    private var shortInfo: ((org.schabi.newpipe.extractor.stream.StreamInfo) -> Unit)? = null
     /** Vidéo pour laquelle le flux direct a échoué : on la relit avec le lecteur YouTube intégré. */
     private var directRefused: String? = null
     private val playerPage by lazy { assets.open("youtube_player.html").bufferedReader().use { it.readText() } }
@@ -2401,7 +2401,7 @@ class MainActivity : Activity() {
                         if (direct === shortPlayer) Extraction.prefetch(shortPlaylist.drop(shortIndex + 1).take(2)
                             .filter { YouTubeLinks.isVideoId(it.id) }.map(Video::id))
                     },
-                    onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info.likeCount) },
+                    onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info) },
                     onPlayingChanged = { playing -> if (direct === shortPlayer) { playerPaused = !playing; showFrameTools(playing) } })
                 direct = shortPlayer
                 showShortPlayer(shortPlayer.view, null, video)
@@ -2621,8 +2621,10 @@ class MainActivity : Activity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             button.setOnClickListener { action(button, caption) }
-            rail.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(8) })
-            rail.addView(caption, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+            rail.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(14) })
+            // Pas de texte sous les icônes : le nom reste lu par TalkBack (contentDescription).
+            caption.visibility = View.GONE
+            rail.addView(caption, LinearLayout.LayoutParams(-1, -2))
             return button to caption
         }
         var youtubeLikes = 0L
@@ -2641,7 +2643,6 @@ class MainActivity : Activity() {
             likeBurst(button, liked)
         }
         paintLike(likeButton, likeCaption)
-        shortInfo = { likes -> youtubeLikes = likes; paintLike(likeButton, likeCaption) }
         fun paintDislike(button: FrameLayout, caption: TextView) {
             val disliked = library.isDisliked(current.id)
             (button.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.DISLIKE, if (disliked) accent else white))
@@ -2700,15 +2701,24 @@ class MainActivity : Activity() {
             bottomMargin = dp(72)
         })
         if (directPlayer != null) {
+            var scrubbing = false
+            var resumeAfterScrub = false
             // Barre de progression du flux direct (le lecteur YouTube affiche la sienne).
             // Barre rouge (comme les aperçus du fil) : plus épaisse au toucher, temps affiché, image qui suit le doigt.
             val timeline = ScrubBar(this, ::dp, duration = { directPlayer.duration },
                 onScrub = { seconds -> if (direct === directPlayer) directPlayer.scrub(seconds) },
                 onCommit = { seconds -> if (direct === directPlayer) directPlayer.seekTo(seconds) },
-                onDragging = { on -> info.animate().alpha(if (on) 0f else 1f).setDuration(120).start() })
+                onDragging = { on ->
+                    info.animate().alpha(if (on) 0f else 1f).setDuration(120).start()
+                    // Pause pendant le glissement ; au relâcher, reprise seulement si la vidéo tournait.
+                    if (direct === directPlayer) {
+                        if (on) { scrubbing = true; resumeAfterScrub = directPlayer.isPlaying; directPlayer.pause() }
+                        else { scrubbing = false; if (resumeAfterScrub) directPlayer.play() }
+                    }
+                })
             shortTick = { position, duration ->
                 timeline.update(position, duration)
-                pauseBadge.visibility = if (playerPaused && directPlayer.duration > 0) View.VISIBLE else View.GONE
+                pauseBadge.visibility = if (playerPaused && !scrubbing && directPlayer.duration > 0) View.VISIBLE else View.GONE
             }
             chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(14) })
         }
@@ -2732,6 +2742,18 @@ class MainActivity : Activity() {
             }
         }
         paintChannel()
+        // Flux direct : la page YouTube donne aussi la chaîne (nom, identifiant) quand on ne la connaissait pas (« @YouTube »).
+        shortInfo = { info ->
+            youtubeLikes = info.likeCount
+            paintLike(likeButton, likeCaption)
+            val name = info.uploaderName.orEmpty().trim()
+            val id = info.uploaderUrl.orEmpty().substringAfter("/channel/", "").substringBefore('/').substringBefore('?')
+            if (name.isNotBlank() && (current.channel.isBlank() || !YouTubeLinks.isChannelId(current.channelId))) {
+                current = current.copy(channel = name, channelId = id.takeIf(YouTubeLinks::isChannelId) ?: current.channelId)
+                knownVideos.put(current.id, current)
+                paintChannel()
+            }
+        }
 
         var captions = false
         options.setOnClickListener {
@@ -2959,7 +2981,7 @@ class MainActivity : Activity() {
     }
 
     private fun resolveVideo(video: Video, update: (Video) -> Unit) {
-        if (video.channelId.isNotBlank() && video.title.isNotBlank()) return
+        if (video.channelId.isNotBlank() && video.title.isNotBlank() && video.channel.isNotBlank()) return
         val catalog = Catalog(library.apiKey)
         task({ catalog.details(video) }, reportError = false) { details ->
             if (details != null) {

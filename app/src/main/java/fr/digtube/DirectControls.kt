@@ -62,6 +62,7 @@ internal class DirectControls(
     private var dragging = false
     private var dragFraction = 0f
     private var lastScrub = 0L
+    private var resumeAfterDrag = false
 
     private val timeline = object : View(a) {
         private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x4DFFFFFF }
@@ -74,7 +75,7 @@ internal class DirectControls(
             val start = a.dp(16).toFloat()
             val end = width - a.dp(16).toFloat()
             val center = height - a.dp(12).toFloat()
-            val line = a.dp(if (dragging) 5 else 3).toFloat()
+            val line = a.dp(if (dragging) 9 else 3).toFloat()
             val fraction = if (dragging) dragFraction else (player.position / duration).toFloat().coerceIn(0f, 1f)
             val bufferedFraction = (player.exo.bufferedPosition / 1000.0 / duration).toFloat().coerceIn(0f, 1f)
             // Segments séparés par un petit vide à chaque début de chapitre.
@@ -93,7 +94,7 @@ internal class DirectControls(
                 part(fraction, played)
                 from = cut
             }
-            canvas.drawCircle(start + (end - start) * fraction, center, a.dp(if (dragging) 9 else 7).toFloat(), played)
+            canvas.drawCircle(start + (end - start) * fraction, center, a.dp(if (dragging) 14 else 7).toFloat(), played)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -107,7 +108,11 @@ internal class DirectControls(
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    parent?.requestDisallowInterceptTouchEvent(true); dragging = true; handler.removeCallbacks(autoHide); at()
+                    parent?.requestDisallowInterceptTouchEvent(true); dragging = true; handler.removeCallbacks(autoHide)
+                    // Pause tant que le doigt est sur la barre (sinon la lecture fait sauter l’image) ; reprise au relâcher si besoin.
+                    resumeAfterDrag = player.isPlaying
+                    player.pause()
+                    at()
                     player.scrub(dragFraction * duration); lastScrub = event.eventTime
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -115,8 +120,12 @@ internal class DirectControls(
                     // L’image suit le doigt (images clés, ~8 fois par seconde) ; recherche exacte au relâcher.
                     if (event.eventTime - lastScrub >= 120) { player.scrub(dragFraction * duration); lastScrub = event.eventTime }
                 }
-                MotionEvent.ACTION_UP -> { at(); dragging = false; player.seekTo(dragFraction * duration); render(); scheduleHide() }
-                MotionEvent.ACTION_CANCEL -> { dragging = false; render() }
+                MotionEvent.ACTION_UP -> {
+                    at(); dragging = false; player.seekTo(dragFraction * duration)
+                    if (resumeAfterDrag) player.play()
+                    render(); scheduleHide()
+                }
+                MotionEvent.ACTION_CANCEL -> { dragging = false; if (resumeAfterDrag) player.play(); render() }
             }
             return true
         }
