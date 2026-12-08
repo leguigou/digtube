@@ -4786,7 +4786,16 @@ class MainActivity : Activity() {
             foreground = ripple(Color.TRANSPARENT, 20)
             setOnClickListener { openVideo() }
         }
-        cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
+        // Accueil : une miniature verticale (bandes noires sur les côtés) d’une vidéo de 3 min au plus ou de durée
+        // inconnue trahit un Short que YouTube n’a pas signalé. La carte s’efface et la vidéo rejoindra les Shorts.
+        val checkFormat = from == Screen.HOME && !video.explicitShort && (video.seconds ?: 0L) <= 180 && video.id !in formatChecked
+        cover.addView(thumbnail(video, if (!checkFormat) null else { bitmap ->
+            if (formatChecked.add(video.id) && runCatching { VerticalThumbs.isVertical(bitmap) }.getOrDefault(false)) {
+                library.addVertical(listOf(video.id))
+                feedCache = feedCache?.map { if (it.id == video.id) it.copy(explicitShort = true) else it }
+                item.animate().alpha(0f).setDuration(200).withEndAction { removeVideoCard(item) }.start()
+            }
+        }), FrameLayout.LayoutParams(-1, -1))
         durationBadge(cover, video)
         item.addView(cover, LinearLayout.LayoutParams(-1, -2).apply { if (wide) { leftMargin = -dp(16); rightMargin = -dp(16) } })
         if (wide) {
@@ -5289,28 +5298,30 @@ class MainActivity : Activity() {
         String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
-    internal fun thumbnail(video: Video): ImageView {
+    internal fun thumbnail(video: Video, onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val url = video.thumbnail.takeIf { it.startsWith("https://") }
             ?: "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
-        return image(url, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS)
+        return image(url, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap)
     }
 
-    internal fun image(url: String, kind: ImageKind = ImageKind.of(url)): ImageView {
+    internal fun image(url: String, kind: ImageKind = ImageKind.of(url), onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val image = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        loadImage(url, image, kind)
+        loadImage(url, image, kind, onBitmap)
         return image
     }
 
     internal val imageStore by lazy { ImageStore(this) }
 
-    internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url)) {
+    /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
+    internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
+                           onBitmap: ((android.graphics.Bitmap) -> Unit)? = null) {
         if (!url.startsWith("https://")) return
         imageWindow[image] = url to kind
         val existing = thumbnails.get(url)
-        if (existing != null) { image.setImageBitmap(existing); return }
+        if (existing != null) { image.setImageBitmap(existing); onBitmap?.invoke(existing); return }
         images.execute {
             // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
             val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
@@ -5323,6 +5334,7 @@ class MainActivity : Activity() {
                         image.setImageBitmap(bitmap)
                         image.alpha = 0f
                         image.animate().alpha(1f).setDuration(180).start()
+                        onBitmap?.invoke(bitmap)
                     }
                 }
             }
