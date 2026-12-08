@@ -3176,21 +3176,24 @@ class MainActivity : Activity() {
             banner.animate().translationY(dp(120).toFloat()).alpha(0f).setDuration(200).withEndAction { root.removeView(banner) }.start()
         }
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/png").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        banner.addView(label("Voir", 14, accent, true).apply {
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = ripple(Color.TRANSPARENT, 12)
-            setOnClickListener { dismiss(); runCatching { startActivity(view) }.onFailure { notice("Aucune appli pour ouvrir l’image.") } }
-        })
-        banner.addView(label("Partager", 14, accent, true).apply {
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = ripple(Color.TRANSPARENT, 12)
-            setOnClickListener {
-                dismiss()
-                val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                runCatching { startActivity(Intent.createChooser(send, "Partager la capture")) }
-            }
-        })
+        // Boutons ronds à icône : Voir (image) et Partager.
+        fun round(glyph: Glyph, description: String, action: () -> Unit) = FrameLayout(this).apply {
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (night) 0x33FFFFFF else 0x14000000) }, null)
+            contentDescription = description
+            isFocusable = true
+            addView(icon(glyph, accent), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            setOnClickListener { action() }
+        }
+        banner.addView(round(Glyph.IMAGE, "Voir la capture") {
+            dismiss(); runCatching { startActivity(view) }.onFailure { notice("Aucune appli pour ouvrir l’image.") }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(8) })
+        banner.addView(round(Glyph.SHARE, "Partager la capture") {
+            dismiss()
+            val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { startActivity(Intent.createChooser(send, "Partager la capture")) }
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(4) })
         // Glisser vers le bas pour fermer.
         var downY = 0f
         banner.setOnTouchListener { _, event ->
