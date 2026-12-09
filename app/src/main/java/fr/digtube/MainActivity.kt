@@ -1394,8 +1394,8 @@ class MainActivity : Activity() {
                     return@forEachIndexed
                 }
                 homePostBoxesBuilt++
-                val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
-                box.addView(label("Post · ${owner.name}", 12, accent, true).apply { setPadding(0, dp(12), 0, 0) })
+                // Pas d’en-tête « Post · chaîne » : le nom et l’avatar de la chaîne sont déjà dans la carte.
+                val box = column().apply { background = rounded(card, 20); setPadding(dp(14), dp(4), dp(14), dp(4)); elevation = dp(1).toFloat() }
                 channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
                 trackChannel(box, owner.id)
                 holder.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
