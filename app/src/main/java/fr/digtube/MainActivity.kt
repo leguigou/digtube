@@ -1410,7 +1410,15 @@ class MainActivity : Activity() {
         val currentResults = if (short) shortResults else searchResults
         if (!short && currentQuery.isBlank()) searchHero()
         val field = searchBar(body, if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery,
-            autofocus = !short && currentQuery.isBlank()) { term -> find(term, short, false) }
+            autofocus = !short && currentQuery.isBlank(), onCleared = if (short) null else ({
+                if (screen == Screen.SEARCH && query.isNotBlank()) {
+                    query = ""
+                    searchResults = Page(emptyList())
+                    channelResults = emptyList()
+                    channelQuery = ""
+                    show(Screen.SEARCH)
+                }
+            })) { term -> find(term, short, false) }
         if (!short && currentQuery.isBlank()) luckyChannels()
         if (!short && currentQuery.isBlank()) searchIdeas(field)
         if (!short && currentQuery.isNotBlank() && channelQuery == currentQuery && channelResults.isNotEmpty()) channelMatches(currentQuery)
@@ -1476,7 +1484,7 @@ class MainActivity : Activity() {
         if (leads.isEmpty()) body.addView(label("Aucune nouvelle chaîne pour ces mots-clés. Relance pour en tirer d’autres.", 14, muted)
             .apply { setPadding(dp(4), 0, 0, dp(4)) })
         leads.forEach { lead ->
-            suggestionCard(body, ChannelSuggestion(lead.profile.channel, ChannelSuggestionReason.YOUTUBE), lead.reason)
+            suggestionCard(body, ChannelSuggestion(lead.profile.channel, ChannelSuggestionReason.YOUTUBE), lead.reason, lead.profile)
             body.addView(View(this), LinearLayout.LayoutParams(-1, dp(8)))
         }
     }
@@ -1614,90 +1622,99 @@ class MainActivity : Activity() {
                 show(Screen.SEARCH, readingOrigin?.scrollY ?: 0)
             }.apply { minHeight = dp(40); minimumHeight = dp(40); setPadding(dp(12), 0, dp(14), 0) },
                 LinearLayout.LayoutParams(-2, -2))
-            // Petit bouton déplier : charge les dernières vidéos de la chaîne en miniatures.
-            val open = profile.id in expandedChannels
-            val more = column().apply { setPadding(dp(12), 0, dp(12), dp(10)) }
-            val toggle = row().apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(2), 0, dp(6))
-                background = ripple(Color.TRANSPARENT, 14)
-                isFocusable = true
-                contentDescription = if (open) "Replier" else "Voir les dernières vidéos"
-            }
-            val toggleText = label(if (open) "Replier" else "Dernières vidéos", 13, accent, true)
-            val chevron = icon(Glyph.CHEVRON, accent).apply { rotation = if (open) -90f else 90f }
-            toggle.addView(toggleText)
-            toggle.addView(chevron, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(4) })
-            fun fill() {
-                more.removeAllViews()
-                if (profile.description.isNotBlank()) more.addView(label(profile.description.trim(), 13, muted).apply {
-                    maxLines = 3; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(2), 0, dp(2), dp(8)) })
-                profile.videoCount?.let { more.addView(label(countLabel(it, "vidéo publiée", "vidéos publiées"), 12, muted, true)
-                    .apply { setPadding(dp(2), 0, 0, dp(6)) }) }
-                val videos = channelPreviews[profile.id]
-                when {
-                    videos == null -> {
-                        more.addView(label("Chargement des vidéos…", 13, muted).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
-                        val catalog = Catalog(library.apiKey)
-                        images.execute {
-                            val found = runCatching { catalog.feed(profile.id).second }.getOrDefault(emptyList())
-                            runOnUiThread {
-                                if (isDestroyed) return@runOnUiThread
-                                channelPreviews[profile.id] = found.take(12)
-                                remember(found)
-                                if (more.isAttachedToWindow && profile.id in expandedChannels) fill()
-                            }
-                        }
-                    }
-                    videos.isEmpty() -> more.addView(label("Aucune vidéo récente disponible.", 13, muted).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
-                    else -> {
-                        val strip = row().apply { gravity = Gravity.TOP }
-                        videos.forEach { video ->
-                            val shortClip = video.explicitShort
-                            val item = column().apply {
-                                background = ripple(Color.TRANSPARENT, 14)
-                                isFocusable = true
-                                contentDescription = video.title
-                                setOnClickListener { watch(video, Screen.SEARCH) }
-                            }
-                            val width = if (shortClip) dp(96) else dp(168)
-                            val height = if (shortClip) dp(150) else dp(94)
-                            item.addView(FrameLayout(this).apply {
-                                background = rounded(surface, 12)
-                                outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-                                clipToOutline = true
-                                addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
-                                if (shortClip) addView(label("Short", 10, Color.WHITE, true).apply {
-                                    background = rounded(0xAA000000.toInt(), 6); setPadding(dp(5), dp(1), dp(5), dp(1))
-                                }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(5), 0, 0, dp(5)) })
-                            }, LinearLayout.LayoutParams(width, height))
-                            item.addView(label(video.title, 12, textColor, true).apply {
-                                maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(2), dp(5), dp(2), 0)
-                            }, LinearLayout.LayoutParams(width, -2))
-                            strip.addView(item, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
-                        }
-                        more.addView(android.widget.HorizontalScrollView(this).apply {
-                            isHorizontalScrollBarEnabled = false; addView(strip) })
-                        more.addView(button("Voir la chaîne", glyph = Glyph.CHEVRON) { openChannel(channel) },
-                            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-                    }
-                }
-            }
-            more.visibility = if (open) View.VISIBLE else View.GONE
-            if (open) fill()
-            toggle.setOnClickListener {
-                val opening = profile.id !in expandedChannels
-                if (opening) expandedChannels += profile.id else expandedChannels -= profile.id
-                toggleText.text = if (opening) "Replier" else "Dernières vidéos"
-                chevron.animate().rotation(if (opening) -90f else 90f).setDuration(160).start()
-                more.visibility = if (opening) View.VISIBLE else View.GONE
-                if (opening) fill()
-            }
-            box.addView(more)
-            box.addView(toggle, LinearLayout.LayoutParams(-1, -2))
+            channelPreview(box, profile)
             body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(5), dp(1), dp(5)) })
         }
         gap(body)
+    }
+
+    /**
+     * Petit menu dépliant sous une chaîne (résultats de recherche, « J’ai de la chance ») : description, nombre de
+     * vidéos et dernières vidéos et Shorts en miniatures (flux public, sans clé), puis « Voir la chaîne ».
+     */
+    private fun channelPreview(box: LinearLayout, profile: ChannelProfile) {
+        val channel = profile.channel
+        // Petit bouton déplier : charge les dernières vidéos de la chaîne en miniatures.
+        val open = profile.id in expandedChannels
+        val more = column().apply { setPadding(dp(12), 0, dp(12), dp(10)) }
+        val toggle = row().apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(6))
+            background = ripple(Color.TRANSPARENT, 14)
+            isFocusable = true
+            contentDescription = if (open) "Replier" else "Voir les dernières vidéos et Shorts"
+        }
+        val toggleText = label(if (open) "Replier" else "Dernières vidéos et Shorts", 13, accent, true)
+        val chevron = icon(Glyph.CHEVRON, accent).apply { rotation = if (open) -90f else 90f }
+        toggle.addView(toggleText)
+        toggle.addView(chevron, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(4) })
+        fun fill() {
+            more.removeAllViews()
+            if (profile.description.isNotBlank()) more.addView(label(profile.description.trim(), 13, muted).apply {
+                maxLines = 3; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(2), 0, dp(2), dp(8)) })
+            profile.videoCount?.let { more.addView(label(countLabel(it, "vidéo publiée", "vidéos publiées"), 12, muted, true)
+                .apply { setPadding(dp(2), 0, 0, dp(6)) }) }
+            val videos = channelPreviews[profile.id]
+            when {
+                videos == null -> {
+                    more.addView(label("Chargement des vidéos…", 13, muted).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
+                    val catalog = Catalog(library.apiKey)
+                    images.execute {
+                        val found = runCatching { catalog.feed(profile.id).second }.getOrDefault(emptyList())
+                        runOnUiThread {
+                            if (isDestroyed) return@runOnUiThread
+                            channelPreviews[profile.id] = found.take(12)
+                            remember(found)
+                            if (more.isAttachedToWindow && profile.id in expandedChannels) fill()
+                        }
+                    }
+                }
+                videos.isEmpty() -> more.addView(label("Aucune vidéo récente disponible.", 13, muted).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
+                else -> {
+                    val strip = row().apply { gravity = Gravity.TOP }
+                    videos.forEach { video ->
+                        val shortClip = video.explicitShort
+                        val item = column().apply {
+                            background = ripple(Color.TRANSPARENT, 14)
+                            isFocusable = true
+                            contentDescription = video.title
+                            setOnClickListener { watch(video, Screen.SEARCH) }
+                        }
+                        val width = if (shortClip) dp(96) else dp(168)
+                        val height = if (shortClip) dp(150) else dp(94)
+                        item.addView(FrameLayout(this).apply {
+                            background = rounded(surface, 12)
+                            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                            clipToOutline = true
+                            addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
+                            if (shortClip) addView(label("Short", 10, Color.WHITE, true).apply {
+                                background = rounded(0xAA000000.toInt(), 6); setPadding(dp(5), dp(1), dp(5), dp(1))
+                            }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(5), 0, 0, dp(5)) })
+                        }, LinearLayout.LayoutParams(width, height))
+                        item.addView(label(video.title, 12, textColor, true).apply {
+                            maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(2), dp(5), dp(2), 0)
+                        }, LinearLayout.LayoutParams(width, -2))
+                        strip.addView(item, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
+                    }
+                    more.addView(android.widget.HorizontalScrollView(this).apply {
+                        isHorizontalScrollBarEnabled = false; addView(strip) })
+                    more.addView(button("Voir la chaîne", glyph = Glyph.CHEVRON) { openChannel(channel) },
+                        LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                }
+            }
+        }
+        more.visibility = if (open) View.VISIBLE else View.GONE
+        if (open) fill()
+        toggle.setOnClickListener {
+            val opening = profile.id !in expandedChannels
+            if (opening) expandedChannels += profile.id else expandedChannels -= profile.id
+            toggleText.text = if (opening) "Replier" else "Dernières vidéos et Shorts"
+            chevron.animate().rotation(if (opening) -90f else 90f).setDuration(160).start()
+            more.visibility = if (opening) View.VISIBLE else View.GONE
+            if (opening) fill()
+        }
+        box.addView(more)
+        box.addView(toggle, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun searchHero() {
@@ -1717,7 +1734,7 @@ class MainActivity : Activity() {
      * qui s’affichent pendant la frappe (recherches récentes, puis suggestions YouTube).
      */
     private fun searchBar(parent: LinearLayout, hintText: String, value: String, autofocus: Boolean,
-                          submit: (String) -> Unit): EditText {
+                          onCleared: (() -> Unit)? = null, submit: (String) -> Unit): EditText {
         val bar = row().apply {
             background = fieldBackground(30)
             setPadding(dp(16), 0, dp(6), 0)
@@ -1814,6 +1831,8 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) {
                 val term = s?.toString().orEmpty()
                 clear.visibility = if (term.isEmpty()) View.GONE else View.VISIBLE
+                // Champ vidé : on revient à l’accueil de la recherche (« J’ai de la chance », idées).
+                if (term.isEmpty() && value.isNotEmpty()) { suggestHandler.removeCallbacksAndMessages(null); field.post { onCleared?.invoke() }; return }
                 val token = ++suggestToken
                 suggestHandler.removeCallbacksAndMessages(null)
                 if (term.isBlank() || YouTubeLinks.video(term, bare = false) != null) { panel.visibility = View.GONE; return }
@@ -2607,7 +2626,8 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion, detail: String? = null) {
+    private fun suggestionCard(parent: LinearLayout, suggestion: ChannelSuggestion, detail: String? = null,
+                               preview: ChannelProfile? = null) {
         val channel = suggestion.channel
         val box = column().apply {
             setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -2663,6 +2683,8 @@ class MainActivity : Activity() {
             })
         }
         box.addView(actions)
+        // Aperçu dépliant (dernières vidéos et Shorts), comme dans les résultats de recherche.
+        if (preview != null) channelPreview(box, preview)
         parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
