@@ -269,6 +269,7 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(frame)
+        if (savedInstanceState == null) showLaunchArt()
         val localVideo = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
         val awaitingConsent = savedInstanceState?.getBoolean("youtube_consent_pending") == true
         val returningFromInstallPermission = updatePanel.consumePermissionReturn()
@@ -332,6 +333,8 @@ class MainActivity : Activity() {
     }
 
     private fun show(next: Screen, scrollY: Int = 0) {
+        // Ouverture directe d’un autre écran (lien partagé…) : l’image de lancement s’efface sans attendre le fil.
+        if (next != Screen.HOME) hideLaunchArt()
         generation++
         freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
         freshFeedPill = null
@@ -1160,6 +1163,7 @@ class MainActivity : Activity() {
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
     private fun renderFeed(list: LinearLayout, source: List<Video>) {
+        list.post { hideLaunchArt() }
         homeChannelStrip?.let { favouriteStrip(it, home = true) }
         // Les cartes et posts déjà affichés sont détachés puis repris par identifiant (pas reconstruits).
         list.removeAllViews()
@@ -3317,7 +3321,12 @@ class MainActivity : Activity() {
             paintLike(likeButton, likeCaption)
             dislikeNudge(caption, hidden)
             if (hidden) {
-                notice("Noté : moins de Shorts comme celui-ci.", short = true)
+                // Proposition d’aller plus loin : masquer toute la chaîne (bandeau 6 s, au-dessus de la barre du Short).
+                val disliked = current
+                if (YouTubeLinks.isChannelId(disliked.channelId)) actionBanner("Noté : moins de Shorts comme celui-ci.",
+                    "Ou écarte toute la chaîne ${disliked.channel.ifBlank { "" }}".trim() + ".", "Masquer la chaîne", Glyph.CLOSE,
+                    { hideShortChannel(disliked) }, bottom = 96, lifetime = 6_000)
+                else notice("Noté : moins de Shorts comme celui-ci.", short = true)
                 // Comme sur YouTube : on passe au Short suivant.
                 val shown = current.id
                 button.postDelayed({ if (screen == Screen.SHORT_PLAYER && current.id == shown) moveShort(1) }, 600)
@@ -3424,6 +3433,8 @@ class MainActivity : Activity() {
                     confirmSheet(Glyph.LIST, current.label,
                         current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } }, null, cancel = "Fermer")
                 })
+                if (YouTubeLinks.isChannelId(current.channelId)) add(Triple(Glyph.CLOSE,
+                    "Masquer la chaîne ${current.channel.ifBlank { "" }}".trim()) { hideShortChannel(current) })
                 add(Triple(Glyph.LIBRARY, "Garder dans mes Shorts") {
                     library.saveShort(current)
                     shortSession = null
@@ -3725,7 +3736,12 @@ class MainActivity : Activity() {
      * Bandeau en bas d’écran : YouTube limite les lectures depuis ta connexion. La vidéo continue avec le lecteur
      * YouTube ; « Réessayer » relance le lecteur DigTube. Disparaît seul après 10 s, ou en glissant vers le bas.
      */
-    private fun retryBanner(message: String, retry: () -> Unit) {
+    private fun retryBanner(message: String, retry: () -> Unit) =
+        actionBanner(message, "Lecture avec le lecteur YouTube en attendant.", "Réessayer", Glyph.REFRESH, retry)
+
+    /** Bandeau en bas d’écran avec un bouton d’action ; disparaît seul, ou en glissant vers le bas. */
+    private fun actionBanner(message: String, detail: String, actionLabel: String, glyph: Glyph, action: () -> Unit,
+                             bottom: Int = 24, lifetime: Long = 10_000) {
         val root = findViewById<FrameLayout>(android.R.id.content) ?: return
         root.findViewWithTag<View>("retry-banner")?.let(root::removeView)
         val banner = row().apply {
@@ -3738,12 +3754,12 @@ class MainActivity : Activity() {
         }
         val copy = column()
         copy.addView(label(message, 14, textColor, true))
-        copy.addView(label("Lecture avec le lecteur YouTube en attendant.", 12, muted))
+        copy.addView(label(detail, 12, muted))
         banner.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         fun dismiss() {
             banner.animate().translationY(dp(140).toFloat()).alpha(0f).setDuration(200).withEndAction { root.removeView(banner) }.start()
         }
-        banner.addView(button("Réessayer", glyph = Glyph.REFRESH) { dismiss(); retry() },
+        banner.addView(button(actionLabel, glyph = glyph) { dismiss(); action() },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         var downY = 0f
         banner.setOnTouchListener { _, event ->
@@ -3755,10 +3771,10 @@ class MainActivity : Activity() {
             }
             true
         }
-        root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(24)) })
+        root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(bottom)) })
         banner.translationY = dp(140).toFloat()
         banner.animate().translationY(0f).setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
-        banner.postDelayed({ if (banner.isAttachedToWindow) dismiss() }, 10_000)
+        banner.postDelayed({ if (banner.isAttachedToWindow) dismiss() }, lifetime)
     }
 
     /** Enregistre la capture dans le dossier choisi (Réglages › Lecture vidéo) et renvoie son adresse. */
@@ -5566,6 +5582,44 @@ class MainActivity : Activity() {
         if (from == Screen.HOME) homeCards[video.id] = signature to item
     }
 
+    // ---------- Écran de lancement (image de marque plein écran, au démarrage à froid)
+
+    private var launchArt: View? = null
+    private var launchShownAt = 0L
+
+    /**
+     * Après l’écran de démarrage du système (icône sur fond lavande), l’image de marque couvre l’appli avec un
+     * léger zoom, jusqu’au premier affichage du fil (0,8 s au moins, 3 s au plus), puis s’efface en fondu.
+     */
+    private fun showLaunchArt() {
+        val root = findViewById<FrameLayout>(android.R.id.content) ?: return
+        val art = ImageView(this).apply {
+            setImageResource(R.drawable.launch_art)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(0xFFF1E7FC.toInt())
+            isClickable = true
+            contentDescription = "DigTube"
+            elevation = dp(30).toFloat()
+        }
+        root.addView(art, FrameLayout.LayoutParams(-1, -1))
+        launchArt = art
+        launchShownAt = android.os.SystemClock.uptimeMillis()
+        LikeEffect.runFrames(3000, { t -> if (launchArt === art) { art.scaleX = 1f + .04f * t; art.scaleY = art.scaleX } })
+        art.postDelayed({ hideLaunchArt() }, 3000)
+    }
+
+    private fun hideLaunchArt() {
+        val art = launchArt ?: return
+        val wait = 800 - (android.os.SystemClock.uptimeMillis() - launchShownAt)
+        if (wait > 0) { art.postDelayed({ hideLaunchArt() }, wait); return }
+        launchArt = null
+        val scale = art.scaleX
+        LikeEffect.runFrames(if (LikeEffect.animate()) 320 else 1, { t ->
+            art.alpha = 1f - t
+            art.scaleX = scale + .06f * t; art.scaleY = art.scaleX
+        }) { (art.parent as? android.view.ViewGroup)?.removeView(art) }
+    }
+
     /** Jusqu’à la page comprise : ni rognage des enfants, ni rognage aux marges intérieures (vignettes pleine largeur). */
     private fun unclipParents(item: View) {
         item.post {
@@ -6008,28 +6062,54 @@ class MainActivity : Activity() {
                 YouTubeLinks.isChannelId(video.channelId) && library.channels().none { it.id == video.channelId } &&
                     !library.isChannelLiked(video.channelId)
             }) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.CLOSE, "Masquer la chaîne ${video.channel.ifBlank { "" }}".trim()) {
-                val channel = Channel(video.channelId, video.channel.ifBlank { video.channelId })
-                fun hide() {
-                    library.hideChannel(channel)
-                    if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
-                    hiddenIds += channel.id
-                    // Pas de rechargement : les vidéos, Shorts et posts de la chaîne disparaissent sur place.
-                    removeChannelViews(channel.id)
-                    homeChannelStrip?.let { favouriteStrip(it, home = true) }
-                    notice("${channel.name} est masquée. Rétablir : Réglages › Mes recommandations.", short = true)
-                }
-                // Explication montrée une seule fois : ensuite, la chaîne est masquée directement.
-                if (library.hideChannelExplained) hide()
-                else confirmSheet(Glyph.CLOSE, "Masquer ${channel.name} ?",
-                    "Ses vidéos ne seront plus proposées dans ton fil ni dans les suggestions. " +
-                        "Tu pourras la rétablir dans Réglages › Mes recommandations.\n\n" +
-                        "Les prochaines fois, la chaîne sera masquée sans cette question.", "Masquer", danger = true) {
-                    library.hideChannelExplained = true
-                    hide()
-                }
+                askHideChannel(Channel(video.channelId, video.channel.ifBlank { video.channelId }))
             }.takeIf { YouTubeLinks.isChannelId(video.channelId) }))
         }
         return menu
+    }
+
+    /**
+     * Masque une chaîne partout (fil, Shorts, suggestions, posts) : ses vues affichées se désintègrent sur place.
+     * La première fois, une explication est demandée ; ensuite c’est direct. [after] : suite (Short suivant…).
+     */
+    private fun askHideChannel(channel: Channel, after: () -> Unit = {}) {
+        fun hide() {
+            library.hideChannel(channel)
+            if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
+            hiddenIds += channel.id
+            // Pas de rechargement : les vidéos, Shorts et posts de la chaîne disparaissent sur place.
+            removeChannelViews(channel.id)
+            homeChannelStrip?.let { favouriteStrip(it, home = true) }
+            notice("${channel.name} est masquée. Rétablir : Réglages › Mes recommandations.", short = true)
+            after()
+        }
+        // Explication montrée une seule fois : ensuite, la chaîne est masquée directement.
+        if (library.hideChannelExplained) hide()
+        else confirmSheet(Glyph.CLOSE, "Masquer ${channel.name} ?",
+            "Ses vidéos et Shorts ne seront plus proposés dans ton fil, les Shorts ni les suggestions. " +
+                "Tu pourras la rétablir dans Réglages › Mes recommandations.\n\n" +
+                "Les prochaines fois, la chaîne sera masquée sans cette question.", "Masquer", danger = true) {
+            library.hideChannelExplained = true
+            hide()
+        }
+    }
+
+    /** Shorts : masque la chaîne du Short affiché, retire ses Shorts à venir et passe au suivant. */
+    private fun hideShortChannel(video: Video) {
+        if (!YouTubeLinks.isChannelId(video.channelId)) return
+        askHideChannel(Channel(video.channelId, video.channel.ifBlank { video.channelId })) {
+            val id = video.channelId
+            shortPlayerSession?.items?.let { items ->
+                val keep = items.filterIndexed { index, item -> index <= shortIndex || item.channelId != id }
+                items.clear(); items.addAll(keep)
+            }
+            shortPlaylist = shortPlaylist.filterIndexed { index, item -> index <= shortIndex || item.channelId != id }
+            shortSession = null
+            feedCache = null
+            // Short affiché encore de cette chaîne (menu) : on passe au suivant ; sinon (bandeau après « Pas pour moi »,
+            // déjà passé au suivant) on reste.
+            if (screen == Screen.SHORT_PLAYER && shortPlaylist.getOrNull(shortIndex)?.channelId == id) moveShort(1)
+        }
     }
 
     private fun viewsLabel(count: Long): String {
