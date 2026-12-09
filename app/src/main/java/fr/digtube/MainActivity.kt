@@ -734,8 +734,8 @@ class MainActivity : Activity() {
 
     /**
      * Barre « capsule dynamique » (téléphone) : barre flottante arrondie, seul l’onglet actif montre son intitulé,
-     * dans une capsule au dégradé de la marque. Au changement de rubrique, la capsule se rétracte sur l’ancien onglet
-     * et s’étire sur le nouveau (250 ms, horloge réelle), l’icône active rebondit et un léger retour haptique répond.
+     * dans une capsule au dégradé de la marque. Au changement de rubrique, un léger retour haptique répond
+     * (animation d’étirement retirée : pas assez fluide).
      * Onglet Vous connecté : photo de profil, avec un contour dégradé quand il est sélectionné.
      */
     private fun capsuleNavigation(): View {
@@ -757,7 +757,6 @@ class MainActivity : Activity() {
         val activeWeight = 2.3f
         // Onglets à animer : (vue, intitulé, poids de départ, poids d’arrivée).
         val moving = ArrayList<Triple<LinearLayout, TextView, Pair<Float, Float>>>()
-        var bounce: View? = null
         for ((destination, glyph) in tabs) {
             val active = selected == destination
             val wasActive = previous == destination && previous != selected
@@ -809,27 +808,9 @@ class MainActivity : Activity() {
             val end = if (active) activeWeight else 1f
             bar.addView(tab, LinearLayout.LayoutParams(0, dp(52), start).apply { if (tabs.first().first != destination) marginStart = dp(4) })
             if (start != end) moving += Triple(tab, caption, start to end)
-            if (active) bounce = iconView
         }
-        // Étirement / rétraction de la capsule et apparition de l’intitulé.
-        if (moving.isNotEmpty() && LikeEffect.animate()) bar.post {
-            LikeEffect.runFrames(250, { t ->
-                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-                moving.forEach { (tab, caption, weights) ->
-                    (tab.layoutParams as LinearLayout.LayoutParams).weight = weights.first + (weights.second - weights.first) * eased
-                    if (caption.visibility == View.VISIBLE) caption.alpha = eased
-                }
-                bar.requestLayout()
-            })
-        } else moving.forEach { (tab, _, weights) -> (tab.layoutParams as LinearLayout.LayoutParams).weight = weights.second }
-        // Léger rebond de l’icône active.
-        if (previous != null && previous != selected) bounce?.let { icon ->
-            LikeEffect.runFrames(if (LikeEffect.animate()) 360 else 1, { t ->
-                val k = if (t < .45f) 1f - .18f * (t / .45f) else .82f + .18f * kotlin.math.sin((t - .45f) / .55f * Math.PI.toFloat() / 2f) +
-                    .08f * kotlin.math.sin((t - .45f) / .55f * Math.PI.toFloat())
-                icon.scaleX = k; icon.scaleY = k
-            }) { icon.scaleX = 1f; icon.scaleY = 1f }
-        }
+        // Pas d’animation pour l’instant (pas assez fluide) : la capsule prend directement sa place.
+        moving.forEach { (tab, _, weights) -> (tab.layoutParams as LinearLayout.LayoutParams).weight = weights.second }
         return column().apply {
             setPadding(dp(12), dp(6), dp(12), dp(10))
             clipToPadding = false
