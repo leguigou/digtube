@@ -203,6 +203,22 @@ class Recommender(
     fun topInterests(count: Int = 3): List<String> =
         interests.entries.sortedByDescending { it.value }.take(count).map { it.key }
 
+    /**
+     * Mots-clés « J’ai de la chance » : 2 mots tirés au sort parmi tes 30 centres d’intérêt les plus forts, chacun
+     * avec une chance proportionnelle à son poids (un sujet fort sort plus souvent, un sujet plus rare a sa chance).
+     */
+    fun luckyKeywords(random: java.util.Random, count: Int = 2): List<String> {
+        val pool = interests.entries.sortedByDescending { it.value }.take(30).map { it.key to it.value.coerceAtLeast(.05) }
+            .toMutableList()
+        val picked = ArrayList<String>()
+        while (picked.size < count && pool.isNotEmpty()) {
+            var roll = random.nextDouble() * pool.sumOf { it.second }
+            val index = pool.indexOfFirst { roll -= it.second; roll <= 0 }.takeIf { it >= 0 } ?: pool.lastIndex
+            picked += pool.removeAt(index).first
+        }
+        return picked
+    }
+
     fun knows(channelId: String) = channelId in channelLove || channelId in videoLove || channelId in followed ||
         (watchLove[channelId] ?: 0.0) > .2
 

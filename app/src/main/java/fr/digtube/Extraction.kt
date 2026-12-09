@@ -94,6 +94,42 @@ internal object Extraction {
     fun videos(items: List<Any?>): List<Video> = items.filterIsInstance<StreamInfoItem>().mapNotNull(::video)
 
     /**
+     * « J’ai de la chance » : cherche des vidéos sur YouTube (sans clé, sans quota, 2 pages au plus) et regroupe leurs
+     * chaînes, de celle qui revient le plus à celle qui revient le moins. Les chaînes de [exclude] sont écartées.
+     * Chercher des vidéos plutôt que des noms de chaînes donne des créateurs actifs sur le sujet.
+     */
+    fun channelsAbout(query: String, exclude: Set<String>): List<ChannelLead> {
+        init()
+        val service = ServiceList.YouTube
+        val handler = service.searchQHFactory.fromQuery(query, listOf("videos"), "")
+        val items = ArrayList<StreamInfoItem>()
+        runCatching {
+            val info = org.schabi.newpipe.extractor.search.SearchInfo.getInfo(service, handler)
+            items += info.relatedItems.filterIsInstance<StreamInfoItem>()
+            val next = info.nextPage
+            if (items.size < 30 && next != null) runCatching {
+                items += org.schabi.newpipe.extractor.search.SearchInfo.getMoreItems(service, handler, next)
+                    .items.filterIsInstance<StreamInfoItem>()
+            }
+        }.onFailure { YouTubeGuard.report(it) }.getOrThrow()
+        val byChannel = LinkedHashMap<String, MutableList<StreamInfoItem>>()
+        items.forEach { item ->
+            val id = item.uploaderUrl.orEmpty().substringAfter("/channel/", "").substringBefore('/').substringBefore('?')
+            if (!YouTubeLinks.isChannelId(id) || id in exclude || item.isShortFormContent) return@forEach
+            byChannel.getOrPut(id) { mutableListOf() } += item
+        }
+        return byChannel.entries.sortedByDescending { it.value.size }.take(12).map { (id, found) ->
+            val first = found.first()
+            val avatar = runCatching { first.uploaderAvatars.maxByOrNull { it.height }?.url }.getOrNull().orEmpty()
+            val titles = found.map { it.name.orEmpty() }.filter(String::isNotBlank)
+            val example = titles.firstOrNull().orEmpty().take(70)
+            ChannelLead(ChannelProfile(id, first.uploaderName.orEmpty(), avatar = avatar.takeIf { it.startsWith("https://") }.orEmpty()),
+                if (titles.size > 1) "${titles.size} vidéos sur « $query », dont « $example »" else "Vidéo sur « $query » : « $example »",
+                titles)
+        }
+    }
+
+    /**
      * Commentaires publics lus sur youtube.com, sans clé ni quota. [next] : page suivante renvoyée par l’appel précédent
      * (null pour la première). Lève [CommentsDisabled] si la vidéo n’accepte pas les commentaires.
      */
