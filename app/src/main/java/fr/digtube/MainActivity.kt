@@ -2648,7 +2648,11 @@ class MainActivity : Activity() {
             }
         }
         val dismiss = button("Pas pour moi") {
-            applyChoice("Chaîne écartée des suggestions.") { library.dismissChannelSuggestion(channel) }
+            library.dismissChannelSuggestion(channel)
+            // La carte part en poussière, la liste se referme, puis l’écran est redessiné.
+            DustEffect.disintegrate(box, intArrayOf(accent, accentEnd, muted, surface)) {
+                DustEffect.collapse(box) { applyChoice("Chaîne écartée des suggestions.") {} }
+            }
         }
         listOf(subscribe, interested, dismiss).forEachIndexed { index, action ->
             action.textSize = 13f
@@ -5457,7 +5461,7 @@ class MainActivity : Activity() {
             gravity = Gravity.TOP
             setPadding(0, dp(10), 0, dp(2))
         }
-        info.addView(avatar(video.channelId, video.channel, 38), LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+        info.addView(followAvatar(video.channelId, video.channel, 38), LinearLayout.LayoutParams(dp(38), dp(38 + 10)).apply {
             marginEnd = dp(12); topMargin = dp(2)
         })
         val copy = column().apply {
@@ -5666,14 +5670,15 @@ class MainActivity : Activity() {
         if (channelId.isNotBlank()) channelViews[view] = channelId to keepSpace
     }
 
-    /** Retire en fondu toutes les vues affichées d’une chaîne ; dans une grille de Shorts, la case reste vide. */
+    /** Désintègre toutes les vues affichées d’une chaîne ; dans une grille de Shorts, la case reste vide. */
     private fun removeChannelViews(channelId: String) {
         channelViews.entries.filter { it.value.first == channelId }.map { it.key to it.value.second }.forEach { (view, keep) ->
             channelViews.remove(view)
-            view.animate().alpha(0f).setDuration(220).withEndAction {
-                view.visibility = if (keep) View.INVISIBLE else View.GONE
-                view.alpha = 1f
-            }.start()
+            // La carte se désintègre en poussière, puis le fil se referme (une case de grille de Shorts reste vide).
+            DustEffect.disintegrate(view, intArrayOf(accent, accentEnd, muted, surface)) {
+                if (keep) { view.visibility = View.INVISIBLE; view.alpha = 1f }
+                else DustEffect.collapse(view) { view.alpha = 1f }
+            }
         }
     }
 
@@ -6132,6 +6137,72 @@ class MainActivity : Activity() {
             }
         }
         return frame
+    }
+
+    /**
+     * Avatar avec, comme sur TikTok, une pastille « + » en dessous tant que tu ne suis pas la chaîne. Un appui sur
+     * le « + » suit la chaîne : il tourne et devient une coche avec une gerbe de confettis, puis s’efface (sur toutes
+     * les cartes de la chaîne affichées). Le reste de l’avatar ouvre toujours la chaîne.
+     */
+    private fun followAvatar(channelId: String, name: String, size: Int): FrameLayout {
+        val holder = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
+        holder.addView(avatar(channelId, name, size), FrameLayout.LayoutParams(dp(size), dp(size)))
+        if (!YouTubeLinks.isChannelId(channelId) || library.channels().any { it.id == channelId }) return holder
+        val badge = FrameLayout(this).apply {
+            tag = "follow-badge:$channelId"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(heart)
+                setStroke(dp(2), if (night) 0xFF0B0C12.toInt() else Color.WHITE)
+            }
+            elevation = dp(2).toFloat()
+            isFocusable = true
+            contentDescription = "Suivre ${name.ifBlank { "la chaîne" }}"
+        }
+        val glyph = ImageView(this).apply { setImageDrawable(GlyphDrawable(Glyph.PLUS, Color.WHITE, dp(12))) }
+        badge.addView(glyph, FrameLayout.LayoutParams(dp(12), dp(12), Gravity.CENTER))
+        badge.setOnClickListener {
+            if (library.channels().any { it.id == channelId }) return@setOnClickListener
+            library.follow(Channel(channelId, name.ifBlank { channelId }))
+            badge.isClickable = false
+            followBurst(badge, true)
+            notice("Tu suis maintenant ${name.ifBlank { "cette chaîne" }}.", short = true)
+            var swapped = false
+            LikeEffect.runFrames(if (LikeEffect.animate()) 1100 else 1, { t ->
+                when {
+                    // 1. Le « + » tourne d’un quart de tour en gonflant…
+                    t < .3f -> { val k = t / .3f; badge.rotation = 90f * k; badge.scaleX = 1f + .35f * k; badge.scaleY = badge.scaleX }
+                    // 2. …devient une coche sur fond dégradé et revient à sa taille…
+                    t < .6f -> {
+                        if (!swapped) {
+                            swapped = true
+                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, Color.WHITE, dp(12)))
+                            badge.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+                                shape = GradientDrawable.OVAL
+                                setStroke(dp(2), if (night) 0xFF0B0C12.toInt() else Color.WHITE)
+                            }
+                        }
+                        val k = (t - .3f) / .3f
+                        badge.rotation = 90f * (1f - k); badge.scaleX = 1.35f - .35f * k; badge.scaleY = badge.scaleX
+                    }
+                    t < .8f -> Unit
+                    // 3. …puis s’efface.
+                    else -> { val k = (t - .8f) / .2f; badge.alpha = 1f - k; badge.scaleX = 1f - .6f * k; badge.scaleY = badge.scaleX }
+                }
+            }) { removeFollowBadges(channelId) }
+        }
+        holder.addView(badge, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        return holder
+    }
+
+    /** Retire les pastilles « + » d’une chaîne désormais suivie, sur tout l’écran. */
+    private fun removeFollowBadges(channelId: String) {
+        val wanted = "follow-badge:$channelId"
+        fun walk(view: View) {
+            if (view.tag == wanted) { (view.parent as? android.view.ViewGroup)?.removeView(view); return }
+            if (view is android.view.ViewGroup) for (i in view.childCount - 1 downTo 0) walk(view.getChildAt(i))
+        }
+        findViewById<View>(android.R.id.content)?.let(::walk)
     }
 
     // ---------- Navigation vers une chaîne
