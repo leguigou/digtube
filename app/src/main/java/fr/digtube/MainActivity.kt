@@ -1411,6 +1411,7 @@ class MainActivity : Activity() {
         if (!short && currentQuery.isBlank()) searchHero()
         val field = searchBar(body, if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery,
             autofocus = !short && currentQuery.isBlank()) { term -> find(term, short, false) }
+        if (!short && currentQuery.isBlank()) luckyChannels()
         if (!short && currentQuery.isBlank()) searchIdeas(field)
         if (!short && currentQuery.isNotBlank() && channelQuery == currentQuery && channelResults.isNotEmpty()) channelMatches(currentQuery)
         if (!short && library.apiKey.isBlank()) {
@@ -1430,6 +1431,104 @@ class MainActivity : Activity() {
             videos.forEach { card(body, it, Screen.SEARCH) }
         }
         if (currentResults.next != null) body.addView(button("Charger la suite") { find(currentQuery, short, true) })
+    }
+
+    // ---------- « J’ai de la chance » : chaînes que tu ne suis pas, trouvées avec des mots-clés tirés de tes goûts
+
+    private var luckyBusy = false
+    private var luckyKeywords: List<String> = emptyList()
+    private var luckyLeads: List<ChannelLead> = emptyList()
+    private val luckyRandom = java.util.Random()
+
+    /** Chaînes à ne jamais proposer : suivies, aimées, abonnements du compte, masquées ou écartées. */
+    private fun knownChannelIds(): HashSet<String> {
+        val ids = (library.channels() + library.dismissedChannels() + library.hiddenChannels() +
+            account.profile?.subscriptions?.items.orEmpty()).mapTo(HashSet(), Channel::id)
+        ids += library.likedChannels().map(LikedChannel::id)
+        return ids
+    }
+
+    /** Encart de la page Recherche : bouton « J’ai de la chance », mots-clés tirés et chaînes trouvées. */
+    private fun luckyChannels() {
+        val box = column().apply {
+            background = rounded(card, 20)
+            elevation = dp(1).toFloat()
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+        }
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(icon(Glyph.SPARK, accent), LinearLayout.LayoutParams(dp(24), dp(24)))
+        val copy = column().apply { setPadding(dp(10), 0, 0, 0) }
+        copy.addView(label("Chaînes à découvrir", 16, textColor, true))
+        copy.addView(label("Mots-clés tirés au sort dans ce que tu aimes et regardes. Uniquement des chaînes que tu ne suis pas.",
+            13, muted))
+        head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(head)
+        box.addView(button(when {
+            luckyBusy -> "Recherche sur YouTube…"
+            luckyKeywords.isEmpty() -> "J’ai de la chance"
+            else -> "Relancer avec d’autres mots-clés"
+        }, true, Glyph.SPARK) { runLucky() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        if (luckyKeywords.isEmpty()) return
+        body.addView(label("Mots-clés : ${luckyKeywords.joinToString(" · ")}", 13, muted).apply { setPadding(dp(4), dp(10), 0, dp(4)) })
+        val known = knownChannelIds()
+        val leads = luckyLeads.filter { it.profile.id !in known }
+        if (leads.isEmpty()) body.addView(label("Aucune nouvelle chaîne pour ces mots-clés. Relance pour en tirer d’autres.", 14, muted)
+            .apply { setPadding(dp(4), 0, 0, dp(4)) })
+        leads.forEach { lead ->
+            suggestionCard(body, ChannelSuggestion(lead.profile.channel, ChannelSuggestionReason.YOUTUBE), lead.reason)
+            body.addView(View(this), LinearLayout.LayoutParams(-1, dp(8)))
+        }
+    }
+
+    /**
+     * Tire 2 mots-clés, cherche des vidéos sur YouTube en arrière-plan (sans clé ni quota) et garde leurs chaînes
+     * inconnues dont au moins une vidéo correspond à tes goûts. Jusqu’à 3 tirages si un tirage ne donne rien.
+     * Tu peux continuer à naviguer pendant la recherche : une notification courte annonce le résultat.
+     */
+    private fun runLucky() {
+        if (luckyBusy) return
+        val recommender = library.recommender()
+        if (recommender.interests.isEmpty()) {
+            notice("Aime ou regarde quelques vidéos : leurs mots-clés serviront à chercher de nouvelles chaînes.")
+            return
+        }
+        luckyBusy = true
+        val excluded = knownChannelIds()
+        val random = java.util.Random(luckyRandom.nextLong())
+        if (screen == Screen.SEARCH) show(Screen.SEARCH, readingOrigin?.scrollY ?: 0)
+        Thread {
+            var keywords = emptyList<String>()
+            var leads = emptyList<ChannelLead>()
+            var failure: Throwable? = null
+            for (attempt in 0 until 3) {
+                keywords = recommender.luckyKeywords(random)
+                if (keywords.isEmpty()) break
+                val found = runCatching { Extraction.channelsAbout(keywords.joinToString(" "), excluded) }
+                    .onFailure { failure = it }.getOrNull() ?: break
+                leads = found.filter { lead ->
+                    lead.titles.any { title -> recommender.relevant(Video(id = "", title = title, channel = lead.profile.name, channelId = lead.profile.id)) }
+                }
+                if (leads.isNotEmpty()) break
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                luckyBusy = false
+                val error = failure
+                if (error != null && leads.isEmpty()) {
+                    notice(if (YouTubeGuard.isBotCheck(error)) YouTubeGuard.MESSAGE else "Recherche impossible pour le moment. Réessaie dans un instant.")
+                } else {
+                    luckyKeywords = keywords
+                    luckyLeads = leads
+                    leads.forEach { if (it.profile.avatar.isNotBlank()) rememberAvatar(it.profile.id, it.profile.avatar) }
+                    // Elles rejoignent aussi les suggestions de l’onglet Abonnements.
+                    suggestedChannels = (suggestedChannels + leads).distinctBy { it.profile.id }
+                    notice(if (leads.isEmpty()) "Aucune nouvelle chaîne trouvée. Relance pour d’autres mots-clés."
+                        else "${leads.size} chaîne${if (leads.size > 1) "s" else ""} à découvrir (${keywords.joinToString(" · ")}).", short = true)
+                }
+                if (screen == Screen.SEARCH && query.isBlank()) show(Screen.SEARCH, readingOrigin?.scrollY ?: 0)
+            }
+        }.start()
     }
 
     private var channelResults: List<ChannelProfile> = emptyList()
@@ -2528,7 +2627,8 @@ class MainActivity : Activity() {
 
         fun applyChoice(message: String, action: () -> Unit) {
             action()
-            show(Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
+            // Même écran qu’avant (Abonnements ou Recherche « J’ai de la chance »), à la même hauteur.
+            show(if (screen == Screen.SEARCH) Screen.SEARCH else Screen.CHANNELS, readingOrigin?.scrollY ?: 0)
             notice(message, short = true)
         }
 
