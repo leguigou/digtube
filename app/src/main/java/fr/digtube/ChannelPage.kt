@@ -583,23 +583,16 @@ internal class ChannelPage(private val a: MainActivity) {
                     frame.addView(a.image(url).apply {
                         if (fullscreen) scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
                     }, FrameLayout.LayoutParams(-1, -1))
-                    if (images.size > 1) {
+                    // Plein écran : le numéro et « Enregistrer » sont fixes au-dessus des images (voir viewer).
+                    if (images.size > 1 && !fullscreen) {
                         frame.addView(a.label("${index + 1}/${images.size}", 13, Color.WHITE, true).apply {
                             background = a.rounded(0xb30b0c12.toInt(), 14)
                             setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4))
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-                            setMargins(0, 0, a.dp(12), a.dp(if (fullscreen) 32 else 12))
+                            setMargins(0, 0, a.dp(12), a.dp(12))
                         })
                     }
-                    // Plein écran : bouton rond « enregistrer », même style que Fermer, en haut à droite.
-                    // En carte, la disquette est dans la ligne d’actions, à côté de Partager.
-                    if (fullscreen) frame.addView(roundButton(Glyph.SAVE, "Enregistrer l’image ${index + 1}") {
-                        a.pop(it)
-                        a.downloadImage(url, imageName(index))
-                    }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.END).apply {
-                        setMargins(0, a.dp(8), a.dp(12), 0)
-                    })
                     val height = if (fullscreen) scroller.height else tile
                     strip.addView(frame, LinearLayout.LayoutParams(tile, height).apply {
                         if (!fullscreen && index < images.lastIndex) marginEnd = gap
@@ -630,7 +623,23 @@ internal class ChannelPage(private val a: MainActivity) {
     private fun viewer(images: List<String>, index: Int) {
         val dialog = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
-        root.addView(carousel(images, fullscreen = true, start = index), FrameLayout.LayoutParams(-1, -1))
+        val gallery = carousel(images, fullscreen = true, start = index)
+        root.addView(gallery, FrameLayout.LayoutParams(-1, -1))
+        // Fixes en haut, au-dessus des images : numéro au centre, « Enregistrer » à droite (enregistre l’image affichée).
+        if (images.size > 1) {
+            val counter = a.label("${index + 1}/${images.size}", 14, Color.WHITE, true).apply {
+                background = a.rounded(0xb30b0c12.toInt(), 16)
+                setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            root.addView(counter, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = a.dp(18) })
+            gallery.setOnScrollChangeListener { _, _, _, _, _ -> counter.text = "${currentPage(gallery) + 1}/${images.size}" }
+        }
+        root.addView(roundButton(Glyph.SAVE, "Enregistrer l’image affichée") {
+            a.pop(it)
+            val shown = currentPage(gallery)
+            a.downloadImage(images[shown], imageName(shown))
+        }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.END).apply { setMargins(0, a.dp(8), a.dp(12), 0) })
         // Fermer : bouton rond de la même taille et à la même hauteur que « Enregistrer » (en haut à droite).
         root.addView(roundButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() },
             FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(12), a.dp(8), 0, 0) })
