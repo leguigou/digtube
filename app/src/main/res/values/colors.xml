@@ -1,5 +1,6 @@
 <resources>
     <color name="ground">#F6F6FB</color>
+    <color name="splash">#F1E7FC</color>
     <color name="surface">#ECEDF5</color>
     <color name="card">#FFFFFF</color>
     <color name="ink">#14161F</color>

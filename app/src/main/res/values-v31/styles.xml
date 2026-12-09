@@ -1,0 +1,6 @@
+<resources>
+    <!-- Écran de démarrage du système (Android 12 et plus) : fond lavande de l’image de marque, icône de l’appli. -->
+    <style name="AppTheme" parent="AppThemeBase">
+        <item name="android:windowSplashScreenBackground">@color/splash</item>
+    </style>
+</resources>
