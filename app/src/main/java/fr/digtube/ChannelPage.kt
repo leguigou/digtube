@@ -570,26 +570,28 @@ internal class ChannelPage(private val a: MainActivity) {
                             background = a.rounded(0xb30b0c12.toInt(), 14)
                             setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4))
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                        }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                            setMargins(0, a.dp(if (fullscreen) 56 else 12), a.dp(12), 0)
+                        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+                            setMargins(0, 0, a.dp(12), a.dp(if (fullscreen) 32 else 12))
                         })
                     }
-                    // Bouton de téléchargement de cette image, à l’unité.
+                    // Bouton « enregistrer » de cette image : disquette dans un rond aux couleurs de l’app, en haut à droite.
                     frame.addView(FrameLayout(a).apply {
-                        background = android.graphics.drawable.GradientDrawable().apply {
+                        background = android.graphics.drawable.GradientDrawable(
+                            android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(a.accent, a.accentEnd)).apply {
                             shape = android.graphics.drawable.GradientDrawable.OVAL
-                            setColor(0xb30b0c12.toInt())
+                            setStroke(a.dp(2), 0x66ffffff)
                         }
-                        foreground = a.ripple(Color.TRANSPARENT, 22)
+                        elevation = a.dp(6).toFloat()
+                        foreground = a.ripple(Color.TRANSPARENT, 24)
                         isFocusable = true
-                        contentDescription = "Télécharger l’image ${index + 1}"
-                        addView(a.icon(Glyph.DOWNLOAD, Color.WHITE), FrameLayout.LayoutParams(a.dp(22), a.dp(22), Gravity.CENTER))
+                        contentDescription = "Enregistrer l’image ${index + 1}"
+                        addView(a.icon(Glyph.SAVE, Color.WHITE), FrameLayout.LayoutParams(a.dp(24), a.dp(24), Gravity.CENTER))
                         setOnClickListener {
                             a.pop(this)
                             a.downloadImage(url, "DigTube-post-${channel.id.takeLast(6)}-${index + 1}-${System.currentTimeMillis()}")
                         }
-                    }, FrameLayout.LayoutParams(a.dp(44), a.dp(44), Gravity.BOTTOM or Gravity.END).apply {
-                        setMargins(0, 0, a.dp(12), a.dp(if (fullscreen) 32 else 12))
+                    }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.END).apply {
+                        setMargins(0, a.dp(if (fullscreen) 8 else 12), a.dp(12), 0)
                     })
                     val height = if (fullscreen) scroller.height else tile
                     strip.addView(frame, LinearLayout.LayoutParams(tile, height).apply {
@@ -607,8 +609,20 @@ internal class ChannelPage(private val a: MainActivity) {
         val dialog = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
         root.addView(carousel(images, fullscreen = true, start = index), FrameLayout.LayoutParams(-1, -1))
-        root.addView(a.iconButton(Glyph.CLOSE, "Fermer", Color.WHITE) { dialog.dismiss() },
-            FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(8), a.dp(8), 0, 0) })
+        // Fermer : bouton rond de la même taille et à la même hauteur que « Enregistrer » (en haut à droite).
+        root.addView(FrameLayout(a).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0xb30b0c12.toInt())
+                setStroke(a.dp(2), 0x66ffffff)
+            }
+            elevation = a.dp(6).toFloat()
+            foreground = a.ripple(Color.TRANSPARENT, 24)
+            isFocusable = true
+            contentDescription = "Fermer"
+            addView(a.icon(Glyph.CLOSE, Color.WHITE), FrameLayout.LayoutParams(a.dp(24), a.dp(24), Gravity.CENTER))
+            setOnClickListener { dialog.dismiss() }
+        }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(12), a.dp(8), 0, 0) })
         dialog.setContentView(root)
         dialog.show()
     }
