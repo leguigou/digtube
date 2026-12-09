@@ -457,8 +457,8 @@ internal class ChannelPage(private val a: MainActivity) {
                 }, LinearLayout.LayoutParams(-1, -2))
             }
         }
-        if (post.images.isNotEmpty()) {
-            card.addView(carousel(post.images, fullscreen = false), LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12) })
+        val gallery = if (post.images.isEmpty()) null else carousel(post.images, fullscreen = false).also {
+            card.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12) })
         }
         post.videoId?.let { id ->
             val video = Video(id)
@@ -468,18 +468,36 @@ internal class ChannelPage(private val a: MainActivity) {
         if (post.likes.isNotBlank()) stats.addView(stat("👍 ${post.likes}"))
         if (post.comments.isNotBlank()) stats.addView(stat("💬 ${post.comments}"))
         stats.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
+        // Enregistrer l’image affichée (celle du carrousel visible à l’écran), à côté de Partager.
+        if (gallery != null) stats.addView(a.iconButton(Glyph.SAVE, "Enregistrer l’image affichée") {
+            val index = currentPage(gallery)
+            a.downloadImage(post.images[index], imageName(index))
+        })
         stats.addView(a.iconButton(Glyph.SHARE, "Partager le post") { a.shareText(link) })
         card.addView(stats)
         box.addView(card)
         if (divider) box.addView(a.rule())
     }
 
+    /** Image la plus centrée dans le carrousel : celle que tu regardes. */
+    private fun currentPage(gallery: View): Int {
+        val strip = (gallery as? android.view.ViewGroup)?.getChildAt(0) as? android.view.ViewGroup ?: return 0
+        if (strip.childCount == 0) return 0
+        val center = gallery.scrollX + gallery.width / 2
+        return (0 until strip.childCount).minByOrNull { i ->
+            val child = strip.getChildAt(i)
+            kotlin.math.abs((child.left + child.right) / 2 - center)
+        } ?: 0
+    }
+
+    private fun imageName(index: Int) = "DigTube-post-${channel.id.takeLast(6)}-${index + 1}-${System.currentTimeMillis()}"
+
     private fun stat(text: String) = a.label(text, 14, a.textColor, true).apply {
         setPadding(a.dp(4), 0, a.dp(18), 0)
     }
 
     /**
-     * Images défilables une par une, avec le numéro « 1/10 » en haut à droite.
+     * Images défilables une par une, avec le numéro « 1/10 » en bas à droite.
      * En mode carte, la suivante dépasse légèrement pour inviter à faire défiler ; un toucher ouvre le plein écran.
      */
     private fun carousel(images: List<String>, fullscreen: Boolean, start: Int = 0): View {
@@ -574,24 +592,13 @@ internal class ChannelPage(private val a: MainActivity) {
                             setMargins(0, 0, a.dp(12), a.dp(if (fullscreen) 32 else 12))
                         })
                     }
-                    // Bouton « enregistrer » de cette image : disquette dans un rond aux couleurs de l’app, en haut à droite.
-                    frame.addView(FrameLayout(a).apply {
-                        background = android.graphics.drawable.GradientDrawable(
-                            android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(a.accent, a.accentEnd)).apply {
-                            shape = android.graphics.drawable.GradientDrawable.OVAL
-                            setStroke(a.dp(2), 0x66ffffff)
-                        }
-                        elevation = a.dp(6).toFloat()
-                        foreground = a.ripple(Color.TRANSPARENT, 24)
-                        isFocusable = true
-                        contentDescription = "Enregistrer l’image ${index + 1}"
-                        addView(a.icon(Glyph.SAVE, Color.WHITE), FrameLayout.LayoutParams(a.dp(24), a.dp(24), Gravity.CENTER))
-                        setOnClickListener {
-                            a.pop(this)
-                            a.downloadImage(url, "DigTube-post-${channel.id.takeLast(6)}-${index + 1}-${System.currentTimeMillis()}")
-                        }
+                    // Plein écran : bouton rond « enregistrer », même style que Fermer, en haut à droite.
+                    // En carte, la disquette est dans la ligne d’actions, à côté de Partager.
+                    if (fullscreen) frame.addView(roundButton(Glyph.SAVE, "Enregistrer l’image ${index + 1}") {
+                        a.pop(it)
+                        a.downloadImage(url, imageName(index))
                     }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.END).apply {
-                        setMargins(0, a.dp(if (fullscreen) 8 else 12), a.dp(12), 0)
+                        setMargins(0, a.dp(8), a.dp(12), 0)
                     })
                     val height = if (fullscreen) scroller.height else tile
                     strip.addView(frame, LinearLayout.LayoutParams(tile, height).apply {
@@ -604,25 +611,29 @@ internal class ChannelPage(private val a: MainActivity) {
         return scroller
     }
 
+    /** Bouton rond sombre à liseré blanc de la visionneuse (Fermer, Enregistrer). */
+    private fun roundButton(glyph: Glyph, name: String, action: (View) -> Unit) = FrameLayout(a).apply {
+        background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(0xb30b0c12.toInt())
+            setStroke(a.dp(2), 0x66ffffff)
+        }
+        elevation = a.dp(6).toFloat()
+        foreground = a.ripple(Color.TRANSPARENT, 24)
+        isFocusable = true
+        contentDescription = name
+        addView(a.icon(glyph, Color.WHITE), FrameLayout.LayoutParams(a.dp(24), a.dp(24), Gravity.CENTER))
+        setOnClickListener { action(this) }
+    }
+
     /** Visionneuse plein écran sur fond noir, images défilables. */
     private fun viewer(images: List<String>, index: Int) {
         val dialog = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
         root.addView(carousel(images, fullscreen = true, start = index), FrameLayout.LayoutParams(-1, -1))
         // Fermer : bouton rond de la même taille et à la même hauteur que « Enregistrer » (en haut à droite).
-        root.addView(FrameLayout(a).apply {
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(0xb30b0c12.toInt())
-                setStroke(a.dp(2), 0x66ffffff)
-            }
-            elevation = a.dp(6).toFloat()
-            foreground = a.ripple(Color.TRANSPARENT, 24)
-            isFocusable = true
-            contentDescription = "Fermer"
-            addView(a.icon(Glyph.CLOSE, Color.WHITE), FrameLayout.LayoutParams(a.dp(24), a.dp(24), Gravity.CENTER))
-            setOnClickListener { dialog.dismiss() }
-        }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(12), a.dp(8), 0, 0) })
+        root.addView(roundButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() },
+            FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.START).apply { setMargins(a.dp(12), a.dp(8), 0, 0) })
         dialog.setContentView(root)
         dialog.show()
     }
