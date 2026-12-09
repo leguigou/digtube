@@ -5469,13 +5469,18 @@ class MainActivity : Activity() {
             addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             // La raison (« Pour toi »…) tient en fin de ligne d’infos, en couleur, au lieu d’une pastille sur sa propre ligne.
             val meta = android.text.SpannableStringBuilder(metadata(video))
-            if (reason != null) {
+            fun tag(text: String, color: Int) {
                 if (meta.isNotEmpty()) meta.append(" · ")
                 val start = meta.length
-                meta.append("✦ ").append(shortReason(reason))
-                meta.setSpan(android.text.style.ForegroundColorSpan(accent), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                meta.append(text)
+                meta.setSpan(android.text.style.ForegroundColorSpan(color), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                 meta.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, meta.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
+            // Chaîne aimée : étiquette « ♥ Chaîne aimée » (couleur du cœur), puis la raison si elle dit autre chose.
+            val channelLiked = YouTubeLinks.isChannelId(video.channelId) && library.isChannelLiked(video.channelId)
+            if (channelLiked) tag("♥ Chaîne aimée", heart)
+            val short = reason?.let(::shortReason)
+            if (short != null && !(channelLiked && short == "Chaîne aimée")) tag("✦ $short", accent)
             addView(label("", 13, muted).apply {
                 text = meta
                 maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0)
@@ -5719,7 +5724,8 @@ class MainActivity : Activity() {
     /** Étiquette courte d’une recommandation ; la raison complète s’affiche d’un appui sur l’étiquette. */
     private fun shortReason(reason: String): String = when {
         reason == "Découverte" || reason.startsWith("Trouvée") -> "Découverte"
-        reason.startsWith("Chaîne que tu aimes") || reason.startsWith("Tu as aimé") -> "Chaîne aimée"
+        reason.startsWith("Chaîne que tu aimes") -> "Chaîne aimée"
+        reason.startsWith("Tu as aimé") -> "Vidéos aimées"
         reason.startsWith("Chaîne que tu regardes") -> "Tu regardes souvent"
         reason.startsWith("Sujet") -> "Pour toi"
         else -> "Recommandé"
