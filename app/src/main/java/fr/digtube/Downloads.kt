@@ -109,7 +109,8 @@ internal class Downloads(private val a: MainActivity) {
                 if (a.isDestroyed) return@runOnUiThread
                 progress.isIndeterminate = false
                 progress.visibility = View.GONE
-                info.onFailure { status.text = "YouTube n’a pas fourni les flux de cette vidéo (${it.javaClass.simpleName})." }
+                info.onFailure { status.text = if (YouTubeGuard.isBotCheck(it)) YouTubeGuard.MESSAGE
+                    else "YouTube n’a pas fourni les flux de cette vidéo (${it.javaClass.simpleName})." }
                 info.onSuccess { stream ->
                     val choices = choices(stream)
                     if (choices.isEmpty()) { status.text = "Aucun format téléchargeable pour cette vidéo."; return@onSuccess }

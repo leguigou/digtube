@@ -207,7 +207,8 @@ internal class DirectPlayer(
                     if (startAt > 0) exo.seekTo((startAt * 1000).toLong())
                     exo.playWhenReady = true
                     handler.post(ticker)
-                }.onFailure { fail("YouTube n’a pas fourni les flux (${it.javaClass.simpleName}).") }
+                }.onFailure { fail(if (YouTubeGuard.isBotCheck(it)) YouTubeGuard.MESSAGE
+                    else "YouTube n’a pas fourni les flux (${it.javaClass.simpleName}).") }
             }
         }.start()
     }
