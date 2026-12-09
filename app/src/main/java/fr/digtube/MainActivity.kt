@@ -3339,7 +3339,10 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(white) }
             setPadding(dp(2), dp(2), dp(2), dp(2))
         }
-        rail.addView(channelSlot, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(18) })
+        // Avatar avec la pastille « + » dessous tant que la chaîne n’est pas suivie (comme TikTok).
+        val channelHolder = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
+        channelHolder.addView(channelSlot, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        rail.addView(channelHolder, LinearLayout.LayoutParams(dp(48), dp(60)).apply { topMargin = dp(18) })
         val info = column().apply { setPadding(dp(16), dp(4), dp(8), dp(8)) }
         val creator = row()
         val handle = label("", 15, white, true).apply {
@@ -3400,6 +3403,12 @@ class MainActivity : Activity() {
             handle.text = current.channel.ifBlank { "YouTube" }.let { if (it.startsWith("@")) it else "@" + it.replace(" ", "") }
             channelSlot.removeAllViews()
             channelSlot.addView(avatar(id, current.channel, 44), FrameLayout.LayoutParams(-1, -1))
+            for (i in channelHolder.childCount - 1 downTo 0) {
+                if (channelHolder.getChildAt(i) !== channelSlot) channelHolder.removeViewAt(i)
+            }
+            followBadge(id, current.channel, glyphSize = 13, ring = white) { paintChannel() }?.let { badge ->
+                channelHolder.addView(badge, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            }
             val followed = library.channels().any { it.id == id }
             follow.visibility = if (valid) View.VISIBLE else View.GONE
             follow.text = if (followed) "Suivi ✓" else "Suivre"
@@ -6342,20 +6351,32 @@ class MainActivity : Activity() {
     private fun followAvatar(channelId: String, name: String, size: Int): FrameLayout {
         val holder = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
         holder.addView(avatar(channelId, name, size), FrameLayout.LayoutParams(dp(size), dp(size)))
-        if (!YouTubeLinks.isChannelId(channelId) || library.channels().any { it.id == channelId }) return holder
+        followBadge(channelId, name)?.let { badge ->
+            holder.addView(badge, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        }
+        return holder
+    }
+
+    /**
+     * Pastille « + » d’une chaîne pas encore suivie (nulle si elle l’est déjà). Un appui suit la chaîne avec l’effet ;
+     * [onFollowed] est appelé une fois la pastille effacée. [ring] : couleur du liseré (blanc sur une vidéo).
+     */
+    private fun followBadge(channelId: String, name: String, glyphSize: Int = 12, ring: Int = if (night) 0xFF0B0C12.toInt() else Color.WHITE,
+                            onFollowed: () -> Unit = {}): FrameLayout? {
+        if (!YouTubeLinks.isChannelId(channelId) || library.channels().any { it.id == channelId }) return null
         val badge = FrameLayout(this).apply {
             tag = "follow-badge:$channelId"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(heart)
-                setStroke(dp(2), if (night) 0xFF0B0C12.toInt() else Color.WHITE)
+                setStroke(dp(2), ring)
             }
             elevation = dp(2).toFloat()
             isFocusable = true
             contentDescription = "Suivre ${name.ifBlank { "la chaîne" }}"
         }
-        val glyph = ImageView(this).apply { setImageDrawable(GlyphDrawable(Glyph.PLUS, Color.WHITE, dp(12))) }
-        badge.addView(glyph, FrameLayout.LayoutParams(dp(12), dp(12), Gravity.CENTER))
+        val glyph = ImageView(this).apply { setImageDrawable(GlyphDrawable(Glyph.PLUS, Color.WHITE, dp(glyphSize))) }
+        badge.addView(glyph, FrameLayout.LayoutParams(dp(glyphSize), dp(glyphSize), Gravity.CENTER))
         badge.setOnClickListener {
             if (library.channels().any { it.id == channelId }) return@setOnClickListener
             library.follow(Channel(channelId, name.ifBlank { channelId }))
@@ -6371,10 +6392,10 @@ class MainActivity : Activity() {
                     t < .6f -> {
                         if (!swapped) {
                             swapped = true
-                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, Color.WHITE, dp(12)))
+                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, Color.WHITE, dp(glyphSize)))
                             badge.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
                                 shape = GradientDrawable.OVAL
-                                setStroke(dp(2), if (night) 0xFF0B0C12.toInt() else Color.WHITE)
+                                setStroke(dp(2), ring)
                             }
                         }
                         val k = (t - .3f) / .3f
@@ -6384,10 +6405,9 @@ class MainActivity : Activity() {
                     // 3. …puis s’efface.
                     else -> { val k = (t - .8f) / .2f; badge.alpha = 1f - k; badge.scaleX = 1f - .6f * k; badge.scaleY = badge.scaleX }
                 }
-            }) { removeFollowBadges(channelId) }
+            }) { removeFollowBadges(channelId); onFollowed() }
         }
-        holder.addView(badge, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-        return holder
+        return badge
     }
 
     /** Retire les pastilles « + » d’une chaîne désormais suivie, sur tout l’écran. */
