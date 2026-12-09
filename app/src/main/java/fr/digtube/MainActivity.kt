@@ -630,11 +630,12 @@ class MainActivity : Activity() {
             fun lastUpload(id: String) = runCatching { java.time.OffsetDateTime.parse(channelIndex.latest(id)).toInstant().toEpochMilli() }
                 .getOrDefault(0L)
             fun read(id: String) = maxOf(cached[id]?.fetchedAt ?: 0L, attempts[id] ?: 0L)
-            val refresh = owners.filter { force || cached[it.id]?.fresh(now, relaxed = true) != true }
+            // Au plus 3 chaînes relues par chargement, aucune si YouTube vient de demander une vérification.
+            val refresh = if (YouTubeGuard.blocked) emptyList() else owners.filter { force || cached[it.id]?.fresh(now, relaxed = true) != true }
                 .sortedWith(compareByDescending<Channel> { lastUpload(it.id) > read(it.id) }
                     .thenByDescending { if (lastUpload(it.id) > read(it.id)) lastUpload(it.id) else 0L }
                     .thenBy { read(it.id) })
-                .take(6)
+                .take(3)
             runOnUiThread {
                 if (isDestroyed || request != feedPostRequest) return@runOnUiThread
                 val entries = cached.toMutableMap()
@@ -656,7 +657,7 @@ class MainActivity : Activity() {
                             if (isDestroyed || request != feedPostRequest) return@update
                             active--
                             result.getOrNull()?.let { entries[owner.id] = it }
-                            if ((result.exceptionOrNull() as? GoogleHttpFailure)?.status == 429) throttled = true
+                            if ((result.exceptionOrNull() as? GoogleHttpFailure)?.status == 429 || YouTubeGuard.blocked) throttled = true
                             schedule()
                             feedPostsCollecting = active > 0
                             publish()
@@ -775,8 +776,10 @@ class MainActivity : Activity() {
             .sortedByDescending(recommender::channelScore)
     }
 
-    /** Chargement du fil : 6 chaînes à la fois, sur leur propre file (la découverte et le reste n’attendent plus). */
-    private val feedPool = Executors.newFixedThreadPool(6)
+    /** Chargement du fil : 3 chaînes à la fois (ménage youtube.com), sur leur propre file. */
+    private val feedPool = Executors.newFixedThreadPool(3)
+    /** Tour d’actualisation déjà servi par une vérification : un nouveau « tirer pour actualiser » raccourcit le délai. */
+    private var feedRoundChecked = -1
 
     internal val channelIndex by lazy { ChannelIndex(this) }
 
@@ -793,6 +796,10 @@ class MainActivity : Activity() {
     private fun fetchFeed(status: View?, done: (List<Video>) -> Unit) {
         val catalog = Catalog(library.apiKey)
         val all = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
+        // Une chaîne vérifiée il y a moins de 20 min (5 min après un « tirer pour actualiser ») n’est pas redemandée.
+        val manual = refreshRound > 0 && refreshRound != feedRoundChecked
+        feedRoundChecked = refreshRound
+        val recent = (if (manual) 5 else 20) * 60_000L
         val ids = all.take(LIGHT_SOURCES)
         val background = status == null
         val expected = generation
@@ -874,8 +881,10 @@ class MainActivity : Activity() {
         Thread {
             // Chaînes plus suivies ni aimées : retirées de l’index avec leurs vidéos.
             index.retain(all)
-            // 1. Vérification légère de toutes les chaînes, en parallèle.
-            val light = ids.map { id -> id to feedPool.submit<Result<Pair<String, List<Video>>>> { runCatching { catalog.feed(id) } } }
+            // YouTube vient de demander une vérification anti-robot : rien n’est redemandé, le fil vient de l’index.
+            val toCheck = if (YouTubeGuard.blocked) emptyList() else ids.filterNot { index.checkedWithin(it, recent) }
+            // 1. Vérification légère des chaînes, en parallèle.
+            val light = toCheck.map { id -> id to feedPool.submit<Result<Pair<String, List<Video>>>> { runCatching { catalog.feed(id) } } }
                 .map { (id, future) -> id to future.get() }
             val published = HashMap<String, List<Video>>()
             val needs = ArrayList<String>()
@@ -883,8 +892,9 @@ class MainActivity : Activity() {
                 result.onSuccess { (name, videos) ->
                     published[id] = videos
                     if (index.mergeLight(id, name, videos)) needs += id
-                }.onFailure { if (!index.isComplete(id)) needs += id }
+                }.onFailure { if (!index.isComplete(id) && !YouTubeGuard.blocked) needs += id }
             }
+            if (YouTubeGuard.blocked) needs.clear()
             // 2. Chargement complet des chaînes qui ont du nouveau, les plus récentes d’abord.
             val chosen = needs.sortedByDescending(index::latest).take(FULL_SOURCES)
             runOnUiThread {
@@ -2699,7 +2709,10 @@ class MainActivity : Activity() {
                         frame.post {
                             if (direct === shortPlayer && screen == Screen.SHORT_PLAYER) {
                                 directRefused = video.id
-                                notice("$message Retour au lecteur YouTube.", short = true)
+                                if (message == YouTubeGuard.MESSAGE) retryBanner(message) {
+                                    directRefused = null
+                                    watch(video, watchBack, true, startAt)
+                                } else notice("$message Retour au lecteur YouTube.", short = true)
                                 watch(video, watchBack, true, startAt)
                             }
                         }
@@ -2754,7 +2767,8 @@ class MainActivity : Activity() {
                         direct = null
                         viewport.removeView(directPlayer.view)
                         directPlayer.release()
-                        notice("$message Retour au lecteur YouTube.")
+                        if (message == YouTubeGuard.MESSAGE) retryBanner(message) { watch(video, watchBack, false, startAt) }
+                        else notice("$message Retour au lecteur YouTube.")
                         useWebPlayer()
                     }
                 },
@@ -3539,6 +3553,46 @@ class MainActivity : Activity() {
         banner.translationY = dp(120).toFloat()
         banner.animate().translationY(0f).setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         banner.postDelayed({ if (banner.isAttachedToWindow) dismiss() }, 5000)
+    }
+
+    /**
+     * Bandeau en bas d’écran : YouTube limite les lectures depuis ta connexion. La vidéo continue avec le lecteur
+     * YouTube ; « Réessayer » relance le lecteur DigTube. Disparaît seul après 10 s, ou en glissant vers le bas.
+     */
+    private fun retryBanner(message: String, retry: () -> Unit) {
+        val root = findViewById<FrameLayout>(android.R.id.content) ?: return
+        root.findViewWithTag<View>("retry-banner")?.let(root::removeView)
+        val banner = row().apply {
+            tag = "retry-banner"
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(if (night) 0xF0202028.toInt() else 0xF0FFFFFF.toInt(), 18)
+            elevation = dp(10).toFloat()
+            setPadding(dp(16), dp(10), dp(8), dp(10))
+            isClickable = true
+        }
+        val copy = column()
+        copy.addView(label(message, 14, textColor, true))
+        copy.addView(label("Lecture avec le lecteur YouTube en attendant.", 12, muted))
+        banner.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        fun dismiss() {
+            banner.animate().translationY(dp(140).toFloat()).alpha(0f).setDuration(200).withEndAction { root.removeView(banner) }.start()
+        }
+        banner.addView(button("Réessayer", glyph = Glyph.REFRESH) { dismiss(); retry() },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        var downY = 0f
+        banner.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> downY = event.rawY
+                MotionEvent.ACTION_MOVE -> banner.translationY = (event.rawY - downY).coerceAtLeast(0f)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    if (banner.translationY > dp(30)) dismiss() else banner.animate().translationY(0f).setDuration(150).start()
+            }
+            true
+        }
+        root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(24)) })
+        banner.translationY = dp(140).toFloat()
+        banner.animate().translationY(0f).setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        banner.postDelayed({ if (banner.isAttachedToWindow) dismiss() }, 10_000)
     }
 
     /** Enregistre la capture dans le dossier choisi (Réglages › Lecture vidéo) et renvoie son adresse. */

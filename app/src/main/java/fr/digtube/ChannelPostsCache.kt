@@ -13,11 +13,11 @@ internal class ChannelPostsCache(
     private val now: () -> Long = System::currentTimeMillis
 ) {
     data class Entry(val fetchedAt: Long, val posts: List<Post>) {
-        /** [relaxed] : pour l’Accueil, les posts changent rarement, on garde la lecture plus longtemps. */
+        /** [relaxed] : pour l’Accueil, les posts changent rarement, on garde la lecture 6 h. */
         fun fresh(at: Long, relaxed: Boolean = false): Boolean {
             val lifetime = when {
                 posts.isEmpty() -> if (relaxed) 30 * 60_000L else 10 * 60_000L
-                relaxed -> 3 * 60 * 60_000L
+                relaxed -> 6 * 60 * 60_000L
                 else -> 30 * 60_000L
             }
             return at - fetchedAt in 0 until lifetime

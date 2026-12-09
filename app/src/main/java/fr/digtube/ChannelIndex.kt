@@ -98,6 +98,13 @@ internal class ChannelIndex(context: Context) {
 
     @Synchronized fun isComplete(channel: String) = entries[channel]?.complete == true
 
+    /** Chaîne complète, sans nouveauté en attente, vérifiée il y a moins de [millis] : inutile de la redemander. */
+    @Synchronized fun checkedWithin(channel: String, millis: Long): Boolean {
+        ensure()
+        val entry = entries[channel] ?: return false
+        return entry.complete && entry.pending.isEmpty() && System.currentTimeMillis() - entry.checkedAt in 0 until millis
+    }
+
     /** Vidéos prêtes à afficher : celles des chaînes chargées en entier, sans les nouveautés encore en attente. */
     @Synchronized fun ready(): List<Video> {
         ensure()

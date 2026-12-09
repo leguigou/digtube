@@ -42,7 +42,8 @@ internal object Extraction {
             if (System.currentTimeMillis() - at < 40 * 60_000) runCatching { task.get() }.getOrNull()?.let { return it }
         }
         init()
-        return StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id))
+        return runCatching { StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) }
+            .onFailure { YouTubeGuard.report(it) }.getOrThrow()
     }
 
     private val prepared = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, java.util.concurrent.Future<StreamInfo>>>()
@@ -54,8 +55,13 @@ internal object Extraction {
     fun prefetch(ids: List<String>) {
         val now = System.currentTimeMillis()
         prepared.entries.removeIf { now - it.value.first > 40 * 60_000 }
+        // YouTube vient de demander une vérification anti-robot : on ne prépare rien d’avance.
+        if (YouTubeGuard.blocked) return
         ids.filter { !prepared.containsKey(it) }.forEach { id ->
-            prepared[id] = now to preparer.submit(java.util.concurrent.Callable { init(); StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) })
+            prepared[id] = now to preparer.submit(java.util.concurrent.Callable {
+                init()
+                runCatching { StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) }.onFailure { YouTubeGuard.report(it) }.getOrThrow()
+            })
         }
         // Au plus une dizaine en mémoire.
         if (prepared.size > 10) prepared.entries.sortedBy { it.value.first }.take(prepared.size - 10).forEach { prepared.remove(it.key) }
@@ -65,7 +71,7 @@ internal object Extraction {
     fun related(id: String): List<Video> {
         init()
         val extractor = ServiceList.YouTube.getStreamExtractor(watchUrl(id))
-        extractor.fetchPage()
+        runCatching { extractor.fetchPage() }.onFailure { YouTubeGuard.report(it) }.getOrThrow()
         return extractor.relatedItems?.items.orEmpty().filterIsInstance<StreamInfoItem>().mapNotNull(::video)
     }
 
@@ -122,6 +128,7 @@ private object HttpDownloader : Downloader() {
     private const val AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
     override fun execute(request: Request): Response {
+        YouTubeGuard.pace(request.url())
         val connection = URL(request.url()).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000

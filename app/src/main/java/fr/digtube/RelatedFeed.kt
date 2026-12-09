@@ -44,12 +44,18 @@ internal object RelatedFeed {
             .sortedByDescending { random.nextDouble().pow(1.0 / it.weight.coerceAtLeast(.01)) }.take(8)
     }
 
-    /** Appel réseau (jusqu’à 8 pages lues, 3 à la fois) : à lancer hors du fil principal. */
+    /**
+     * Appel réseau : à lancer hors du fil principal. Les graines déjà lues viennent du cache ; au plus 3 pages
+     * nouvelles par actualisation (2 à la fois), aucune si YouTube vient de demander une vérification anti-robot.
+     */
     fun build(library: Library, round: Long, hidden: Set<String>): List<RelatedPick> {
         val random = java.util.Random(round)
-        val picked = seeds(library, random)
+        val drawn = seeds(library, random)
+        val budget = if (YouTubeGuard.blocked) 0 else 3
+        val (known, unknown) = drawn.partition { cached(it.video.id) != null }
+        val picked = known + unknown.take(budget)
         if (picked.isEmpty()) return emptyList()
-        val pool = Executors.newFixedThreadPool(3)
+        val pool = Executors.newFixedThreadPool(2)
         val lists = try {
             pool.invokeAll(picked.map { seed ->
                 Callable { seed to (cached(seed.video.id) ?: runCatching { Extraction.related(seed.video.id) }.getOrDefault(emptyList())
