@@ -112,13 +112,18 @@ internal class FeedPreview(
     fun register(cover: FrameLayout, video: Video, renderProgress: (Double, Double) -> Unit = { _, _ -> },
                  renderControls: (Controls?) -> Unit) {
         if (feed == null) return
-        candidates[cover] = Candidate(video, cover, renderControls, renderProgress)
+        val candidate = Candidate(video, cover, renderControls, renderProgress)
+        candidates[cover] = candidate
+        // Une carte du fil peut être détachée puis reprise telle quelle au rendu suivant : elle redevient candidate.
         cover.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewAttachedToWindow(view: View) {
+                if (feed == null) return
+                candidates[cover] = candidate
+                handler.post { update() }
+            }
 
             override fun onViewDetachedFromWindow(view: View) {
                 candidates.remove(cover)
-                view.removeOnAttachStateChangeListener(this)
                 handler.post { update() }
             }
         })

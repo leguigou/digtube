@@ -92,7 +92,10 @@ class MainActivity : Activity() {
     private val postWorker = Executors.newFixedThreadPool(2)
     private val channelPosts by lazy { ChannelPostsCache(java.io.File(cacheDir, "channel_posts")) }
     private val images = Executors.newFixedThreadPool(3)
-    private val thumbnails = object : android.util.LruCache<String, android.graphics.Bitmap>(28 * 1024 * 1024) {
+    // Images en mémoire vive : 1/6 de la mémoire de l’appli, entre 28 et 96 Mo (les premières cartes du fil n’en sont
+    // plus chassées par les suivantes, ce qui les faisait recharger et clignoter).
+    private val thumbnails = object : android.util.LruCache<String, android.graphics.Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 6).coerceIn(28L * 1024 * 1024, 96L * 1024 * 1024).toInt()) {
         override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount
     }
     private val knownVideos = android.util.LruCache<String, Video>(70)
@@ -470,6 +473,7 @@ class MainActivity : Activity() {
     /** Recharge les données de l’écran et renouvelle les recommandations. */
     private fun refresh(target: Screen) {
         refreshRound++
+        if (target == Screen.HOME) homePostPicks.clear()
         startFeedRotation()
         feedCache = null
         discoveryCache = null
@@ -825,6 +829,7 @@ class MainActivity : Activity() {
         }
         fun publish() {
             val videos = index.ready()
+            android.util.Log.d("DigTubeFeed", "déclencheur : fil chargé (${videos.size} vidéos)")
             feedCache = videos
             videos.forEach { knownVideos.put(it.id, it) }
             done(videos)
@@ -941,6 +946,7 @@ class MainActivity : Activity() {
             freshFeedPill = null
             pendingFreshFeed = null
             if (!keepHead) feedHead = emptyList()
+            android.util.Log.d("DigTubeFeed", "déclencheur : fil frais après le fil gardé (${fresh.size} vidéos, en-tête gardé : $keepHead)")
             feedCache = fresh
             if (screen == Screen.HOME && shelf.isAttachedToWindow) renderFeed(shelf, fresh)
         }
@@ -1043,7 +1049,10 @@ class MainActivity : Activity() {
                 if (isDestroyed || relatedCache?.isEmpty() != true) return@runOnUiThread
                 relatedCache = picks
                 picks.forEach { knownVideos.put(it.video.id, it.video) }
-                if (picks.isNotEmpty() && screen == Screen.HOME && shelf.isAttachedToWindow) feedCache?.let { renderFeed(shelf, it) }
+                if (picks.isNotEmpty() && screen == Screen.HOME && shelf.isAttachedToWindow) feedCache?.let {
+                    android.util.Log.d("DigTubeFeed", "déclencheur : vidéos liées (${picks.size})")
+                    renderFeed(shelf, it)
+                }
             }
         }.start()
     }
@@ -1133,6 +1142,7 @@ class MainActivity : Activity() {
         val catalog = Catalog(library.apiKey)
         task({ catalog.discover(interests).filter(recommender::relevant) }, reportError = false) { found ->
             discoveryCache = found
+            android.util.Log.d("DigTubeFeed", "déclencheur : découverte (${found.size} vidéos)")
             found.forEach { knownVideos.put(it.id, it) }
             feedCache?.let { renderFeed(shelf, it) }
         }
@@ -1151,7 +1161,22 @@ class MainActivity : Activity() {
      */
     private fun renderFeed(list: LinearLayout, source: List<Video>) {
         homeChannelStrip?.let { favouriteStrip(it, home = true) }
+        // Les cartes et posts déjà affichés sont détachés puis repris par identifiant (pas reconstruits).
         list.removeAllViews()
+        homeCardsPrevious = homeCards
+        homeCards = HashMap()
+        homePostBoxesPrevious = homePostBoxes
+        homePostBoxes = HashMap()
+        feedRenders++
+        feedCardsReused = 0
+        feedCardsBuilt = 0
+        // Journal (adb logcat -s DigTubeFeed) : combien de rendus, et combien de cartes reprises ou reconstruites.
+        val render = feedRenders
+        list.post {
+            android.util.Log.d("DigTubeFeed", "rendu #$render : ${source.size} vidéos, cartes reprises $feedCardsReused, " +
+                "reconstruites $feedCardsBuilt, posts reconstruits $homePostBoxesBuilt")
+            homePostBoxesBuilt = 0
+        }
         val recommender = library.recommender()
         val watchedIds = library.watched().map { it.video.id }.toHashSet()
         val seen = feedImpressions
@@ -1217,28 +1242,43 @@ class MainActivity : Activity() {
                 .thenBy { (_, post) -> java.util.Random(post.id.hashCode().toLong() xor layoutSeed).nextDouble() })
             val scroll = readingOrigin
             val top = if (scroll != null && scroll.scrollY > 0) IntArray(2).also(scroll::getLocationInWindow)[1] else null
-            postSlots.forEach { holder ->
-                if (holder.childCount > 0) return@forEach
+            postSlots.forEachIndexed { slotIndex, holder ->
+                if (holder.childCount > 0) return@forEachIndexed
                 // Ne pousse pas le contenu déjà visible quand une chaîne répond après un défilement.
-                if (top != null && holder.isLaidOut && IntArray(2).also(holder::getLocationInWindow)[1] < top) return@forEach
-                val candidate = if (feedPostsCollecting) {
+                if (top != null && holder.isLaidOut && IntArray(2).also(holder::getLocationInWindow)[1] < top) return@forEachIndexed
+                // Post déjà montré à cet emplacement depuis la dernière actualisation : il reste le même.
+                val kept = homePostPicks.getOrNull(slotIndex)?.let { id ->
+                    pool.firstOrNull { (_, post) -> post.id == id && post.id !in shownPostIds }
+                }
+                val candidate = kept ?: if (feedPostsCollecting) {
                     pool.firstOrNull { (owner, post) -> owner.id !in shownPostOwners && post.id !in shownPostIds }
                 } else {
                     pool.firstOrNull { (owner, post) -> owner.id != previousOwner && post.id !in shownPostIds }
                         ?: pool.firstOrNull { (_, post) -> post.id !in shownPostIds }
                 } ?: return
                 val (owner, post) = candidate
+                if (slotIndex < homePostPicks.size) homePostPicks[slotIndex] = post.id
+                else if (slotIndex == homePostPicks.size) homePostPicks += post.id
                 shownPostIds += post.id
                 recentPosts.remove(post.id)
                 recentPosts += post.id
                 while (recentPosts.size > 80) recentPosts.remove(recentPosts.first())
                 shownPostOwners += owner.id
                 previousOwner = owner.id
+                // Même post qu’au rendu précédent : sa carte est reprise (images déjà affichées, pas de saut).
+                homePostBoxesPrevious.remove(post.id)?.let { box ->
+                    (box.parent as? android.view.ViewGroup)?.removeView(box)
+                    holder.addView(box)
+                    homePostBoxes[post.id] = box
+                    return@forEachIndexed
+                }
+                homePostBoxesBuilt++
                 val box = column().apply { background = rounded(card, 20); setPadding(dp(14), 0, dp(14), dp(4)); elevation = dp(1).toFloat() }
                 box.addView(label("Post · ${owner.name}", 12, accent, true).apply { setPadding(0, dp(12), 0, 0) })
                 channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
                 trackChannel(box, owner.id)
                 holder.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
+                homePostBoxes[post.id] = box
             }
         }
         homePostsChanged = ::fillPosts
@@ -5434,6 +5474,20 @@ class MainActivity : Activity() {
 
     internal fun card(list: LinearLayout, video: Video, from: Screen, reason: String? = null) {
         if (from == Screen.HOME && video.channelId in hiddenIds) return
+        // Accueil : la carte du rendu précédent est reprise telle quelle si la vidéo n’a pas changé (images,
+        // avatar et aperçu restent en place, rien ne clignote). Sinon elle est reconstruite.
+        val signature = listOf(video, reason, library.wideVideos)
+        if (from == Screen.HOME) {
+            homeCardsPrevious.remove(video.id)?.takeIf { it.first == signature }?.second?.let { view ->
+                (view.parent as? android.view.ViewGroup)?.removeView(view)
+                list.addView(view)
+                if (library.wideVideos) unclipParents(view)
+                homeCards[video.id] = signature to view
+                feedCardsReused++
+                return
+            }
+            feedCardsBuilt++
+        }
         val item = column()
         trackChannel(item, video.channelId)
         val previews = from == Screen.HOME && feedPreview.attached && !video.explicitShort
@@ -5467,16 +5521,7 @@ class MainActivity : Activity() {
         if (wide) {
             // Les conteneurs entre la carte et la page ne doivent pas rogner le débord.
             item.clipChildren = false
-            item.post {
-                // Jusqu’à la page comprise : ni rognage des enfants, ni rognage aux marges intérieures (padding de 16 dp).
-                var parent = item.parent
-                while (parent is android.view.ViewGroup) {
-                    parent.clipChildren = false
-                    parent.clipToPadding = false
-                    if (parent === body) break
-                    parent = parent.parent
-                }
-            }
+            unclipParents(item)
         }
         if (previews) previewControls(cover, video)
         val info = row().apply {
@@ -5518,7 +5563,33 @@ class MainActivity : Activity() {
         info.addView(videoMenu(video, item))
         item.addView(info)
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
+        if (from == Screen.HOME) homeCards[video.id] = signature to item
     }
+
+    /** Jusqu’à la page comprise : ni rognage des enfants, ni rognage aux marges intérieures (vignettes pleine largeur). */
+    private fun unclipParents(item: View) {
+        item.post {
+            var parent = item.parent
+            while (parent is android.view.ViewGroup) {
+                parent.clipChildren = false
+                parent.clipToPadding = false
+                if (parent === body) break
+                parent = parent.parent
+            }
+        }
+    }
+
+    /** Cartes de l’accueil par vidéo (rendu en cours / rendu précédent), avec ce qui les a produites. */
+    private var homeCards = HashMap<String, Pair<List<Any?>, View>>()
+    private var homeCardsPrevious = HashMap<String, Pair<List<Any?>, View>>()
+    /** Posts de l’accueil par identifiant (rendu en cours / précédent) et post choisi pour chaque emplacement. */
+    private var homePostBoxes = HashMap<String, View>()
+    private var homePostBoxesPrevious = HashMap<String, View>()
+    private val homePostPicks = ArrayList<String>()
+    private var feedRenders = 0
+    private var homePostBoxesBuilt = 0
+    private var feedCardsReused = 0
+    private var feedCardsBuilt = 0
 
     /** Son et sous-titres de l’aperçu, en surimpression en haut à droite de la vidéo (pas de ligne en plus). */
     private fun previewControls(cover: FrameLayout, video: Video) {
@@ -6005,8 +6076,20 @@ class MainActivity : Activity() {
     internal fun thumbnail(video: Video, onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val url = video.thumbnail.takeIf { it.startsWith("https://") }
             ?: "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
-        return image(url, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap)
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        // L’adresse de la miniature d’une même vidéo peut changer d’une source à l’autre (flux public, API, page
+        // YouTube) : l’image déjà affichée pour cette vidéo sert de remplaçant, la nouvelle la remplace sans fondu.
+        if (thumbnails.get(url) == null) lastThumbs.get(video.id)?.let(thumbnails::get)?.let(image::setImageBitmap)
+        lastThumbs.put(video.id, url)
+        loadImage(url, image, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap)
+        return image
     }
+
+    /** Dernière adresse de miniature affichée pour chaque vidéo. */
+    private val lastThumbs = android.util.LruCache<String, String>(400)
 
     internal fun image(url: String, kind: ImageKind = ImageKind.of(url), onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val image = ImageView(this).apply {
@@ -6035,9 +6118,13 @@ class MainActivity : Activity() {
                 thumbnails.put(url, bitmap)
                 runOnUiThread {
                     if (!isDestroyed) {
+                        // Fondu seulement si la case était vide : une image qui en remplace une autre ne clignote pas.
+                        val replacing = image.drawable != null
                         image.setImageBitmap(bitmap)
-                        image.alpha = 0f
-                        image.animate().alpha(1f).setDuration(180).start()
+                        if (!replacing) {
+                            image.alpha = 0f
+                            image.animate().alpha(1f).setDuration(180).start()
+                        }
                         onBitmap?.invoke(bitmap)
                     }
                 }
