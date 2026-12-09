@@ -721,8 +721,125 @@ class MainActivity : Activity() {
         currentRail = next
     }
 
+    /** Onglet actif au dernier dessin de la barre : la capsule part de là pour s’étirer vers le nouvel onglet. */
+    private var lastNavTab: Screen? = null
+
+    private fun navSelection(): Screen = when (screen) {
+        Screen.WATCH, Screen.SHORT_PLAYER -> if (watchBack == Screen.CHANNEL) channelBack else watchBack
+        Screen.CHANNEL -> channelBack
+        Screen.SETTINGS, Screen.STUDIO, Screen.HISTORY -> Screen.LIBRARY
+        Screen.SEARCH -> Screen.HOME
+        else -> screen
+    }
+
+    /**
+     * Barre « capsule dynamique » (téléphone) : barre flottante arrondie, seul l’onglet actif montre son intitulé,
+     * dans une capsule au dégradé de la marque. Au changement de rubrique, la capsule se rétracte sur l’ancien onglet
+     * et s’étire sur le nouveau (250 ms, horloge réelle), l’icône active rebondit et un léger retour haptique répond.
+     * Onglet Vous connecté : photo de profil, avec un contour dégradé quand il est sélectionné.
+     */
+    private fun capsuleNavigation(): View {
+        val selected = navSelection()
+        val previous = lastNavTab
+        lastNavTab = selected
+        val tabs = listOf(Screen.HOME to Glyph.HOME, Screen.SHORTS to Glyph.SHORTS,
+            Screen.CHANNELS to Glyph.CHANNELS, Screen.LIBRARY to Glyph.LIBRARY)
+        val bar = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(card)
+                cornerRadius = dp(34).toFloat()
+                setStroke(dp(1), line)
+            }
+            elevation = dp(6).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        val activeWeight = 2.3f
+        // Onglets à animer : (vue, intitulé, poids de départ, poids d’arrivée).
+        val moving = ArrayList<Triple<LinearLayout, TextView, Pair<Float, Float>>>()
+        var bounce: View? = null
+        for ((destination, glyph) in tabs) {
+            val active = selected == destination
+            val wasActive = previous == destination && previous != selected
+            val me = if (destination == Screen.LIBRARY) account.profile?.channels?.firstOrNull() else null
+            val tab = row().apply {
+                gravity = Gravity.CENTER
+                minimumHeight = dp(52)
+                contentDescription = destination.title
+                isSelected = active
+                isFocusable = true
+                // Capsule : dégradé de la marque ; pour l’avatar sélectionné, fond doux (le contour porte le dégradé).
+                background = if (active) (if (me != null) GradientDrawable().apply {
+                    setColor(accentSurface); cornerRadius = dp(26).toFloat()
+                } else GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
+                    cornerRadius = dp(26).toFloat()
+                }) else ripple(Color.TRANSPARENT, 26)
+                setOnClickListener {
+                    if (screen != destination) {
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        show(destination)
+                    }
+                }
+            }
+            val iconInk = if (active && me == null) Color.WHITE else muted
+            val iconView: View = if (me != null) FrameLayout(this).apply {
+                // Photo de profil, entourée d’un anneau au dégradé de la marque quand l’onglet est actif.
+                background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd))
+                    .apply { shape = GradientDrawable.OVAL } else null
+                setPadding(dp(2), dp(2), dp(2), dp(2))
+                addView(avatar(me.id, me.name, 28, clickable = false), FrameLayout.LayoutParams(-1, -1))
+            } else FrameLayout(this).apply {
+                addView(icon(glyph, iconInk), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+                // Petite étincelle du logo sur l’icône active.
+                if (active) addView(icon(Glyph.SPARK, Color.WHITE).apply { alpha = .9f },
+                    FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply { setMargins(0, -dp(3), -dp(4), 0) })
+                clipChildren = false
+            }
+            val iconSize = if (me != null) 32 else 26
+            tab.addView(iconView, LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)))
+            val caption = label(destination.title, 14, if (me != null) accent else Color.WHITE, true).apply {
+                maxLines = 1
+                setPadding(dp(8), 0, dp(2), 0)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = if (active) View.VISIBLE else View.GONE
+            }
+            tab.addView(caption)
+            val start = when { active && previous != null && previous != selected -> 1f; wasActive -> activeWeight; active -> activeWeight; else -> 1f }
+            val end = if (active) activeWeight else 1f
+            bar.addView(tab, LinearLayout.LayoutParams(0, dp(52), start).apply { if (tabs.first().first != destination) marginStart = dp(4) })
+            if (start != end) moving += Triple(tab, caption, start to end)
+            if (active) bounce = iconView
+        }
+        // Étirement / rétraction de la capsule et apparition de l’intitulé.
+        if (moving.isNotEmpty() && LikeEffect.animate()) bar.post {
+            LikeEffect.runFrames(250, { t ->
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                moving.forEach { (tab, caption, weights) ->
+                    (tab.layoutParams as LinearLayout.LayoutParams).weight = weights.first + (weights.second - weights.first) * eased
+                    if (caption.visibility == View.VISIBLE) caption.alpha = eased
+                }
+                bar.requestLayout()
+            })
+        } else moving.forEach { (tab, _, weights) -> (tab.layoutParams as LinearLayout.LayoutParams).weight = weights.second }
+        // Léger rebond de l’icône active.
+        if (previous != null && previous != selected) bounce?.let { icon ->
+            LikeEffect.runFrames(if (LikeEffect.animate()) 360 else 1, { t ->
+                val k = if (t < .45f) 1f - .18f * (t / .45f) else .82f + .18f * kotlin.math.sin((t - .45f) / .55f * Math.PI.toFloat() / 2f) +
+                    .08f * kotlin.math.sin((t - .45f) / .55f * Math.PI.toFloat())
+                icon.scaleX = k; icon.scaleY = k
+            }) { icon.scaleX = 1f; icon.scaleY = 1f }
+        }
+        return column().apply {
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+            clipToPadding = false
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
     private fun navigation(): View {
         val compact = resources.configuration.screenWidthDp < 600
+        if (compact) return capsuleNavigation()
         val nav = if (compact) row() else column()
         nav.setBackgroundColor(card)
         nav.setPadding(dp(4), dp(4), dp(4), dp(4))
