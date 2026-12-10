@@ -773,6 +773,7 @@ class MainActivity : Activity() {
     private var capsuleTabs: List<CapsuleTab> = emptyList()
     /** Compte dont l’avatar est dans la barre (null : icône) ; un autre compte reconstruit la barre. */
     private var capsuleAccount: String? = null
+    private var capsuleAvatarRetry = 0L
 
     /**
      * Barre « capsule dynamique » (téléphone) : barre flottante arrondie, seul l’onglet actif montre son intitulé,
@@ -853,6 +854,22 @@ class MainActivity : Activity() {
         return holder
     }
 
+    /**
+     * La barre étant gardée, sa photo de profil ne se recharge plus en la reconstruisant : si elle manque encore
+     * (adresse apprise depuis, ou première lecture ratée), on la reprend ici, au plus une fois par minute.
+     */
+    private fun refreshCapsuleAvatar(ring: FrameLayout) {
+        val id = capsuleAccount ?: return
+        val picture = ((ring.getChildAt(0) as? FrameLayout)?.getChildAt(1) as? ImageView) ?: return
+        if (picture.drawable != null) return
+        avatarUrls[id]?.let { loadImage(it, picture, ImageKind.AVATARS); return }
+        val now = System.currentTimeMillis()
+        if (now - capsuleAvatarRetry < 60_000) return
+        capsuleAvatarRetry = now
+        avatarTried.remove(id)
+        avatarUrl(id) { url -> loadImage(url, picture, ImageKind.AVATARS) }
+    }
+
     /** Met l’onglet actif en capsule dégradée (intitulé, icône blanche, étincelle, anneau blanc de l’avatar). */
     private fun updateCapsule() {
         val selected = navSelection()
@@ -863,6 +880,7 @@ class MainActivity : Activity() {
                 .apply { cornerRadius = dp(26).toFloat() } else ripple(Color.TRANSPARENT, 26)
             part.icon?.setImageDrawable(GlyphDrawable(part.glyph, if (active) Color.WHITE else muted, dp(24)))
             part.sparkle?.visibility = if (active) View.VISIBLE else View.GONE
+            part.ring?.let(::refreshCapsuleAvatar)
             part.ring?.background = if (active) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) } else null
             part.caption.visibility = if (active) View.VISIBLE else View.GONE
             (part.tab.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (active) 2.3f else 1f; part.tab.layoutParams = it }
@@ -2141,10 +2159,15 @@ class MainActivity : Activity() {
         val status = column().also(body::addView)
         var displayed = 0
         val columns = if (resources.configuration.screenWidthDp >= 720) 4 else 2
+        // Grille au fur et à mesure : 24 Shorts d’abord (plus ce qui a déjà été regardé), 24 de plus en approchant du bas.
+        // Les Shorts déjà reçus mais pas encore affichés ne créent aucune vue : la page reste légère.
+        val page = 12 * columns
+        var budget = maxOf(page, (shortsTabResume + 1 + columns * 2) / columns * columns)
         fun render() {
             // Seulement des rangées complètes tant que la suite peut arriver : le reste attend le lot suivant (plus de trou).
-            val waiting = session.items.drop(displayed)
-            val complete = session.failure == null && (session.loading || session.hasMore)
+            val hidden = session.items.size > budget
+            val waiting = session.items.take(budget).drop(displayed)
+            val complete = hidden || session.failure == null && (session.loading || session.hasMore)
             val next = if (complete) waiting.take(waiting.size / columns * columns) else waiting
             val offset = displayed
             displayed += next.size
@@ -2158,6 +2181,7 @@ class MainActivity : Activity() {
             }
             status.removeAllViews()
             when {
+                hidden -> Unit
                 session.loading -> status.addView(label("Recherche de Shorts…", 14, muted))
                 session.failure != null -> {
                     val limited = (session.failure as? GoogleHttpFailure)?.status == 429
@@ -2170,7 +2194,14 @@ class MainActivity : Activity() {
             }
         }
         shortSessionChanged = ::render
-        onNearBottom = { if (shortQuery.isBlank()) loadShortPage(session, preferBuffered = true) }
+        onNearBottom = {
+            if (shortQuery.isBlank()) {
+                if (session.items.size > budget) {
+                    budget += page
+                    render()
+                } else loadShortPage(session, preferBuffered = true)
+            }
+        }
         render()
         body.addView(button("Ajouter un lien Shorts", true) { openLink(true) })
         gap(body)
