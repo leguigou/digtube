@@ -1,0 +1,277 @@
+package fr.digtube
+
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.annotation.OptIn
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.ui.PlayerView
+
+/** Petit cache de prévisualisations autour de la pause. La capture PNG attend la surface originale. */
+@OptIn(UnstableApi::class)
+internal class PausedFrames(private val exo: ExoPlayer, private val view: PlayerView) {
+    private data class Seek(val ms: Long, val originUs: Long, val direction: Int, val refinement: Int = 0,
+                            val speculative: Boolean = false)
+
+    private val times = FrameTimes()
+    private val main = Handler(Looper.getMainLooper())
+    private val bitmaps = LinkedHashMap<Long, Bitmap>(8, .75f, true)
+    private var overlay: ImageView? = null
+    private var selectedUs = -1L
+    private var settledUs = -1L
+    @Volatile private var seek: Seek? = null
+    private var queuedSteps = 0
+    private var waiter: ((Boolean) -> Unit)? = null
+    private var closed = false
+    private var allowWarm = true
+    var revision = 0L
+        private set
+    val selectedPosition: Double? get() = selectedUs.takeIf { it >= 0 }?.div(1_000_000.0)
+
+    fun step(count: Int) {
+        if (closed || count == 0) return
+        revision++
+        allowWarm = true
+        main.removeCallbacks(warmNeighbor)
+        cancelWaiter()
+        if (exo.playWhenReady) exo.pause()
+        queuedSteps = (queuedSteps + count).coerceIn(-24, 24)
+        drainSteps()
+    }
+
+    private fun drainSteps() {
+        while (seek == null && queuedSteps != 0) {
+            val direction = queuedSteps.compareTo(0)
+            queuedSteps -= direction
+            move(direction)
+        }
+    }
+
+    private fun move(direction: Int) {
+        val origin = selectedUs.takeIf { it >= 0 } ?: times.latest.takeIf { it >= 0 } ?: return
+        val rate = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
+        val interval = (1_000_000.0 / rate).toLong().coerceAtLeast(1)
+        val nearby = if (direction > 0) {
+            bitmaps.keys.filter { it > origin && it - origin <= interval * 3 / 2 }.minOrNull()
+        } else {
+            times.previous(origin, interval)
+        }
+        if (nearby != null && bitmaps.containsKey(nearby) && showCached(nearby)) {
+            selectedUs = nearby
+            return
+        }
+        val ms = if (direction > 0) times.afterMs(origin)
+            else times.atMs(nearby ?: (origin - interval))
+        if ((direction > 0 && exo.duration > 0 && ms >= exo.duration) || (direction < 0 && origin == 0L)) return
+        seekTo(Seek(ms, origin, direction))
+    }
+
+    private fun seekTo(request: Seek) {
+        seek = request
+        if (!request.speculative && request.direction != 0) {
+            android.util.Log.d("DigTubePlayback", "Frame seek direction=${request.direction} from_us=${request.originUs} target_ms=${request.ms}")
+        }
+        exo.setSeekParameters(SeekParameters.EXACT)
+        exo.seekTo(request.ms)
+        main.removeCallbacks(timeout)
+        main.postDelayed(timeout, 2_500)
+    }
+
+    fun seekPosition(ms: Long) {
+        clearSelection()
+        if (!exo.playWhenReady && (exo.duration <= 0 || ms < exo.duration)) {
+            seekTo(Seek(ms, -1, 0))
+        } else {
+            exo.setSeekParameters(SeekParameters.EXACT)
+            exo.seekTo(ms)
+        }
+    }
+
+    // Certains seeks dans le tampon redonnent un horodatage sans nouveau onRenderedFirstFrame.
+    fun observeFrame(us: Long, releaseTimeNs: Long) {
+        times.observe(us)
+        val request = seek ?: return
+        val releaseDelay = ((releaseTimeNs - System.nanoTime()) / 1_000_000).coerceIn(0, 250)
+        main.postDelayed({ settle(request, us, firstAfterSeek = false) }, releaseDelay + 34)
+    }
+
+    fun frameRendered() {
+        val request = seek ?: return
+        val us = times.latest.takeIf { it >= 0 } ?: return
+        main.postDelayed({ settle(request, us, firstAfterSeek = true) }, 34)
+    }
+
+    private fun settle(request: Seek, us: Long, firstAfterSeek: Boolean) {
+        if (closed || seek !== request || us < 0) return
+        if (request.direction == 0 && request.originUs >= 0 && kotlin.math.abs(us - request.originUs) > 1_000) return
+        if (request.direction >= 0 && us + 1_000 < request.ms * 1_000) return
+        if (request.direction > 0 && us <= request.originUs) return
+        if (request.direction < 0 && us >= request.originUs) {
+            if (firstAfterSeek && request.ms > 0 && request.refinement < 3) {
+                val span = maxOf(16L, request.originUs / 1_000 - request.ms)
+                seekTo(request.copy(ms = (request.ms - span).coerceAtLeast(0), refinement = request.refinement + 1))
+            }
+            return
+        }
+        main.removeCallbacks(timeout)
+        seek = null
+        settledUs = us
+        if (!request.speculative && request.direction != 0) {
+            android.util.Log.d("DigTubePlayback", "Frame displayed pts_us=$us")
+        }
+        if (!request.speculative || queuedSteps > 0) {
+            if (request.speculative) queuedSteps--
+            selectedUs = us
+            hideCached()
+        }
+        snapshot(us, prepareNeighbor = !request.speculative && request.direction != 0)
+        drainSteps()
+        if (seek == null) completeWaiter()
+    }
+
+    fun paused() {
+        if (closed || seek != null || selectedUs >= 0) return
+        allowWarm = true
+        val us = times.latest.takeIf { it >= 0 } ?: return
+        settledUs = us
+        main.postDelayed({
+            if (!closed && seek == null && !exo.playWhenReady && times.latest == us) snapshot(us, prepareNeighbor = true)
+        }, 34)
+    }
+
+    fun whenSettled(done: (Boolean) -> Unit) {
+        allowWarm = false
+        main.removeCallbacks(warmNeighbor)
+        cancelWaiter()
+        waiter = done
+        if (seek?.speculative == true && selectedUs >= 0) {
+            seekTo(Seek(times.atMs(selectedUs), selectedUs, 0))
+            return
+        }
+        if (seek == null) completeWaiter()
+    }
+
+    private fun completeWaiter() {
+        if (waiter == null) return
+        if (selectedUs >= 0 && selectedUs != settledUs) {
+            seekTo(Seek(times.atMs(selectedUs), selectedUs, 0))
+            return
+        }
+        val action = waiter
+        waiter = null
+        action?.invoke(!closed)
+    }
+
+    fun clearSelection() {
+        revision++
+        queuedSteps = 0
+        seek = null
+        selectedUs = -1
+        settledUs = -1
+        main.removeCallbacks(warmNeighbor)
+        main.removeCallbacks(timeout)
+        hideCached()
+        cancelWaiter()
+    }
+
+    private val timeout = Runnable {
+        if (seek?.speculative == false) android.util.Log.d("DigTubePlayback", "Frame seek timed out")
+        val speculative = seek?.speculative == true
+        seek = null
+        queuedSteps = 0
+        settledUs = -1
+        if (!speculative) {
+            selectedUs = -1
+            hideCached()
+        }
+        cancelWaiter()
+    }
+
+    private val warmNeighbor = Runnable {
+        if (closed || !allowWarm || !view.hasWindowFocus() || exo.playWhenReady ||
+            seek != null || waiter != null || queuedSteps != 0) return@Runnable
+        val us = selectedUs.takeIf { it >= 0 } ?: settledUs
+        if (us < 0 || us != settledUs || exo.playbackState != Player.STATE_READY) return@Runnable
+        val nextMs = times.afterMs(us)
+        if (exo.duration <= nextMs || exo.bufferedPosition - nextMs < 350) return@Runnable
+        val interval = (1_000_000.0 / (exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f)).toLong()
+        if (bitmaps.keys.any { it > us && it - us <= interval * 3 / 2 } || !showCached(us)) return@Runnable
+        selectedUs = us
+        revision++
+        seekTo(Seek(nextMs, us, 1, speculative = true))
+    }
+
+    private fun cancelWaiter() {
+        val action = waiter
+        waiter = null
+        action?.invoke(false)
+    }
+
+    private fun showCached(us: Long): Boolean {
+        val picture = bitmaps[us] ?: return false
+        val surface = view.videoSurfaceView ?: return false
+        val host = surface.parent as? FrameLayout ?: return false
+        val still = overlay ?: ImageView(view.context).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            host.addView(this, host.indexOfChild(surface) + 1, FrameLayout.LayoutParams(-1, -1))
+            this@PausedFrames.overlay = this
+        }
+        still.setImageBitmap(picture)
+        still.visibility = View.VISIBLE
+        return true
+    }
+
+    private fun hideCached() {
+        overlay?.visibility = View.GONE
+        overlay?.setImageDrawable(null)
+    }
+
+    private fun snapshot(us: Long, prepareNeighbor: Boolean = false) {
+        if (exo.playWhenReady) return
+        fun scheduleNeighbor() {
+            if (prepareNeighbor && allowWarm && seek == null && waiter == null && queuedSteps == 0) {
+                main.removeCallbacks(warmNeighbor)
+                main.postDelayed(warmNeighbor, 180)
+            }
+        }
+        if (us in bitmaps) {
+            scheduleNeighbor()
+            return
+        }
+        val surface = view.videoSurfaceView as? SurfaceView ?: return
+        val longest = maxOf(surface.width, surface.height)
+        if (longest <= 0 || !surface.holder.surface.isValid) return
+        val scale = minOf(1.0, 960.0 / longest)
+        val token = revision
+        val bitmap = Bitmap.createBitmap((surface.width * scale).toInt().coerceAtLeast(1),
+            (surface.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        runCatching {
+            PixelCopy.request(surface, bitmap, { result ->
+                if (!closed && result == PixelCopy.SUCCESS && revision == token && times.latest == us && !exo.playWhenReady) {
+                    if (bitmaps.putIfAbsent(us, bitmap) != null) bitmap.recycle()
+                    if (bitmaps.size > 6) {
+                        val evict = bitmaps.keys.firstOrNull { it != selectedUs }
+                        if (evict != null) bitmaps.remove(evict)?.recycle()
+                    }
+                    scheduleNeighbor()
+                } else bitmap.recycle()
+            }, main)
+        }.onFailure { bitmap.recycle() }
+    }
+
+    fun close() {
+        closed = true
+        clearSelection()
+        bitmaps.values.forEach(Bitmap::recycle)
+        bitmaps.clear()
+    }
+}

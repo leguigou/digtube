@@ -3081,7 +3081,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private var shortPreload: ShortPreload? = null
+
+    private fun prepareNextShort(current: Video, playing: DirectPlayer) {
+        if (!inForeground || screen != Screen.SHORT_PLAYER || direct !== playing || !playing.canPreloadNext) return
+        val queue = shortPlayerSession?.items ?: shortPlaylist
+        queue.getOrNull(shortIndex + 1)?.id?.takeIf { it != current.id && YouTubeLinks.isVideoId(it) }
+            ?.let { shortPreload?.prepare(it, library.directQuality) }
+    }
+
     internal fun watch(video: Video, from: Screen, short: Boolean = false, startAt: Double = 0.0) {
+        val selectedAt = android.os.SystemClock.elapsedRealtime()
         if (!short && video.explicitShort) {
             val playlist = (listOf(video) + savedShorts(feedCache.orEmpty())).distinctBy(Video::id)
             openShorts(playlist, 0, from)
@@ -3096,6 +3106,8 @@ class MainActivity : Activity() {
         val pageUrl = playerUrl(video.id, startAt = startAt)
         if (short) {
             if (library.directPlayback && directRefused != video.id) {
+                val preload = shortPreload ?: ShortPreload(applicationContext).also { shortPreload = it }
+                val staged = preload.take(video.id, library.directQuality, fromStart = startAt <= 0.0)
                 lateinit var shortPlayer: DirectPlayer
                 shortPlayer = DirectPlayer(this, video, startAt, library.directQuality,
                     onFailure = { message ->
@@ -3115,17 +3127,16 @@ class MainActivity : Activity() {
                             playerPaused = !signal.startsWith("PLAYING")
                             if (inForeground || isInPictureInPictureMode) acceptPlayback(signal)
                             shortTick?.invoke(shortPlayer.position, shortPlayer.duration)
+                            prepareNextShort(video, shortPlayer)
                         }
                     },
                     onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
                     mode = DirectPlayer.Mode.SHORT,
-                    // Première image affichée : on prépare les liens des 2 Shorts suivants (pas avant, pour ne pas ralentir celui-ci).
-                    onStarted = {
-                        if (direct === shortPlayer) Extraction.prefetch(shortPlaylist.drop(shortIndex + 1).take(2)
-                            .filter { YouTubeLinks.isVideoId(it.id) }.map(Video::id))
-                    },
+                    // La première image du Short courant passe avant le chargement de la suite.
+                    onStarted = { prepareNextShort(video, shortPlayer) },
                     onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info) },
-                    onPlayingChanged = { playing -> if (direct === shortPlayer) { playerPaused = !playing; showFrameTools(playing) } })
+                    onPlayingChanged = { playing -> if (direct === shortPlayer) { playerPaused = !playing; showFrameTools(playing) } },
+                    shortPreload = preload, prepared = staged, selectedAt = selectedAt)
                 direct = shortPlayer
                 showShortPlayer(shortPlayer.view, null, video)
                 // Short : la barre va dans le calque d’interface, au-dessus de la zone d’appui pause / lecture.
@@ -3133,6 +3144,7 @@ class MainActivity : Activity() {
                 shortPlayer.start()
                 return
             }
+            shortPreload?.discard()
             val web = createPlayer(pageUrl)
             player = web
             showShortPlayer(web, web, video)
@@ -3779,6 +3791,26 @@ class MainActivity : Activity() {
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     /** [trigger] : bouton appareil photo touché, animé comme un déclencheur (flash sur la vidéo une fois l’image prise). */
     private fun captureShortFrame(web: View, video: Video, trigger: View? = null, restoreControls: () -> Unit) {
+        val directPlayer = direct?.takeIf { it.view === web }
+        if (directPlayer == null) {
+            copyVideoFrame(web, video, trigger, restoreControls) { true }
+            return
+        }
+        directPlayer.whenCaptureReady { revision ->
+            if (revision == null || direct !== directPlayer || isDestroyed) {
+                restoreControls()
+                if (direct === directPlayer && !isDestroyed) notice("La capture attendait une image qui a changé.", short = true)
+            } else {
+                copyVideoFrame(web, video, trigger, restoreControls) {
+                    direct === directPlayer && directPlayer.isCaptureCurrent(revision)
+                }
+            }
+        }
+    }
+
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    private fun copyVideoFrame(web: View, video: Video, trigger: View?, restoreControls: () -> Unit,
+                               stillCurrent: () -> Boolean) {
         trigger?.let(CameraEffect::shutter)
         if (web.width == 0 || web.height == 0) {
             restoreControls()
@@ -3796,7 +3828,9 @@ class MainActivity : Activity() {
         runCatching {
             val copied = android.view.PixelCopy.OnPixelCopyFinishedListener { result ->
                 restoreControls()
-                if (result != android.view.PixelCopy.SUCCESS) {
+                if (!stillCurrent()) {
+                    bitmap.recycle()
+                } else if (result != android.view.PixelCopy.SUCCESS) {
                     bitmap.recycle()
                     notice("La capture a échoué (code $result).")
                 } else if (isBlank(bitmap)) {
@@ -4264,6 +4298,7 @@ class MainActivity : Activity() {
         dropVideo()
         direct?.release()
         direct = null
+        if (screen != Screen.SHORT_PLAYER) shortPreload?.discard()
         checkpointPlayback()
         playbackWatch = null
         playbackVideo = null
@@ -4613,11 +4648,16 @@ class MainActivity : Activity() {
     private class CacheRow(val glyph: Glyph, val color: Int, val title: String, val detail: String,
                            val bytes: Long, val amount: String, val clear: (() -> Unit)?)
 
-    private fun playerCacheDirs() = cacheDir.listFiles().orEmpty().filter { it.name !in setOf("images", "updates", "channel_posts") }
+    private fun playerCacheDirs() = cacheDir.listFiles().orEmpty().filter {
+        it.name !in setOf("images", "updates", "channel_posts", DirectMediaCache.DIRECTORY)
+    }
+
+    private fun playerCacheSize() = playerCacheDirs().sumOf(Space::size) +
+        Space.size(java.io.File(cacheDir, DirectMediaCache.DIRECTORY))
 
     /** Estimation rapide (disque) pour le résumé du menu des réglages. */
     private fun storageQuick(): Long = Space.size(java.io.File(cacheDir, "images")) + Space.size(java.io.File(cacheDir, "updates")) +
-        channelPosts.size() + playerCacheDirs().sumOf(Space::size)
+        channelPosts.size() + playerCacheSize()
 
     private fun storageControls(box: LinearLayout) {
         val content = column()
@@ -4629,7 +4669,7 @@ class MainActivity : Activity() {
             channelResults.size + channelPreviews.values.sumOf { it.size } + knownVideos.size() + suggestedChannels.size + channelPage.cachedPages
         images.execute {
             val usage = ImageKind.values().associateWith(imageStore::usage)
-            val player = playerCacheDirs().sumOf(Space::size)
+            val player = playerCacheSize()
             val posts = channelPosts.size()
             val updates = Space.size(java.io.File(cacheDir, "updates"))
             val avatarIndex = Space.size(java.io.File(dataDir, "shared_prefs/channel_art.xml"))
@@ -4660,10 +4700,11 @@ class MainActivity : Activity() {
                         feedPostsCollecting = false
                         channelPage.refresh()
                     },
-                    CacheRow(Glyph.PLAY, 0xFF4F7DFF.toInt(), "Lecteur vidéo", "Données temporaires du lecteur YouTube intégré.",
-                        player, "Cache du navigateur intégré") {
+                    CacheRow(Glyph.PLAY, 0xFF4F7DFF.toInt(), "Lecteur vidéo", "Données temporaires des lecteurs intégré et direct.",
+                        player, "Cache du navigateur et des flux directs") {
                         runCatching { android.webkit.WebView(this).apply { clearCache(true); destroy() } }
                         playerCacheDirs().forEach { it.deleteRecursively() }
+                        runCatching { DirectMediaCache.clear(applicationContext) }
                     },
                     CacheRow(Glyph.DOWNLOAD, 0xFF8A8FA3.toInt(), "Mises à jour téléchargées", "Fichiers d’installation de DigTube déjà utilisés.",
                         updates, if (updates > 0) "Fichier APK conservé" else "Aucun fichier") {
@@ -7369,6 +7410,7 @@ class MainActivity : Activity() {
         super.onPause()
         feedPreview.resume(false)
         inForeground = false
+        shortPreload?.discard()
         playbackWatch?.interrupt()
         checkpointPlayback()
         backupIfChanged()
@@ -7396,6 +7438,7 @@ class MainActivity : Activity() {
         connection.stop()
         feedPreview.detach()
         leavePlayer()
+        shortPreload?.close()
         studio.close()
         account.close()
         updatePanel.close()
