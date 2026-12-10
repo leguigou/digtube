@@ -162,6 +162,11 @@ class MainActivity : Activity() {
         var retryAt = 0L
     }
     private var shortSession: ShortSession? = null
+    /** Dernier Short regardé depuis l’onglet Shorts : le prochain toucher reprend juste après. */
+    private var shortsTabResume = -1
+    private val SHORT_WINDOW = 20
+    /** Onglet Shorts touché avant qu’un Short soit prêt : le premier qui arrive s’ouvre en grand. */
+    private var shortsAutoOpen = false
     private var shortSessionChanged: (() -> Unit)? = null
     private val shortExposedThisLaunch = HashSet<String>()
     private val shortExposureViews = LinkedHashMap<View, String>()
@@ -336,6 +341,7 @@ class MainActivity : Activity() {
         // Ouverture directe d’un autre écran (lien partagé…) : l’image de lancement s’efface sans attendre le fil.
         if (next != Screen.HOME) hideLaunchArt()
         generation++
+        shortsAutoOpen = false
         freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
         freshFeedPill = null
         pendingFreshFeed?.let { fresh ->
@@ -483,7 +489,7 @@ class MainActivity : Activity() {
         relatedCache = null
         resetFeedStream()
         forceHomePosts = target == Screen.HOME
-        if (target == Screen.SHORTS) shortSession = null
+        if (target == Screen.SHORTS) { shortSession = null; shortsTabResume = -1 }
         if (target == Screen.CHANNEL) channelPage.refresh()
         show(target)
         notice(if (target == Screen.CHANNEL) "Chaîne actualisée." else "Nouvelles recommandations en cours de chargement…")
@@ -715,14 +721,12 @@ class MainActivity : Activity() {
         val parent = old.parent as? LinearLayout ?: return
         val index = parent.indexOfChild(old)
         val params = old.layoutParams
-        val next = navigation()
         parent.removeViewAt(index)
+        capsuleBar = null
+        val next = navigation()
         parent.addView(next, index, params)
         currentRail = next
     }
-
-    /** Onglet actif au dernier dessin de la barre : la capsule part de là pour s’étirer vers le nouvel onglet. */
-    private var lastNavTab: Screen? = null
 
     private fun navSelection(): Screen = when (screen) {
         Screen.WATCH, Screen.SHORT_PLAYER -> if (watchBack == Screen.CHANNEL) channelBack else watchBack
@@ -732,16 +736,59 @@ class MainActivity : Activity() {
         else -> screen
     }
 
+    /** Toucher d’un onglet : Shorts lance directement un Short en grand, les autres ouvrent leur page. */
+    private fun openTab(destination: Screen) {
+        if (screen == destination) return
+        if (destination == Screen.SHORTS) openShortsTab() else show(destination)
+    }
+
+    /**
+     * Onglet Shorts : le premier Short démarre tout de suite en grand (rien à attendre), la grille se charge derrière ;
+     * le bouton retour mène à la grille. Sans Short encore prêt, la grille s’affiche et le premier arrivé s’ouvre.
+     */
+    private fun openShortsTab() {
+        val session = ensureShortSession()
+        if (session.items.isEmpty() || shortQuery.isNotBlank()) {
+            show(Screen.SHORTS)
+            shortsAutoOpen = shortQuery.isBlank()
+            return
+        }
+        playShortsTab(session)
+    }
+
+    private fun playShortsTab(session: ShortSession) {
+        shortsAutoOpen = false
+        val index = (shortsTabResume + 1).takeIf { it in session.items.indices } ?: 0
+        openShorts(session.items.toList(), index, Screen.SHORTS)
+        shortPlayerSession = session
+        watchBackY = 0
+        loadShortPage(session, preferBuffered = true)
+    }
+
+    /** Pièces d’un onglet de la barre capsule, gardées pour changer l’onglet actif sans rien reconstruire. */
+    private class CapsuleTab(val destination: Screen, val glyph: Glyph, val tab: LinearLayout, val icon: ImageView?,
+                             val sparkle: View?, val ring: FrameLayout?, val caption: TextView)
+
+    private var capsuleBar: View? = null
+    private var capsuleTabs: List<CapsuleTab> = emptyList()
+    /** Compte dont l’avatar est dans la barre (null : icône) ; un autre compte reconstruit la barre. */
+    private var capsuleAccount: String? = null
+
     /**
      * Barre « capsule dynamique » (téléphone) : barre flottante arrondie, seul l’onglet actif montre son intitulé,
-     * dans une capsule au dégradé de la marque. Au changement de rubrique, un léger retour haptique répond
-     * (animation d’étirement retirée : pas assez fluide).
-     * Onglet Vous connecté : photo de profil, avec un contour dégradé quand il est sélectionné.
+     * dans une capsule au dégradé de la marque (Vous compris), avec une petite étincelle du logo sur son icône.
+     * La barre est construite une seule fois et réutilisée d’un écran à l’autre : l’avatar de l’onglet Vous n’est
+     * plus rechargé (fini la lettre orange qui clignote avant la photo). Léger retour haptique au toucher.
      */
     private fun capsuleNavigation(): View {
-        val selected = navSelection()
-        val previous = lastNavTab
-        lastNavTab = selected
+        val me = account.profile?.channels?.firstOrNull()
+        val existing = capsuleBar
+        if (existing != null && capsuleAccount == me?.id) {
+            (existing.parent as? android.view.ViewGroup)?.removeView(existing)
+            updateCapsule()
+            return existing
+        }
+        capsuleAccount = me?.id
         val tabs = listOf(Screen.HOME to Glyph.HOME, Screen.SHORTS to Glyph.SHORTS,
             Screen.CHANNELS to Glyph.CHANNELS, Screen.LIBRARY to Glyph.LIBRARY)
         val bar = row().apply {
@@ -754,67 +801,71 @@ class MainActivity : Activity() {
             elevation = dp(6).toFloat()
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
-        val activeWeight = 2.3f
-        // Onglets à animer : (vue, intitulé, poids de départ, poids d’arrivée).
-        val moving = ArrayList<Triple<LinearLayout, TextView, Pair<Float, Float>>>()
+        val parts = ArrayList<CapsuleTab>()
         for ((destination, glyph) in tabs) {
-            val active = selected == destination
-            val wasActive = previous == destination && previous != selected
-            val me = if (destination == Screen.LIBRARY) account.profile?.channels?.firstOrNull() else null
+            val avatarTab = destination == Screen.LIBRARY && me != null
             val tab = row().apply {
                 gravity = Gravity.CENTER
                 minimumHeight = dp(52)
                 contentDescription = destination.title
-                isSelected = active
                 isFocusable = true
-                // Capsule : dégradé de la marque ; pour l’avatar sélectionné, fond doux (le contour porte le dégradé).
-                background = if (active) (if (me != null) GradientDrawable().apply {
-                    setColor(accentSurface); cornerRadius = dp(26).toFloat()
-                } else GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
-                    cornerRadius = dp(26).toFloat()
-                }) else ripple(Color.TRANSPARENT, 26)
                 setOnClickListener {
-                    if (screen != destination) {
-                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                        show(destination)
-                    }
+                    if (screen != destination) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    openTab(destination)
                 }
             }
-            val iconInk = if (active && me == null) Color.WHITE else muted
-            val iconView: View = if (me != null) FrameLayout(this).apply {
-                // Photo de profil, entourée d’un anneau au dégradé de la marque quand l’onglet est actif.
-                background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd))
-                    .apply { shape = GradientDrawable.OVAL } else null
-                setPadding(dp(2), dp(2), dp(2), dp(2))
-                addView(avatar(me.id, me.name, 28, clickable = false), FrameLayout.LayoutParams(-1, -1))
-            } else FrameLayout(this).apply {
-                addView(icon(glyph, iconInk), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
-                // Petite étincelle du logo sur l’icône active.
-                if (active) addView(icon(Glyph.SPARK, Color.WHITE).apply { alpha = .9f },
-                    FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply { setMargins(0, -dp(3), -dp(4), 0) })
-                clipChildren = false
+            var iconView: ImageView? = null
+            var sparkle: View? = null
+            var ring: FrameLayout? = null
+            if (avatarTab) {
+                ring = FrameLayout(this).apply {
+                    setPadding(dp(2), dp(2), dp(2), dp(2))
+                    addView(avatar(me!!.id, me.name, 28, clickable = false), FrameLayout.LayoutParams(-1, -1))
+                }
+                tab.addView(ring, LinearLayout.LayoutParams(dp(32), dp(32)))
+            } else {
+                val holder = FrameLayout(this).apply { clipChildren = false }
+                iconView = ImageView(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+                holder.addView(iconView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+                // Petite étincelle du logo, visible sur l’icône active.
+                sparkle = icon(Glyph.SPARK, Color.WHITE).apply { alpha = .9f }
+                holder.addView(sparkle, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply { setMargins(0, -dp(3), -dp(4), 0) })
+                tab.addView(holder, LinearLayout.LayoutParams(dp(26), dp(26)))
             }
-            val iconSize = if (me != null) 32 else 26
-            tab.addView(iconView, LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)))
-            val caption = label(destination.title, 14, if (me != null) accent else Color.WHITE, true).apply {
+            val caption = label(destination.title, 14, Color.WHITE, true).apply {
                 maxLines = 1
                 setPadding(dp(8), 0, dp(2), 0)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                visibility = if (active) View.VISIBLE else View.GONE
             }
             tab.addView(caption)
-            val start = when { active && previous != null && previous != selected -> 1f; wasActive -> activeWeight; active -> activeWeight; else -> 1f }
-            val end = if (active) activeWeight else 1f
-            bar.addView(tab, LinearLayout.LayoutParams(0, dp(52), start).apply { if (tabs.first().first != destination) marginStart = dp(4) })
-            if (start != end) moving += Triple(tab, caption, start to end)
+            bar.addView(tab, LinearLayout.LayoutParams(0, dp(52), 1f).apply { if (tabs.first().first != destination) marginStart = dp(4) })
+            parts += CapsuleTab(destination, glyph, tab, iconView, sparkle, ring, caption)
         }
-        // Pas d’animation pour l’instant (pas assez fluide) : la capsule prend directement sa place.
-        moving.forEach { (tab, _, weights) -> (tab.layoutParams as LinearLayout.LayoutParams).weight = weights.second }
-        return column().apply {
+        val holder = column().apply {
             setPadding(dp(12), dp(6), dp(12), dp(10))
             clipToPadding = false
             addView(bar, LinearLayout.LayoutParams(-1, -2))
+        }
+        capsuleBar = holder
+        capsuleTabs = parts
+        updateCapsule()
+        return holder
+    }
+
+    /** Met l’onglet actif en capsule dégradée (intitulé, icône blanche, étincelle, anneau blanc de l’avatar). */
+    private fun updateCapsule() {
+        val selected = navSelection()
+        capsuleTabs.forEach { part ->
+            val active = part.destination == selected
+            part.tab.isSelected = active
+            part.tab.background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
+                .apply { cornerRadius = dp(26).toFloat() } else ripple(Color.TRANSPARENT, 26)
+            part.icon?.setImageDrawable(GlyphDrawable(part.glyph, if (active) Color.WHITE else muted, dp(24)))
+            part.sparkle?.visibility = if (active) View.VISIBLE else View.GONE
+            part.ring?.background = if (active) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) } else null
+            part.caption.visibility = if (active) View.VISIBLE else View.GONE
+            (part.tab.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (active) 2.3f else 1f; part.tab.layoutParams = it }
         }
     }
 
@@ -844,7 +895,7 @@ class MainActivity : Activity() {
                 contentDescription = destination.title
                 isSelected = active
                 isFocusable = true
-                setOnClickListener { if (screen != destination) show(destination) }
+                setOnClickListener { openTab(destination) }
             }
             val pill = FrameLayout(this).apply {
                 if (active) background = rounded(accentSurface, 16)
@@ -2101,6 +2152,7 @@ class MainActivity : Activity() {
                 shortGrid(grid, next, null, Screen.SHORTS, limit = next.size, onPlay = { index ->
                     openShorts(session.items.toList(), offset + index, Screen.SHORTS)
                     shortPlayerSession = session
+                    shortsTabResume = offset + index
                     if (offset + index >= session.items.size - 4) loadShortPage(session)
                 })
             }
@@ -2177,6 +2229,9 @@ class MainActivity : Activity() {
 
     private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
         if (session.loading || !session.hasMore || (!retry && session.failure != null)) return
+        // Fenêtre façon Instagram : dans le lecteur, pas plus d’une vingtaine de Shorts d’avance en mémoire.
+        if (!retry && screen == Screen.SHORT_PLAYER && shortPlayerSession === session &&
+            session.items.size - shortIndex > SHORT_WINDOW) return
         if (System.currentTimeMillis() < session.retryAt) {
             if (retry) notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
             return
@@ -2201,6 +2256,11 @@ class MainActivity : Activity() {
                 // Deux Shorts peuvent déjà être montrés pendant que les autres sources alimentent la première dizaine.
                 publishShorts(session, limit = if (warmUp) (2 - session.items.size).coerceAtLeast(0) else null)
                 if (shortSession === session) shortSessionChanged?.invoke()
+                if (shortsAutoOpen && screen == Screen.SHORTS && shortSession === session && session.items.isNotEmpty()) {
+                    session.loading = false
+                    playShortsTab(session)
+                    return@runOnUiThread
+                }
                 val activeGrid = screen == Screen.SHORTS && shortSession === session && shortQuery.isBlank()
                 val activePlayer = screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
                 if (warmUp && (activeGrid || activePlayer)) {
@@ -2437,9 +2497,16 @@ class MainActivity : Activity() {
         }
         pendingShortAdvance = null
         shortIndex = next
-        watch(shortPlaylist[next], watchBack, true)
+        if (session != null && session === shortSession) shortsTabResume = maxOf(shortsTabResume, next)
+        if (session == null && shortIndex > SHORT_WINDOW) {
+            // Liste ouverte ailleurs : on ne garde qu’une vingtaine de Shorts derrière soi.
+            val drop = shortIndex - SHORT_WINDOW
+            shortPlaylist = shortPlaylist.drop(drop)
+            shortIndex -= drop
+        }
+        watch(shortPlaylist[shortIndex], watchBack, true)
         // La recherche de la suite attend un peu : la bande passante va d’abord au Short qui démarre.
-        if (session != null && next >= shortPlaylist.size - 8) frame.postDelayed({ loadShortPage(session, preferBuffered = true) }, 1500)
+        if (session != null && shortIndex >= shortPlaylist.size - 8) frame.postDelayed({ loadShortPage(session, preferBuffered = true) }, 1500)
         if (session == null) frame.postDelayed({ extendShortPlaylist() }, 1500)
     }
 
@@ -2800,7 +2867,7 @@ class MainActivity : Activity() {
                 followBurst(tapped, true)
                 library.follow(channel)
                 feedCache = null
-                shortSession = null
+                shortSession = null; shortsTabResume = -1
             }
         }
         val interested = button("Intéressé") {
@@ -3544,7 +3611,7 @@ class MainActivity : Activity() {
                     "Masquer la chaîne ${current.channel.ifBlank { "" }}".trim()) { hideShortChannel(current) })
                 add(Triple(Glyph.LIBRARY, "Garder dans mes Shorts") {
                     library.saveShort(current)
-                    shortSession = null
+                    shortSession = null; shortsTabResume = -1
                     notice("Short enregistré sur ce téléphone.", short = true)
                 })
                 if (web == null && directPlayer != null) add(Triple(Glyph.CAPTIONS,
@@ -5276,7 +5343,7 @@ class MainActivity : Activity() {
                 "Tes J’aime et tes abonnements ne sont pas touchés. Cette action ne peut pas être annulée.", "Effacer", danger = true) {
                 library.clearWatched()
                 shortExposedThisLaunch.clear()
-                shortSession = null
+                shortSession = null; shortsTabResume = -1
                 startFeedRotation()
                 show(Screen.HISTORY)
             }
@@ -6211,7 +6278,7 @@ class MainActivity : Activity() {
                 items.clear(); items.addAll(keep)
             }
             shortPlaylist = shortPlaylist.filterIndexed { index, item -> index <= shortIndex || item.channelId != id }
-            shortSession = null
+            shortSession = null; shortsTabResume = -1
             feedCache = null
             // Short affiché encore de cette chaîne (menu) : on passe au suivant ; sinon (bandeau après « Pas pour moi »,
             // déjà passé au suivant) on reste.
