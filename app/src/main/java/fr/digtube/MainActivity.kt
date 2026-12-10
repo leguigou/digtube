@@ -164,6 +164,8 @@ class MainActivity : Activity() {
     private var shortSession: ShortSession? = null
     /** Dernier Short regardé depuis l’onglet Shorts : le prochain toucher reprend juste après. */
     private var shortsTabResume = -1
+    /** Short regardé au moment de revenir du lecteur à la grille : la grille se replace sur lui. */
+    private var shortsReturnIndex = -1
     private val SHORT_WINDOW = 20
     /** Onglet Shorts touché avant qu’un Short soit prêt : le premier qui arrive s’ouvre en grand. */
     private var shortsAutoOpen = false
@@ -355,6 +357,8 @@ class MainActivity : Activity() {
         homePostsChanged = null
         shortSessionChanged = null
         shortExposureViews.clear()
+        shortsReturnIndex = if (next == Screen.SHORTS && screen == Screen.SHORT_PLAYER &&
+            shortPlayerSession != null && shortPlayerSession === shortSession) shortIndex else -1
         if (next != Screen.SHORT_PLAYER) {
             shortPlayerSession = null
             pendingShortAdvance = null
@@ -2162,7 +2166,9 @@ class MainActivity : Activity() {
         // Grille au fur et à mesure : 24 Shorts d’abord (plus ce qui a déjà été regardé), 24 de plus en approchant du bas.
         // Les Shorts déjà reçus mais pas encore affichés ne créent aucune vue : la page reste légère.
         val page = 12 * columns
-        var budget = maxOf(page, (shortsTabResume + 1 + columns * 2) / columns * columns)
+        val returnTo = shortsReturnIndex
+        var budget = maxOf(page, (maxOf(shortsTabResume, returnTo) + 1 + columns * 2) / columns * columns)
+        val rows = ArrayList<View>()
         fun render() {
             // Seulement des rangées complètes tant que la suite peut arriver : le reste attend le lot suivant (plus de trou).
             val hidden = session.items.size > budget
@@ -2172,12 +2178,16 @@ class MainActivity : Activity() {
             val offset = displayed
             displayed += next.size
             if (next.isNotEmpty()) {
+                val before = grid.childCount
                 shortGrid(grid, next, null, Screen.SHORTS, limit = next.size, onPlay = { index ->
                     openShorts(session.items.toList(), offset + index, Screen.SHORTS)
                     shortPlayerSession = session
                     shortsTabResume = offset + index
                     if (offset + index >= session.items.size - 4) loadShortPage(session)
                 })
+                for (i in before until grid.childCount) {
+                    (grid.getChildAt(i) as? LinearLayout)?.takeIf { it.orientation == LinearLayout.HORIZONTAL }?.let(rows::add)
+                }
             }
             status.removeAllViews()
             when {
@@ -2203,6 +2213,23 @@ class MainActivity : Activity() {
             }
         }
         render()
+        // Retour du lecteur : la grille s’ouvre sur la rangée du Short qu’on regardait, pas en haut de la liste.
+        rows.getOrNull(returnTo / columns)?.takeIf { returnTo >= 0 }?.let { target ->
+            restoreScrollY = 0
+            val scroll = readingOrigin
+            scroll?.post {
+                scroll.post {
+                    if (readingOrigin != scroll || !target.isAttachedToWindow) return@post
+                    var y = 0
+                    var view: View? = target
+                    while (view != null && view.parent !== scroll) {
+                        y += view.top
+                        view = view.parent as? View
+                    }
+                    scroll.scrollTo(0, (y - dp(12)).coerceAtLeast(0))
+                }
+            }
+        }
         body.addView(button("Ajouter un lien Shorts", true) { openLink(true) })
         gap(body)
         section(body, "Rechercher des Shorts", null)
