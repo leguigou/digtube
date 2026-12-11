@@ -511,9 +511,10 @@ class Library(context: Context) {
         get() = prefs.getBoolean("direct_playback", false)
         set(value) { prefs.edit().putBoolean("direct_playback", value).apply() }
 
-    var discoverShortsOnly: Boolean
-        get() = prefs.getBoolean("shorts_discovery_mode", false)
-        set(value) { prefs.edit().putBoolean("shorts_discovery_mode", value).apply() }
+    internal var shortFeedMode: ShortFeedMode
+        get() = ShortFeedMode.restore(prefs.getString("shorts_feed_mode", null),
+            prefs.getBoolean("shorts_discovery_mode", false))
+        set(value) { prefs.edit().putString("shorts_feed_mode", value.name).remove("shorts_discovery_mode").apply() }
 
     /** Hauteur maximale en lecture directe (360 à 2160). */
     var directQuality: Int

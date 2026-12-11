@@ -47,7 +47,8 @@ internal class ShortsFeed(private val key: String, channels: List<Channel>, topi
         val channel = source.channel ?: return Page(catalog.discoverShorts(source.topic))
         val page = catalog.channelShorts(channel.id, false, source.cursor)
         return page.copy(items = page.items.map { video ->
-            if (video.channel.isBlank() && channel.name.isNotBlank()) video.copy(channel = channel.name) else video
+            video.copy(channel = video.channel.ifBlank { channel.name },
+                channelId = video.channelId.ifBlank { channel.id })
         })
     }
 }

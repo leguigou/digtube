@@ -1,5 +1,20 @@
 package fr.digtube
 
+internal enum class ShortFeedMode(val title: String) {
+    FOR_YOU("Pour toi"), DISCOVERY("Découverte"), SUBSCRIPTIONS("Abonnements");
+
+    companion object {
+        fun restore(saved: String?, legacyDiscovery: Boolean): ShortFeedMode =
+            entries.firstOrNull { it.name == saved } ?: if (legacyDiscovery) DISCOVERY else FOR_YOU
+    }
+}
+
+internal fun subscriptionShorts(
+    videos: List<Video>, followed: Set<String>, hidden: Set<String>, disliked: Set<String>
+): List<Video> = videos.filter {
+    it.explicitShort && it.channelId in followed && it.channelId !in hidden && it.id !in disliked
+}.distinctBy(Video::id).sortedByDescending(Video::publishedInstant)
+
 /** Des requêtes publiques prédéfinies. L’historique sert uniquement à les choisir sur le téléphone. */
 internal fun shortTopics(interests: Map<String, Double>, seed: Long, discoveryOnly: Boolean = false): Pair<List<String>, List<String>> {
     val topics = linkedMapOf(
