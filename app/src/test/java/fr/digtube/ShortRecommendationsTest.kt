@@ -7,6 +7,21 @@ class ShortRecommendationsTest {
     private fun clip(id: String, creator: String = id, title: String = id) =
         Video(id, title = title, channelId = creator, explicitShort = true)
 
+    @Test fun subscriptionModeIncludesOnlyExplicitShortsFromFollowedChannels() {
+        val older = clip("older", "followed").copy(published = "2024-01-01T12:00:00Z")
+        val fresh = clip("fresh", "followed").copy(published = "2024-01-02T12:00:00Z")
+        val candidates = listOf(older, fresh, fresh, clip("liked", "liked-only"), clip("unknown", ""),
+            clip("hidden", "blocked"), clip("disliked", "followed"), clip("landscape", "followed").copy(explicitShort = false))
+        assertEquals(listOf(fresh, older),
+            subscriptionShorts(candidates, setOf("followed", "blocked"), setOf("blocked"), setOf("disliked")))
+    }
+
+    @Test fun previousDiscoveryPreferenceMigratesToTheThreeModeSelector() {
+        assertEquals(ShortFeedMode.DISCOVERY, ShortFeedMode.restore(null, true))
+        assertEquals(ShortFeedMode.FOR_YOU, ShortFeedMode.restore(null, false))
+        assertEquals(ShortFeedMode.SUBSCRIPTIONS, ShortFeedMode.restore("SUBSCRIPTIONS", true))
+    }
+
     @Test fun startsWithDifferentCreatorsAndReservesOneDiscoveryPosition() {
         val repeated = (0..5).map { clip("same-$it", "familiar") }
         val fresh = (0..6).map { clip("fresh-$it") }

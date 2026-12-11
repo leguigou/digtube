@@ -100,6 +100,17 @@ class MainActivity : Activity() {
     }
     private val knownVideos = android.util.LruCache<String, Video>(70)
     internal lateinit var library: Library
+    private val localPlaylists by lazy {
+        val prefs = getSharedPreferences("local_playlists", MODE_PRIVATE)
+        LocalPlaylists({ prefs.getString("lists", null) }, { prefs.edit().putString("lists", it).apply() })
+    }
+    private var localPlaylistId = LocalPlaylists.WATCH_LATER
+    private var localPlaylistBack = Screen.LIBRARY
+    private val subscriptionGroups by lazy {
+        val prefs = getSharedPreferences("subscription_groups", MODE_PRIVATE)
+        SubscriptionGroups({ prefs.getString("groups", null) }, { prefs.edit().putString("groups", it).apply() })
+    }
+    private var channelGroupId = ""
     private lateinit var channelPage: ChannelPage
     private val aiPanel by lazy { AiPanel(this) }
     private val downloads by lazy { Downloads(this) }
@@ -149,7 +160,7 @@ class MainActivity : Activity() {
     private var shortResults = Page<Video>(emptyList())
     private var shortQuery = ""
     private class ShortSession(val source: ShortsFeed, seeds: List<Video>, val knownChannels: Set<String>,
-                               val recent: Set<String>, val discoveryOnly: Boolean) {
+                               val recent: Set<String>, val mode: ShortFeedMode) {
         val items = mutableListOf<Video>()
         val published = HashSet<String>()
         val pending = seeds.associateByTo(LinkedHashMap(), Video::id)
@@ -157,7 +168,7 @@ class MainActivity : Activity() {
         var sourcesRead = 0
         val warmingUp get() = sourcesRead < 3
         var loading = false
-        var hasMore = true
+        var hasMore = mode != ShortFeedMode.SUBSCRIPTIONS || knownChannels.isNotEmpty()
         var failure: Throwable? = null
         var retryAt = 0L
     }
@@ -242,7 +253,8 @@ class MainActivity : Activity() {
     internal enum class Screen(val title: String) {
         HOME("Accueil"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
         SEARCH("Recherche"), SETTINGS("Réglages"), WATCH("Lecture"), SHORT_PLAYER("Shorts"),
-        CHANNEL("Chaîne"), HISTORY("Historique")
+        CHANNEL("Chaîne"), HISTORY("Historique"), LOCAL_PLAYLISTS("Playlists locales"), LOCAL_PLAYLIST("Playlist"),
+        CHANNEL_GROUPS("Groupes d’abonnements"), CHANNEL_GROUP("Groupe")
     }
     private var watchBack = Screen.HOME
     private var watchBackY = 0
@@ -423,12 +435,15 @@ class MainActivity : Activity() {
                 header.addView(iconButton(Glyph.SEARCH, "Rechercher") { show(Screen.SEARCH) })
                 header.addView(iconButton(Glyph.SETTINGS, "Réglages") { openSettings() })
             } else {
-                if (next in listOf(Screen.SEARCH, Screen.SETTINGS, Screen.STUDIO, Screen.CHANNEL, Screen.HISTORY)) {
+                if (next in listOf(Screen.SEARCH, Screen.SETTINGS, Screen.STUDIO, Screen.CHANNEL, Screen.HISTORY,
+                        Screen.LOCAL_PLAYLISTS, Screen.LOCAL_PLAYLIST, Screen.CHANNEL_GROUPS, Screen.CHANNEL_GROUP)) {
                     header.addView(iconButton(Glyph.BACK, "Retour") { onBackPressed() })
                 }
                 val title = when {
                     next == Screen.CHANNEL -> channelPage.title
                     next == Screen.SETTINGS -> settingsPage?.title ?: next.title
+                    next == Screen.LOCAL_PLAYLIST -> localPlaylists.get(localPlaylistId)?.name ?: next.title
+                    next == Screen.CHANNEL_GROUP -> subscriptionGroups.get(channelGroupId)?.name ?: next.title
                     else -> next.title
                 }
                 header.addView(label(title, 21, textColor, true).apply {
@@ -481,6 +496,10 @@ class MainActivity : Activity() {
             Screen.STUDIO -> studio.attach(body)
             Screen.CHANNEL -> channelPage.render(body)
             Screen.HISTORY -> history()
+            Screen.LOCAL_PLAYLISTS -> localPlaylistIndex()
+            Screen.LOCAL_PLAYLIST -> localPlaylistDetails()
+            Screen.CHANNEL_GROUPS -> channelGroupIndex()
+            Screen.CHANNEL_GROUP -> channelGroupDetails()
             Screen.WATCH, Screen.SHORT_PLAYER -> Unit
         }
         restorePosition()
@@ -755,12 +774,18 @@ class MainActivity : Activity() {
         currentRail = next
     }
 
-    private fun navSelection(): Screen = when (screen) {
-        Screen.WATCH, Screen.SHORT_PLAYER -> if (watchBack == Screen.CHANNEL) channelBack else watchBack
-        Screen.CHANNEL -> channelBack
-        Screen.SETTINGS, Screen.STUDIO, Screen.HISTORY -> Screen.LIBRARY
-        Screen.SEARCH -> Screen.HOME
-        else -> screen
+    private fun navSelection(): Screen {
+        val origin = when (screen) {
+            Screen.WATCH, Screen.SHORT_PLAYER -> watchBack
+            else -> screen
+        }
+        val destination = if (origin == Screen.CHANNEL) channelBack else origin
+        return when (destination) {
+            Screen.SETTINGS, Screen.STUDIO, Screen.HISTORY, Screen.LOCAL_PLAYLISTS, Screen.LOCAL_PLAYLIST -> Screen.LIBRARY
+            Screen.CHANNEL_GROUPS, Screen.CHANNEL_GROUP -> Screen.CHANNELS
+            Screen.SEARCH -> Screen.HOME
+            else -> destination
+        }
     }
 
     /** Toucher d’un onglet : Shorts lance directement un Short en grand, les autres ouvrent leur page. */
@@ -794,7 +819,7 @@ class MainActivity : Activity() {
 
     /** Pièces d’un onglet de la barre capsule, gardées pour changer l’onglet actif sans rien reconstruire. */
     private class CapsuleTab(val destination: Screen, val glyph: Glyph, val tab: LinearLayout, val icon: ImageView?,
-                             val sparkle: View?, val ring: FrameLayout?, val caption: TextView)
+                             val ring: FrameLayout?, val caption: TextView)
 
     private var capsuleBar: View? = null
     private var capsuleTabs: List<CapsuleTab> = emptyList()
@@ -804,7 +829,7 @@ class MainActivity : Activity() {
 
     /**
      * Barre « capsule dynamique » (téléphone) : barre flottante arrondie, seul l’onglet actif montre son intitulé,
-     * dans une capsule au dégradé de la marque (Vous compris), avec une petite étincelle du logo sur son icône.
+     * dans une capsule au dégradé de la marque (Vous compris).
      * La barre est construite une seule fois et réutilisée d’un écran à l’autre : l’avatar de l’onglet Vous n’est
      * plus rechargé (fini la lettre orange qui clignote avant la photo). Léger retour haptique au toucher.
      */
@@ -843,7 +868,6 @@ class MainActivity : Activity() {
                 }
             }
             var iconView: ImageView? = null
-            var sparkle: View? = null
             var ring: FrameLayout? = null
             if (avatarTab) {
                 ring = FrameLayout(this).apply {
@@ -852,12 +876,9 @@ class MainActivity : Activity() {
                 }
                 tab.addView(ring, LinearLayout.LayoutParams(dp(32), dp(32)))
             } else {
-                val holder = FrameLayout(this).apply { clipChildren = false }
+                val holder = FrameLayout(this)
                 iconView = ImageView(this).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
                 holder.addView(iconView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
-                // Petite étincelle du logo, visible sur l’icône active.
-                sparkle = icon(Glyph.SPARK, Color.WHITE).apply { alpha = .9f }
-                holder.addView(sparkle, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply { setMargins(0, -dp(3), -dp(4), 0) })
                 tab.addView(holder, LinearLayout.LayoutParams(dp(26), dp(26)))
             }
             val caption = label(destination.title, 14, Color.WHITE, true).apply {
@@ -868,7 +889,7 @@ class MainActivity : Activity() {
             }
             tab.addView(caption)
             bar.addView(tab, LinearLayout.LayoutParams(0, dp(52), 1f).apply { if (tabs.first().first != destination) marginStart = dp(4) })
-            parts += CapsuleTab(destination, glyph, tab, iconView, sparkle, ring, caption)
+            parts += CapsuleTab(destination, glyph, tab, iconView, ring, caption)
         }
         val holder = column().apply {
             setPadding(dp(12), dp(6), dp(12), dp(10))
@@ -897,7 +918,7 @@ class MainActivity : Activity() {
         avatarUrl(id) { url -> loadImage(url, picture, ImageKind.AVATARS) }
     }
 
-    /** Met l’onglet actif en capsule dégradée (intitulé, icône blanche, étincelle, anneau blanc de l’avatar). */
+    /** Met l’onglet actif en capsule dégradée (intitulé, icône blanche, anneau blanc de l’avatar). */
     private fun updateCapsule() {
         val selected = navSelection()
         capsuleTabs.forEach { part ->
@@ -906,7 +927,6 @@ class MainActivity : Activity() {
             part.tab.background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
                 .apply { cornerRadius = dp(26).toFloat() } else ripple(Color.TRANSPARENT, 26)
             part.icon?.setImageDrawable(GlyphDrawable(part.glyph, if (active) Color.WHITE else muted, dp(24)))
-            part.sparkle?.visibility = if (active) View.VISIBLE else View.GONE
             part.ring?.let(::refreshCapsuleAvatar)
             part.ring?.background = if (active) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) } else null
             part.caption.visibility = if (active) View.VISIBLE else View.GONE
@@ -922,13 +942,7 @@ class MainActivity : Activity() {
         nav.setPadding(dp(4), dp(4), dp(4), dp(4))
         val tabs = listOf(Screen.HOME to Glyph.HOME, Screen.SHORTS to Glyph.SHORTS,
             Screen.CHANNELS to Glyph.CHANNELS, Screen.LIBRARY to Glyph.LIBRARY)
-        val selected = when (screen) {
-            Screen.WATCH, Screen.SHORT_PLAYER -> if (watchBack == Screen.CHANNEL) channelBack else watchBack
-            Screen.CHANNEL -> channelBack
-            Screen.SETTINGS, Screen.STUDIO, Screen.HISTORY -> Screen.LIBRARY
-            Screen.SEARCH -> Screen.HOME
-            else -> screen
-        }
+        val selected = navSelection()
         for ((destination, glyph) in tabs) {
             val active = selected == destination
             val ink = if (active) accent else muted
@@ -1537,7 +1551,7 @@ class MainActivity : Activity() {
             repeat(2) { reservePost(list) }
             section(list, "Ton fil", "Tu peux ajouter une chaîne ou ouvrir une vidéo YouTube directement.")
             list.addView(button("Ajouter une chaîne", true) { addChannel() })
-            list.addView(button("Ouvrir un lien") { openLink(false) })
+            list.addView(button("Ouvrir un lien") { openLink() })
             return
         }
         val cards = column()
@@ -2167,42 +2181,77 @@ class MainActivity : Activity() {
         return wrap
     }
 
-    /** Session du fil Shorts (onglet Shorts), créée au besoin : sert aussi à prolonger les Shorts ouverts ailleurs. */
-    private fun ensureShortSession(): ShortSession = shortSession ?: run {
-            val followed = library.channels() + account.profile?.subscriptions?.items.orEmpty()
+    private fun followedChannels(): List<Channel> =
+        (library.channels() + account.profile?.subscriptions?.items.orEmpty())
+            .filter { YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
+
+    /** Session du fil Shorts, créée au besoin et renouvelée si sa liste d’abonnements a changé. */
+    private fun ensureShortSession(): ShortSession {
+        val mode = library.shortFeedMode
+        val followed = followedChannels()
+        val subscriptionIds = if (mode == ShortFeedMode.SUBSCRIPTIONS) followed.mapTo(HashSet(), Channel::id) - hiddenIds
+            else emptySet()
+        shortSession?.takeIf { it.mode == mode &&
+            (mode != ShortFeedMode.SUBSCRIPTIONS || it.knownChannels == subscriptionIds) }?.let { return it }
+        shortsTabResume = -1
+        val discoveryOnly = mode == ShortFeedMode.DISCOVERY
+        val channels: List<Channel>
+        val related: List<String>
+        val exploration: List<String>
+        val seeds: List<Video>
+        if (mode == ShortFeedMode.SUBSCRIPTIONS) {
+            val indexed = channelIndex.ready()
+            channels = followed.filter { it.id in subscriptionIds }
+                .sortedByDescending { channelIndex.latest(it.id) }
+            related = emptyList()
+            exploration = emptyList()
+            seeds = subscriptionShorts(indexed, subscriptionIds, hiddenIds, library.dislikedIds())
+        } else {
             val rec = library.recommender()
             val familiar = library.likedChannels().map { Channel(it.id, it.name) } +
                 library.liked().map { Channel(it.channelId, it.channel) } +
                 library.watched().filter { rec.tuning.history > 0 && it.engagement >= .4 }
                     .map { Channel(it.video.channelId, it.video.channel) }
-            val channels = (followed + familiar).filter { YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
+            channels = (followed + familiar).filter { YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
                 .sortedByDescending { rec.channelScore(it.id) }
-            val discoveryOnly = library.discoverShortsOnly
-            val (related, exploration) = if (!discoveryOnly && rec.tuning.discovery == 0) emptyList<String>() to emptyList()
+            val topics = if (!discoveryOnly && rec.tuning.discovery == 0) emptyList<String>() to emptyList()
                 else shortTopics(rec.interests, Recommender.shuffleSeed, discoveryOnly)
-            ShortSession(ShortsFeed(library.apiKey, if (discoveryOnly) emptyList() else channels,
-                related, exploration, discoveryOnly),
-                // Les Shorts récents de tes chaînes (index gardé sur le téléphone) servent de départ, même si l’accueil
-                // n’a pas encore été chargé.
-                if (discoveryOnly) emptyList() else savedShorts(feedCache ?: channelIndex.ready()),
-                channels.mapTo(HashSet(), Channel::id), recentShortExposures, discoveryOnly).also {
-                shortSession = it
-                publishShorts(it, limit = 2)
-            }
+            related = topics.first
+            exploration = topics.second
+            seeds = if (discoveryOnly) emptyList() else savedShorts(feedCache ?: channelIndex.ready())
+        }
+        return ShortSession(ShortsFeed(library.apiKey, if (discoveryOnly) emptyList() else channels,
+            related, exploration, discoveryOnly), seeds, channels.mapTo(HashSet(), Channel::id), recentShortExposures,
+            mode).also {
+            shortSession = it
+            publishShorts(it, limit = 2)
+        }
     }
 
     private fun shorts() {
         val session = ensureShortSession()
-        segmented(listOf("Pour toi", "Découverte"), if (session.discoveryOnly) 1 else 0, minTouchHeight = 48) {
-            selectShortMode(it == 1)
+        val modes = ShortFeedMode.entries
+        segmented(modes.map(ShortFeedMode::title), session.mode.ordinal, minTouchHeight = 48) {
+            selectShortMode(modes[it])
         }
-        body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
-            openExternal(Uri.parse("https://www.youtube.com/shorts"))
-        })
+        if (session.mode != ShortFeedMode.SUBSCRIPTIONS) {
+            body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
+                openExternal(Uri.parse("https://www.youtube.com/shorts"))
+            })
+        }
         val grid = column().also(body::addView)
+        val placeholders = column().apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            visibility = View.GONE
+        }.also(body::addView)
         val status = column().also(body::addView)
         var displayed = 0
         val columns = if (resources.configuration.screenWidthDp >= 720) 4 else 2
+        repeat(4 / columns) {
+            addShortRow(placeholders, columns) {
+                MediaFrame(9f / 16f).apply { background = rounded(surface, 18) }
+            }
+        }
         // Grille au fur et à mesure : 24 Shorts d’abord (plus ce qui a déjà été regardé), 24 de plus en approchant du bas.
         // Les Shorts déjà reçus mais pas encore affichés ne créent aucune vue : la page reste légère.
         val page = 12 * columns
@@ -2229,6 +2278,11 @@ class MainActivity : Activity() {
                     (grid.getChildAt(i) as? LinearLayout)?.takeIf { it.orientation == LinearLayout.HORIZONTAL }?.let(rows::add)
                 }
             }
+            val loading = !hidden && session.loading
+            placeholders.visibility = if (loading) View.VISIBLE else View.GONE
+            if (placeholders.childCount > 1) {
+                placeholders.getChildAt(1).visibility = if (displayed == 0) View.VISIBLE else View.GONE
+            }
             status.removeAllViews()
             when {
                 hidden -> Unit
@@ -2240,7 +2294,13 @@ class MainActivity : Activity() {
                     status.addView(button("Réessayer") { loadShortPage(session, retry = true) })
                 }
                 session.hasMore -> status.addView(button("Charger la suite") { loadShortPage(session, preferBuffered = true) })
-                session.items.isEmpty() -> status.addView(label("Aucun Short disponible pour le moment.", 14, muted))
+                session.items.isEmpty() -> {
+                    if (session.mode != ShortFeedMode.SUBSCRIPTIONS) status.addView(label("Aucun Short disponible pour le moment.", 14, muted))
+                    else if (session.knownChannels.isEmpty()) {
+                        empty(status, Glyph.CHANNELS, "Suis des chaînes pour voir leurs Shorts ici.")
+                        status.addView(button("Voir mes abonnements", glyph = Glyph.CHANNELS) { show(Screen.CHANNELS) })
+                    } else empty(status, Glyph.SHORTS, "Aucun Short disponible parmi tes abonnements.")
+                }
             }
         }
         shortSessionChanged = ::render
@@ -2270,15 +2330,16 @@ class MainActivity : Activity() {
                 }
             }
         }
-        body.addView(button("Ajouter un lien Shorts", true) { openLink(true) })
-        gap(body)
-        section(body, "Rechercher des Shorts", null)
-        search(true)
+        if (session.mode != ShortFeedMode.SUBSCRIPTIONS) {
+            gap(body)
+            section(body, "Rechercher des Shorts", null)
+            search(true)
+        }
         if (session.items.size < 12) loadShortPage(session)
     }
 
-    private fun selectShortMode(discoveryOnly: Boolean) {
-        library.discoverShortsOnly = discoveryOnly
+    private fun selectShortMode(mode: ShortFeedMode) {
+        library.shortFeedMode = mode
         shortSession = null
         shortTail = null
         shortsTabResume = -1
@@ -2320,25 +2381,33 @@ class MainActivity : Activity() {
 
     private fun publishShorts(session: ShortSession, limit: Int? = null) {
         if (session.pending.isEmpty() || limit == 0) return
-        val savedIds = library.shorts().mapTo(HashSet(), Video::id)
-        val rec = library.recommender()
-        // Même exigence que l’accueil : les Shorts de chaînes inconnues hors de tes centres d’intérêt sont écartés.
-        val dislikedIds = if (session.discoveryOnly) library.dislikedIds() else emptySet()
-        session.pending.values.removeAll {
-            (session.discoveryOnly && (it.id in dislikedIds || it.channelId in hiddenIds)) ||
-                (it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels))
-        }
-        if (session.pending.isEmpty()) return
-        val watched = library.watched().mapTo(HashSet()) { it.video.id }
-        val candidates = session.pending.values.toList()
-        val ordered = if (session.discoveryOnly) arrangeDiscoveredShorts(candidates, session.items, watched,
-            session.recent, session.knownChannels)
-        else arrangeShorts(rec.rank(candidates) { it.id !in savedIds }, session.items, watched, session.recent,
-            session.discoveryIds, session.knownChannels, feedImpressions)
+        val ordered = if (session.mode == ShortFeedMode.SUBSCRIPTIONS) {
+            val followed = followedChannels().mapTo(HashSet(), Channel::id)
+            subscriptionShorts(session.pending.values.toList(), followed, hiddenIds, library.dislikedIds())
+        } else recommendedShorts(session)
         val next = if (limit == null) ordered else ordered.take(limit)
         session.items += next
         next.mapTo(session.published, Video::id)
         if (limit == null) session.pending.clear() else next.forEach { session.pending.remove(it.id) }
+    }
+
+    private fun recommendedShorts(session: ShortSession): List<Video> {
+        val savedIds = library.shorts().mapTo(HashSet(), Video::id)
+        val rec = library.recommender()
+        // Même exigence que l’accueil : les Shorts de chaînes inconnues hors de tes centres d’intérêt sont écartés.
+        val discoveryOnly = session.mode == ShortFeedMode.DISCOVERY
+        val dislikedIds = if (discoveryOnly) library.dislikedIds() else emptySet()
+        session.pending.values.removeAll {
+            (discoveryOnly && (it.id in dislikedIds || it.channelId in hiddenIds)) ||
+                (it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels))
+        }
+        if (session.pending.isEmpty()) return emptyList()
+        val watched = library.watched().mapTo(HashSet()) { it.video.id }
+        val candidates = session.pending.values.toList()
+        return if (discoveryOnly) arrangeDiscoveredShorts(candidates, session.items, watched,
+            session.recent, session.knownChannels)
+        else arrangeShorts(rec.rank(candidates) { it.id !in savedIds }, session.items, watched, session.recent,
+            session.discoveryIds, session.knownChannels, feedImpressions)
     }
 
     private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
@@ -2353,7 +2422,7 @@ class MainActivity : Activity() {
         session.loading = true
         session.failure = null
         if (shortSession === session) shortSessionChanged?.invoke()
-        val useBuffered = preferBuffered && !session.warmingUp && !session.discoveryOnly
+        val useBuffered = preferBuffered && !session.warmingUp && session.mode == ShortFeedMode.FOR_YOU
         shortWorker.execute {
             val result = session.source.load(useBuffered)
             runOnUiThread {
@@ -2411,7 +2480,7 @@ class MainActivity : Activity() {
         listOf(
             Triple<Glyph, String, () -> Unit>(Glyph.HISTORY, "Historique", { openHistory(0) }),
             Triple<Glyph, String, () -> Unit>(Glyph.STUDIO, "Atelier", { show(Screen.STUDIO) }),
-            Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Lien", { openLink(false) }),
+            Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Lien", { openLink() }),
             Triple<Glyph, String, () -> Unit>(Glyph.SETTINGS, "Réglages", { openSettings() })
         ).forEachIndexed { index, (glyph, name, action) ->
             tiles.addView(tile(glyph, name, action), LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -2419,6 +2488,9 @@ class MainActivity : Activity() {
             })
         }
         body.addView(tiles)
+        gap(body)
+        sectionLink("À regarder plus tard", Glyph.HISTORY) { openLocalPlaylist(LocalPlaylists.WATCH_LATER) }
+        sectionLink("Playlists locales", Glyph.LIST) { show(Screen.LOCAL_PLAYLISTS) }
         gap(body)
         resumeShelf(Screen.LIBRARY, 3)
         val channels = library.likedChannels()
@@ -2434,6 +2506,149 @@ class MainActivity : Activity() {
             compactRow(body, video, Screen.LIBRARY, showChannel = true)
         }
         if (liked.size > 12) body.addView(button("Tous mes J’aime", glyph = Glyph.HEART) { openHistory(1) })
+    }
+
+    private fun sectionLink(title: String, glyph: Glyph, detail: String? = null, open: () -> Unit) {
+        val link = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(54)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = ripple(surface, 14)
+            contentDescription = listOfNotNull(title, detail).joinToString(" · ")
+            isFocusable = true
+            setOnClickListener { open() }
+        }
+        link.addView(icon(glyph, accent), LinearLayout.LayoutParams(dp(23), dp(23)))
+        link.addView(column().apply {
+            setPadding(dp(12), 0, dp(8), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(label(title, 15, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+            detail?.let { addView(label(it, 13, muted)) }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        link.addView(icon(Glyph.CHEVRON, muted), LinearLayout.LayoutParams(dp(18), dp(18)))
+        body.addView(link, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun openLocalPlaylist(id: String) {
+        localPlaylistId = id
+        localPlaylistBack = screen.takeIf { it == Screen.LOCAL_PLAYLISTS } ?: Screen.LIBRARY
+        show(Screen.LOCAL_PLAYLIST)
+    }
+
+    private fun localPlaylistIndex() {
+        body.addView(button("Nouvelle playlist", primary = true, glyph = Glyph.PLUS) {
+            editLocalPlaylistName { name -> localPlaylists.create(name)?.let { openLocalPlaylist(it.id); true } ?: false }
+        })
+        gap(body)
+        val lists = localPlaylists.all()
+        lists.forEach { playlist ->
+            val count = playlist.videos.size
+            sectionLink(playlist.name, if (playlist.watchLater) Glyph.HISTORY else Glyph.LIST,
+                if (count == 1) "1 vidéo" else "$count vidéos") { openLocalPlaylist(playlist.id) }
+        }
+    }
+
+    private fun localPlaylistDetails() {
+        val playlist = localPlaylists.get(localPlaylistId) ?: return
+        val actions = row()
+        actions.addView(button("Ajouter un lien", glyph = Glyph.PLUS) {
+            ask("Ajouter une vidéo", "Lien YouTube", limit = 500) { input ->
+                val video = YouTubeLinks.video(input)
+                if (video == null) notice("Lien vidéo YouTube invalide.")
+                else {
+                    val known = knownVideos.get(video.id) ?: video
+                    localPlaylists.add(playlist.id, known.copy(explicitShort = video.explicitShort || known.explicitShort))
+                    show(Screen.LOCAL_PLAYLIST, readingOrigin?.scrollY ?: 0)
+                }
+            }
+        }, LinearLayout.LayoutParams(if (playlist.watchLater) -2 else 0, -2, if (playlist.watchLater) 0f else 1f))
+        if (!playlist.watchLater) actions.addView(button("Modifier", glyph = Glyph.MORE) {
+            optionSheet("Options de la playlist", listOf(
+                Triple(Glyph.LIST, "Renommer") {
+                    editLocalPlaylistName(playlist.name) { name ->
+                        localPlaylists.rename(playlist.id, name).also { if (it) show(Screen.LOCAL_PLAYLIST) }
+                    }
+                },
+                Triple(Glyph.TRASH, "Supprimer la playlist") {
+                    confirmSheet(Glyph.TRASH, "Supprimer cette playlist ?",
+                        "Cette action retire la playlist « ${playlist.name} » de ce téléphone.", "Supprimer", danger = true) {
+                        localPlaylists.delete(playlist.id)
+                        show(localPlaylistBack)
+                    }
+                }
+            ))
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        body.addView(actions)
+        gap(body)
+        if (playlist.videos.isEmpty()) {
+            empty(body, Glyph.SAVE, "Ajoute un lien ou utilise le bouton Enregistrer sur une vidéo.")
+            return
+        }
+        val videos = playlist.videos.map { saved ->
+            (knownVideos.get(saved.id) ?: saved).let { video -> video.copy(explicitShort = saved.explicitShort || video.explicitShort) }
+        }
+        videos.forEachIndexed { index, video ->
+            compactRow(body, video, Screen.LOCAL_PLAYLIST, showChannel = true, onPlay = {
+                if (video.explicitShort) {
+                    val clips = videos.filter(Video::explicitShort)
+                    openShorts(clips, clips.indexOf(video), Screen.LOCAL_PLAYLIST)
+                } else watch(video, Screen.LOCAL_PLAYLIST)
+            }, onOptions = {
+                fun refreshList() = show(Screen.LOCAL_PLAYLIST, readingOrigin?.scrollY ?: 0)
+                optionSheet(video.label, buildList {
+                    add(Triple(Glyph.SAVE, "Enregistrer dans une autre playlist") { chooseLocalPlaylist(video, playlist.id) })
+                    if (index > 0) add(Triple(Glyph.BACK, "Remonter d’une place") {
+                        localPlaylists.move(playlist.id, video.id, -1); refreshList()
+                    })
+                    if (index < videos.lastIndex) add(Triple(Glyph.FORWARD, "Descendre d’une place") {
+                        localPlaylists.move(playlist.id, video.id, 1); refreshList()
+                    })
+                    add(Triple(Glyph.TRASH, "Retirer de la playlist") {
+                        localPlaylists.remove(playlist.id, video.id)
+                        refreshList()
+                    })
+                })
+            })
+        }
+    }
+
+    private fun editLocalPlaylistName(previous: String = "", submit: (String) -> Boolean) {
+        editCollectionName(Glyph.LIST, if (previous.isBlank()) "Nouvelle playlist" else "Renommer la playlist",
+            "Nom de la playlist", if (previous.isBlank()) "Créer" else "Enregistrer", previous, submit)
+    }
+
+    private fun editCollectionName(glyph: Glyph, title: String, hint: String, action: String, typed: String = "",
+                                   submit: (String) -> Boolean) {
+        val field = input(hint).apply {
+            filters = arrayOf(android.text.InputFilter.LengthFilter(64))
+            setText(typed)
+            setSelection(length())
+        }
+        confirmSheet(glyph, title, "", action, extra = field) {
+            val name = field.text.toString().trim()
+            if (name.isBlank() || !submit(name)) {
+                editCollectionName(glyph, title, hint, action, name, submit)
+                notice(if (name.isBlank()) "Saisis un nom." else "Ce nom est déjà utilisé.")
+            }
+        }
+    }
+
+    private fun chooseLocalPlaylist(video: Video, except: String? = null) {
+        optionSheet("Enregistrer dans…", buildList {
+            localPlaylists.all().filterNot { it.id == except }.forEach { playlist ->
+                val saved = playlist.videos.any { it.id == video.id }
+                add(Triple(if (saved) Glyph.CHECK else Glyph.SAVE,
+                    if (saved) "Retirer de ${playlist.name}" else playlist.name) {
+                    if (saved) localPlaylists.remove(playlist.id, video.id) else localPlaylists.add(playlist.id, video)
+                    notice(if (saved) "Vidéo retirée de la liste." else "Vidéo enregistrée.", short = true)
+                })
+            }
+            add(Triple(Glyph.PLUS, "Nouvelle playlist") {
+                editLocalPlaylistName { title ->
+                    localPlaylists.create(title, video)?.let { notice("Vidéo enregistrée.", short = true); true } ?: false
+                }
+            })
+        })
     }
 
     private fun resumeShelf(from: Screen, limit: Int) {
@@ -2609,7 +2824,16 @@ class MainActivity : Activity() {
     private fun moveShort(delta: Int) {
         val session = shortPlayerSession
         if (session != null) shortPlaylist = session.items.toList()
-        val next = shortIndex + delta
+        var next = shortIndex + delta
+        if (session?.mode == ShortFeedMode.SUBSCRIPTIONS) {
+            val followed = followedChannels().mapTo(HashSet(), Channel::id)
+            val disliked = library.dislikedIds()
+            while (next in shortPlaylist.indices) {
+                val candidate = shortPlaylist[next]
+                if (candidate.channelId in followed && candidate.channelId !in hiddenIds && candidate.id !in disliked) break
+                next += delta
+            }
+        }
         if (next !in shortPlaylist.indices) {
             if (delta < 0) return
             if (session == null) {
@@ -2759,6 +2983,7 @@ class MainActivity : Activity() {
         val tabs = ChannelsTab.entries.filter { it != ChannelsTab.YOUTUBE || account.profile != null }
         if (channelsTab !in tabs) channelsTab = ChannelsTab.FOLLOWED
         segmented(tabs.map(ChannelsTab::title), tabs.indexOf(channelsTab)) { channelsTab = tabs[it]; show(Screen.CHANNELS) }
+        sectionLink("Groupes", Glyph.CHANNELS) { show(Screen.CHANNEL_GROUPS) }
         when (channelsTab) {
             ChannelsTab.FOLLOWED -> subscriptions(followed)
             ChannelsTab.LIKED -> {
@@ -2767,6 +2992,187 @@ class MainActivity : Activity() {
             }
             ChannelsTab.SUGGESTED -> suggestions()
             ChannelsTab.YOUTUBE -> youtubeSubscriptions()
+        }
+    }
+
+    private fun channelGroupIndex() {
+        body.addView(button("Nouveau groupe", primary = true, glyph = Glyph.PLUS) {
+            editCollectionName(Glyph.CHANNELS, "Nouveau groupe", "Nom du groupe", "Créer") { name ->
+                val group = subscriptionGroups.create(name) ?: return@editCollectionName false
+                channelGroupId = group.id
+                show(Screen.CHANNEL_GROUP)
+                chooseGroupMembers(group)
+                true
+            }
+        })
+        gap(body)
+        val groups = subscriptionGroups.all()
+        val followed = followedChannels()
+        if (groups.isEmpty()) empty(body, Glyph.CHANNELS, "Crée un groupe pour réunir les chaînes qui parlent d’un même sujet.")
+        groups.forEach { group ->
+            val count = group.channels(followed).size
+            sectionLink(group.name, Glyph.CHANNELS, if (count == 1) "1 chaîne" else "$count chaînes") {
+                channelGroupId = group.id
+                show(Screen.CHANNEL_GROUP)
+            }
+        }
+    }
+
+    private fun chooseGroupMembers(group: SubscriptionGroup) {
+        val followed = followedChannels().sortedBy { it.name.lowercase(Locale.FRENCH) }
+        if (followed.isEmpty()) {
+            confirmSheet(Glyph.CHANNELS, "Aucune chaîne suivie",
+                "Suis une chaîne depuis Abonnements pour pouvoir l’ajouter à ce groupe.", null, cancel = "Fermer")
+            return
+        }
+        val selected = group.channelIds.toMutableSet()
+        val checklist = column()
+        val options = followed.map { channel ->
+            val name = channel.name.ifBlank { channel.id }
+            val check = android.widget.CheckBox(this).apply {
+                text = name
+                setTextColor(textColor)
+                textSize = 15f
+                minimumHeight = dp(48)
+                isChecked = channel.id in selected
+                buttonTintList = android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(accent, muted))
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selected.add(channel.id) else selected.remove(channel.id)
+                }
+            }
+            checklist.addView(check, LinearLayout.LayoutParams(-1, -2))
+            name.lowercase(Locale.FRENCH) to check
+        }
+        val picker = column()
+        if (followed.size > 8) picker.addView(input("Filtrer mes chaînes").apply {
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    val filter = s?.toString()?.trim()?.lowercase(Locale.FRENCH).orEmpty()
+                    options.forEach { (name, check) -> check.visibility = if (filter in name) View.VISIBLE else View.GONE }
+                }
+            })
+        })
+        picker.addView(ScrollView(this).apply { addView(checklist) },
+            LinearLayout.LayoutParams(-1, minOf(dp(56) * followed.size, (frame.height * .38f).toInt())))
+        confirmSheet(Glyph.CHANNELS, "Chaînes du groupe", "", "Enregistrer", extra = picker) {
+            subscriptionGroups.setVisibleMembers(group.id, followed.mapTo(HashSet(), Channel::id), selected)
+            show(Screen.CHANNEL_GROUP)
+        }
+    }
+
+    private data class GroupFeed(val at: Long, val videos: List<Video>)
+    private val groupFeeds = HashMap<String, GroupFeed>()
+    private val groupFeedRequests = HashMap<String, MutableList<(Boolean) -> Unit>>()
+
+    private fun requestGroupFeed(channel: Channel, completed: (Boolean) -> Unit) {
+        val inFlight = groupFeedRequests[channel.id]
+        if (inFlight != null) {
+            inFlight += completed
+            return
+        }
+        groupFeedRequests[channel.id] = mutableListOf(completed)
+        feedPool.execute {
+            val result = runCatching { Catalog("").feed(channel.id).second }
+            runOnUiThread {
+                val callbacks = groupFeedRequests.remove(channel.id) ?: return@runOnUiThread
+                if (isDestroyed) return@runOnUiThread
+                result.onSuccess { groupFeeds[channel.id] = GroupFeed(android.os.SystemClock.elapsedRealtime(), it) }
+                callbacks.forEach { it(result.isSuccess) }
+            }
+        }
+    }
+
+    private fun channelGroupDetails() {
+        val group = subscriptionGroups.get(channelGroupId) ?: return
+        val members = group.channels(followedChannels()).filterNot { it.id in hiddenIds }
+        val ids = members.mapTo(HashSet(), Channel::id)
+        val buttons = row()
+        buttons.addView(button("Chaînes (${members.size})", glyph = Glyph.CHANNELS) { chooseGroupMembers(group) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        buttons.addView(button("Modifier", glyph = Glyph.MORE) {
+            optionSheet("Options du groupe", listOf(
+                Triple(Glyph.LIST, "Renommer") {
+                    editCollectionName(Glyph.CHANNELS, "Renommer le groupe", "Nom du groupe", "Enregistrer", group.name) { name ->
+                        subscriptionGroups.rename(group.id, name).also { if (it) show(Screen.CHANNEL_GROUP) }
+                    }
+                },
+                Triple(Glyph.TRASH, "Supprimer le groupe") {
+                    confirmSheet(Glyph.TRASH, "Supprimer ce groupe ?",
+                        "Tes chaînes resteront dans Abonnements.", "Supprimer", danger = true) {
+                        subscriptionGroups.delete(group.id)
+                        show(Screen.CHANNEL_GROUPS)
+                    }
+                }
+            ))
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        body.addView(buttons)
+        gap(body)
+        if (members.isEmpty()) {
+            empty(body, Glyph.CHANNELS, "Ajoute des chaînes suivies au groupe pour voir leurs dernières publications.")
+            return
+        }
+        val currentIndex = channelIndex.ready()
+        val avatars = row()
+        channelsByLatestUpload(members, currentIndex.asSequence()).forEach { channel ->
+            avatars.addView(avatar(channel.id, channel.name, 40), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
+        }
+        body.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(avatars)
+        })
+        gap(body)
+        section(body, "Dernières publications", null)
+        val items = column().also(body::addView)
+        val status = column().also(body::addView)
+        val expected = generation
+        var visible = 30
+        var displayed = emptyList<Video>()
+        fun render() {
+            val videos = newestGroupVideos(ids, channelIndex.ready(), members.flatMap { groupFeeds[it.id]?.videos.orEmpty() })
+            if (videos == displayed && items.childCount > 0) return
+            displayed = videos
+            items.removeAllViews()
+            val clips = videos.filter(Video::explicitShort)
+            videos.take(visible).forEach { video ->
+                compactRow(items, video, Screen.CHANNEL_GROUP, showChannel = true, onPlay = {
+                    if (video.explicitShort) openShorts(clips, clips.indexOf(video), Screen.CHANNEL_GROUP)
+                    else watch(video, Screen.CHANNEL_GROUP)
+                })
+            }
+            if (videos.size > visible) items.addView(button("Afficher plus") {
+                visible += 30
+                displayed = emptyList()
+                render()
+            })
+        }
+        render()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val stale = members.filterNot {
+            channelIndex.checkedWithin(it.id, 5 * 60_000L) || groupFeeds[it.id]?.let { feed -> now - feed.at < 5 * 60_000L } == true
+        }
+        if (stale.isEmpty()) {
+            if (displayed.isEmpty()) status.addView(label("Aucune publication récente.", 14, muted))
+            return
+        }
+        status.addView(label("Actualisation des publications…", 14, muted))
+        var pending = stale.size
+        var failed = false
+        stale.forEach { channel ->
+            requestGroupFeed(channel) { success ->
+                if (generation != expected) return@requestGroupFeed
+                if (!success) failed = true
+                if (--pending == 0) {
+                    status.removeAllViews()
+                    render()
+                    if (failed) {
+                        status.addView(label("Certaines chaînes sont temporairement indisponibles.", 14, muted))
+                        status.addView(button("Réessayer") { show(Screen.CHANNEL_GROUP, readingOrigin?.scrollY ?: 0) })
+                    } else if (displayed.isEmpty()) status.addView(label("Aucune publication récente.", 14, muted))
+                }
+            }
         }
     }
 
@@ -3077,19 +3483,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openLink(short: Boolean) {
-        ask(if (short) "Ajouter un Short" else "Ouvrir une vidéo", "Lien YouTube", limit = 500) { input ->
+    private fun openLink() {
+        ask("Ouvrir une vidéo", "Lien YouTube", limit = 500) { input ->
             val parsed = YouTubeLinks.video(input)
-            if (parsed == null || (short && !parsed.explicitShort)) {
-                notice(if (short) "Colle un lien youtube.com/shorts/…" else "Lien vidéo YouTube invalide.")
-                return@ask
-            }
-            if (short) {
-                library.saveShort(parsed)
-                openShorts(library.shorts(), 0)
-            } else {
-                watch(parsed, screen)
-            }
+            if (parsed == null) notice("Lien vidéo YouTube invalide.")
+            else watch(parsed, screen)
         }
     }
 
@@ -3350,6 +3748,7 @@ class MainActivity : Activity() {
             notice(if (now) "Noté : moins de vidéos comme celle-ci." else "Vidéo rétablie.", short = true)
         })
         actions.addView(pillAction(Glyph.SHARE, "Partager") { share(current) })
+        actions.addView(pillAction(Glyph.SAVE, "Enregistrer") { chooseLocalPlaylist(current) })
         actions.addView(pillAction(Glyph.DOWNLOAD, "Télécharger") { downloads.open(current) })
         if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE))
             actions.addView(pillAction(Glyph.PIP, "Mini-lecteur") { enterPictureInPictureNow() })
@@ -3760,12 +4159,14 @@ class MainActivity : Activity() {
         var captions = false
         options.setOnClickListener {
             optionSheet("Options du Short", buildList {
-                if (watchBack == Screen.SHORTS) {
-                    val nextMode = !library.discoverShortsOnly
-                    add(Triple(Glyph.SPARK, if (nextMode) "Passer à Découverte" else "Revenir à Pour toi") {
-                        selectShortMode(nextMode)
+                add(Triple(Glyph.SAVE, "Enregistrer dans une playlist") { chooseLocalPlaylist(current) })
+                if (watchBack == Screen.SHORTS) add(Triple(Glyph.SHORTS, "Changer de fil Shorts") {
+                    optionSheet("Fil Shorts", ShortFeedMode.entries.map { mode ->
+                        Triple(if (mode == library.shortFeedMode) Glyph.CHECK else Glyph.SHORTS, mode.title) {
+                            if (mode != library.shortFeedMode) selectShortMode(mode)
+                        }
                     })
-                }
+                })
                 add(Triple(Glyph.LIST, "Description") {
                     confirmSheet(Glyph.LIST, current.label,
                         current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } }, null, cancel = "Fermer")
@@ -4190,6 +4591,7 @@ class MainActivity : Activity() {
                 knownVideos.put(resolved.id, resolved)
                 library.enrichLike(resolved)
                 library.enrichWatch(resolved)
+                localPlaylists.enrich(resolved)
                 update(resolved)
             }
         }
@@ -6114,7 +6516,8 @@ class MainActivity : Activity() {
 
     /** Vignette à gauche, texte à droite : liste compacte des vidéos d’une chaîne, de l’historique, etc. */
     internal fun compactRow(list: LinearLayout, video: Video, from: Screen, showChannel: Boolean = false,
-                            note: String? = null, onPlay: () -> Unit = { watch(video, from) }) {
+                            note: String? = null, onPlay: () -> Unit = { watch(video, from) },
+                            onOptions: (() -> Unit)? = null) {
         val line = row().apply {
             gravity = Gravity.TOP
             setPadding(0, dp(6), 0, dp(6))
@@ -6140,7 +6543,8 @@ class MainActivity : Activity() {
         line.addView(copy, LinearLayout.LayoutParams(0, -2, .55f))
         val side = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
         side.addView(videoHeart(video))
-        side.addView(videoMenu(video, line))
+        side.addView(if (onOptions == null) videoMenu(video, line)
+            else iconButton(Glyph.MORE, "Options pour ${video.label}") { onOptions() })
         line.addView(side)
         list.addView(line, LinearLayout.LayoutParams(-1, -2))
         if (video.title.isBlank()) {
@@ -6153,6 +6557,7 @@ class MainActivity : Activity() {
                         val resolved = details.copy(explicitShort = video.explicitShort)
                         knownVideos.put(resolved.id, resolved)
                         library.enrichLike(resolved)
+                        if (from == Screen.LOCAL_PLAYLIST) localPlaylists.enrich(resolved)
                         (copy.getChildAt(0) as TextView).text = resolved.label
                         line.contentDescription = resolved.label
                     }
@@ -6316,20 +6721,25 @@ class MainActivity : Activity() {
         if (videos.isEmpty()) return
         if (title != null) shortShelfHeader(parent, title, more)
         videos.take(limit).chunked(columns).forEachIndexed { rowIndex, entries ->
-            val line = row().apply { gravity = Gravity.TOP }
-            for (slot in 0 until columns) {
+            addShortRow(parent, columns) { slot ->
                 val video = entries.getOrNull(slot)
-                val cell = if (video == null) View(this) else shortTile(video) {
+                if (video == null) View(this) else shortTile(video) {
                     val index = rowIndex * columns + slot
                     if (onPlay != null) onPlay(index) else openShortFromShelf(videos, index, from)
                 }.also { trackChannel(it, video.channelId, keepSpace = true) }
-                line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                    if (slot > 0) marginStart = dp(8)
-                })
             }
-            parent.addView(line, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
         gap(parent)
+    }
+
+    private fun addShortRow(parent: LinearLayout, columns: Int, tile: (Int) -> View) {
+        val line = row().apply { gravity = Gravity.TOP }
+        repeat(columns) { slot ->
+            line.addView(tile(slot), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (slot > 0) marginStart = dp(8)
+            })
+        }
+        parent.addView(line, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
 
     internal fun shortTile(video: Video, play: () -> Unit): View {
@@ -6421,6 +6831,7 @@ class MainActivity : Activity() {
         val menu = iconButton(Glyph.MORE, "Options pour ${video.label}")
         menu.setOnClickListener {
             optionSheet("Options de la vidéo", listOf(
+                Triple(Glyph.SAVE, "Enregistrer dans une playlist") { chooseLocalPlaylist(video) },
                 Triple(Glyph.HEART, if (library.isLiked(video.id)) "Retirer des J’aime" else "Ajouter aux J’aime") {
                     library.toggleLike(video)
                     feedCache = null
@@ -7483,6 +7894,10 @@ class MainActivity : Activity() {
             screen == Screen.CHANNEL -> show(channelBack, channelBackY)
             screen == Screen.SETTINGS && settingsPage != null -> openSettings()
             screen == Screen.HISTORY -> show(historyBack).also { historyBack = Screen.LIBRARY }
+            screen == Screen.LOCAL_PLAYLIST -> show(localPlaylistBack)
+            screen == Screen.LOCAL_PLAYLISTS -> show(Screen.LIBRARY)
+            screen == Screen.CHANNEL_GROUP -> show(Screen.CHANNEL_GROUPS)
+            screen == Screen.CHANNEL_GROUPS -> show(Screen.CHANNELS)
             screen != Screen.HOME -> show(Screen.HOME)
             else -> super.onBackPressed()
         }
