@@ -172,8 +172,33 @@ class MainActivity : Activity() {
         var hasMore = mode != ShortFeedMode.SUBSCRIPTIONS || knownChannels.isNotEmpty()
         var failure: Throwable? = null
         var retryAt = 0L
+        /** Nouvelles tentatives automatiques après des échecs consécutifs (remis à zéro au premier succès). */
+        var autoRetries = 0
+        var retryScheduled = false
     }
     private var shortSession: ShortSession? = null
+
+    /**
+     * Connexion capricieuse : la suite des Shorts est redemandée toute seule (2 s, 5 s, 15 s, 30 s, puis 60 s ;
+     * après une limite YouTube, à l’heure indiquée), tant que la grille ou le lecteur l’attend.
+     */
+    private fun scheduleShortRetry(session: ShortSession): Boolean {
+        if (session.retryScheduled) return true
+        if (session.autoRetries >= 6 || !session.hasMore) return false
+        val wait = if ((session.failure as? GoogleHttpFailure)?.status == 429) {
+            (session.retryAt - System.currentTimeMillis()).coerceAtLeast(1_000) + 500
+        } else longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000, 60_000)[session.autoRetries]
+        session.autoRetries++
+        session.retryScheduled = true
+        frame.postDelayed({
+            session.retryScheduled = false
+            val active = screen == Screen.SHORTS && shortSession === session ||
+                screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
+            if (active && session.failure != null && !session.loading) loadShortPage(session, retry = true, preferBuffered = true)
+            else if (shortSession === session) shortSessionChanged?.invoke()
+        }, wait)
+        return true
+    }
     /** Dernier Short regardé depuis l’onglet Shorts : le prochain toucher reprend juste après. */
     private var shortsTabResume = -1
     /** Short regardé au moment de revenir du lecteur à la grille : la grille se replace sur lui. */
@@ -2283,11 +2308,13 @@ class MainActivity : Activity() {
             when {
                 hidden -> Unit
                 session.loading -> status.addView(label("Recherche de Shorts…", 14, muted))
+                session.failure != null && session.retryScheduled ->
+                    status.addView(label("Connexion difficile : nouvelle tentative dans un instant…", 14, muted))
                 session.failure != null -> {
                     val limited = (session.failure as? GoogleHttpFailure)?.status == 429
                     status.addView(label(if (limited) "YouTube limite temporairement les requêtes. Les Shorts chargés restent disponibles."
                         else "La suite des Shorts est momentanément indisponible.", 14, muted))
-                    status.addView(button("Réessayer") { loadShortPage(session, retry = true) })
+                    status.addView(button("Réessayer") { session.autoRetries = 0; loadShortPage(session, retry = true) })
                 }
                 session.hasMore -> status.addView(button("Charger la suite") { loadShortPage(session, preferBuffered = true) })
                 session.items.isEmpty() -> {
@@ -2412,7 +2439,7 @@ class MainActivity : Activity() {
         if (!retry && screen == Screen.SHORT_PLAYER && shortPlayerSession === session &&
             session.items.size - shortIndex > SHORT_WINDOW) return
         if (System.currentTimeMillis() < session.retryAt) {
-            if (retry) notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
+            if (retry && !session.retryScheduled) notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
             return
         }
         session.loading = true
@@ -2429,6 +2456,8 @@ class MainActivity : Activity() {
                 val http = result.failure as? GoogleHttpFailure
                 if (http?.status == 429) session.retryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
                 if (http?.status != 429) session.sourcesRead++
+                val retrying = result.failure != null && scheduleShortRetry(session)
+                if (result.failure == null) session.autoRetries = 0
                 result.videos.filterNot { it.id in session.published }.forEach { session.pending.putIfAbsent(it.id, it) }
                 session.discoveryIds.addAll(result.exploration)
                 val warmUp = session.warmingUp && session.hasMore && http?.status != 429
@@ -2456,6 +2485,11 @@ class MainActivity : Activity() {
                 if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
                     pendingShortAdvance = null
                     if (shortIndex + 1 in session.items.indices || session.hasMore && session.failure == null) moveShort(1)
+                    else if (retrying) {
+                        // La nouvelle tentative avancera d’elle-même dès que la suite arrive.
+                        pendingShortAdvance = shortIndex
+                        notice("Connexion difficile, nouvelle tentative…", short = true)
+                    }
                     else if (session.failure != null) notice("La suite des Shorts est momentanément indisponible.")
                     else notice("Tu as atteint la fin des Shorts disponibles.")
                 }
