@@ -1968,7 +1968,8 @@ class MainActivity : Activity() {
                             background = ripple(Color.TRANSPARENT, 14)
                             isFocusable = true
                             contentDescription = video.title
-                            setOnClickListener { watch(video, Screen.SEARCH) }
+                            // Retour vers l’écran d’où l’aperçu a été ouvert (Recherche ou Abonnements).
+                            setOnClickListener { watch(video, screen) }
                         }
                         val width = if (shortClip) dp(96) else dp(168)
                         val height = if (shortClip) dp(150) else dp(94)
@@ -3376,7 +3377,10 @@ class MainActivity : Activity() {
         if (suggested.isEmpty()) {
             empty(body, Glyph.SPARK, "Regarde ou aime des vidéos pour recevoir des suggestions de chaînes.")
         }
-        suggested.take(channelSuggestionsShown).forEach { suggestionCard(body, it) }
+        // Chaque suggestion se déplie sur ses dernières vidéos et Shorts, comme dans la recherche.
+        suggested.take(channelSuggestionsShown).forEach {
+            suggestionCard(body, it, preview = ChannelProfile(it.channel.id, it.channel.name))
+        }
         if (dismissed.isNotEmpty()) body.addView(button("Chaînes écartées") {
             optionSheet("Rétablir une chaîne", dismissed.map { channel ->
                 Triple(Glyph.REFRESH, channel.name.ifBlank { channel.id }) {
