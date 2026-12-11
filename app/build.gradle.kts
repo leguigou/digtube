@@ -25,8 +25,8 @@ android {
         applicationId = "fr.digtube"
         minSdk = 30
         targetSdk = 35
-        versionCode = 97
-        versionName = "0.5.85"
+        versionCode = 98
+        versionName = "0.5.86"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

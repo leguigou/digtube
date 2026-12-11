@@ -172,8 +172,33 @@ class MainActivity : Activity() {
         var hasMore = mode != ShortFeedMode.SUBSCRIPTIONS || knownChannels.isNotEmpty()
         var failure: Throwable? = null
         var retryAt = 0L
+        /** Nouvelles tentatives automatiques après des échecs consécutifs (remis à zéro au premier succès). */
+        var autoRetries = 0
+        var retryScheduled = false
     }
     private var shortSession: ShortSession? = null
+
+    /**
+     * Connexion capricieuse : la suite des Shorts est redemandée toute seule (2 s, 5 s, 15 s, 30 s, puis 60 s ;
+     * après une limite YouTube, à l’heure indiquée), tant que la grille ou le lecteur l’attend.
+     */
+    private fun scheduleShortRetry(session: ShortSession): Boolean {
+        if (session.retryScheduled) return true
+        if (session.autoRetries >= 6 || !session.hasMore) return false
+        val wait = if ((session.failure as? GoogleHttpFailure)?.status == 429) {
+            (session.retryAt - System.currentTimeMillis()).coerceAtLeast(1_000) + 500
+        } else longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000, 60_000)[session.autoRetries]
+        session.autoRetries++
+        session.retryScheduled = true
+        frame.postDelayed({
+            session.retryScheduled = false
+            val active = screen == Screen.SHORTS && shortSession === session ||
+                screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
+            if (active && session.failure != null && !session.loading) loadShortPage(session, retry = true, preferBuffered = true)
+            else if (shortSession === session) shortSessionChanged?.invoke()
+        }, wait)
+        return true
+    }
     /** Dernier Short regardé depuis l’onglet Shorts : le prochain toucher reprend juste après. */
     private var shortsTabResume = -1
     /** Short regardé au moment de revenir du lecteur à la grille : la grille se replace sur lui. */
@@ -2283,11 +2308,13 @@ class MainActivity : Activity() {
             when {
                 hidden -> Unit
                 session.loading -> status.addView(label("Recherche de Shorts…", 14, muted))
+                session.failure != null && session.retryScheduled ->
+                    status.addView(label("Connexion difficile : nouvelle tentative dans un instant…", 14, muted))
                 session.failure != null -> {
                     val limited = (session.failure as? GoogleHttpFailure)?.status == 429
                     status.addView(label(if (limited) "YouTube limite temporairement les requêtes. Les Shorts chargés restent disponibles."
                         else "La suite des Shorts est momentanément indisponible.", 14, muted))
-                    status.addView(button("Réessayer") { loadShortPage(session, retry = true) })
+                    status.addView(button("Réessayer") { session.autoRetries = 0; loadShortPage(session, retry = true) })
                 }
                 session.hasMore -> status.addView(button("Charger la suite") { loadShortPage(session, preferBuffered = true) })
                 session.items.isEmpty() -> {
@@ -2412,7 +2439,7 @@ class MainActivity : Activity() {
         if (!retry && screen == Screen.SHORT_PLAYER && shortPlayerSession === session &&
             session.items.size - shortIndex > SHORT_WINDOW) return
         if (System.currentTimeMillis() < session.retryAt) {
-            if (retry) notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
+            if (retry && !session.retryScheduled) notice("YouTube limite encore les requêtes. Réessaie dans un instant.")
             return
         }
         session.loading = true
@@ -2429,6 +2456,8 @@ class MainActivity : Activity() {
                 val http = result.failure as? GoogleHttpFailure
                 if (http?.status == 429) session.retryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
                 if (http?.status != 429) session.sourcesRead++
+                val retrying = result.failure != null && scheduleShortRetry(session)
+                if (result.failure == null) session.autoRetries = 0
                 result.videos.filterNot { it.id in session.published }.forEach { session.pending.putIfAbsent(it.id, it) }
                 session.discoveryIds.addAll(result.exploration)
                 val warmUp = session.warmingUp && session.hasMore && http?.status != 429
@@ -2456,6 +2485,11 @@ class MainActivity : Activity() {
                 if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
                     pendingShortAdvance = null
                     if (shortIndex + 1 in session.items.indices || session.hasMore && session.failure == null) moveShort(1)
+                    else if (retrying) {
+                        // La nouvelle tentative avancera d’elle-même dès que la suite arrive.
+                        pendingShortAdvance = shortIndex
+                        notice("Connexion difficile, nouvelle tentative…", short = true)
+                    }
                     else if (session.failure != null) notice("La suite des Shorts est momentanément indisponible.")
                     else notice("Tu as atteint la fin des Shorts disponibles.")
                 }
@@ -2796,9 +2830,12 @@ class MainActivity : Activity() {
         })
     }
 
-    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen, startAt: Double = 0.0) {
+    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen, startAt: Double = 0.0,
+                            source: ShortSource? = null) {
         shortPlayerSession = null
         pendingShortAdvance = null
+        shortSource = source
+        shortSourceLoading = false
         shortPlaylist = videos
         shortIndex = index
         shortTail = null
@@ -2813,8 +2850,40 @@ class MainActivity : Activity() {
      */
     private var shortTail: ShortSession? = null
 
+    /** Suite de la liste d’origine (les Shorts d’une chaîne) : lue jusqu’au bout avant de passer au fil Shorts recommandé. */
+    internal class ShortSource(val hasMore: () -> Boolean, val load: ((List<Video>) -> Unit) -> Unit)
+
+    private var shortSource: ShortSource? = null
+    private var shortSourceLoading = false
+
+    /** Près du bas de la page, [action] charge la suite (null : rien). Vérifié tout de suite si la page est courte. */
+    internal fun setNearBottom(action: (() -> Unit)?) {
+        if (screen != Screen.CHANNEL) return
+        onNearBottom = action
+        if (action != null) readingOrigin?.post { if (onNearBottom === action) checkNearBottom() }
+    }
+
     private fun extendShortPlaylist() {
         if (shortPlayerSession != null || screen != Screen.SHORT_PLAYER) return
+        val source = shortSource
+        if (source != null && source.hasMore()) {
+            if (shortPlaylist.size - shortIndex <= 8 && !shortSourceLoading) {
+                shortSourceLoading = true
+                source.load { found ->
+                    if (shortSource !== source) return@load
+                    shortSourceLoading = false
+                    if (shortPlayerSession != null || screen != Screen.SHORT_PLAYER) return@load
+                    val present = shortPlaylist.mapTo(HashSet(), Video::id)
+                    val extra = found.filter { it.id !in present }
+                    if (extra.isNotEmpty()) shortPlaylist = shortPlaylist + extra
+                    if (pendingShortAdvance == shortIndex) {
+                        pendingShortAdvance = null
+                        moveShort(1)
+                    } else if (extra.isEmpty()) extendShortPlaylist()
+                }
+            }
+            return
+        }
         val tail = shortTail ?: ensureShortSession().also { shortTail = it }
         val present = shortPlaylist.mapTo(HashSet(), Video::id)
         val extra = tail.items.filter { it.id !in present }
@@ -2841,6 +2910,12 @@ class MainActivity : Activity() {
                 // Liste ouverte ailleurs : on enchaîne sur le fil Shorts (chargé si besoin), sans message.
                 extendShortPlaylist()
                 if (next in shortPlaylist.indices) { moveShort(delta); return }
+                if (shortSourceLoading) {
+                    // Les Shorts suivants de la chaîne arrivent : on avance dès qu’ils sont là.
+                    if (pendingShortAdvance != shortIndex) notice("Chargement des Shorts suivants…", short = true)
+                    pendingShortAdvance = shortIndex
+                    return
+                }
                 val tail = shortTail
                 if (tail != null && tail.hasMore) {
                     pendingShortAdvance = shortIndex
@@ -3943,6 +4018,12 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), dp(18))
             visibility = View.GONE
         }
+        val fadePauseBadge = Runnable {
+            pauseBadge.animate().alpha(0f).setDuration(220).withEndAction {
+                pauseBadge.visibility = View.GONE
+                pauseBadge.alpha = 1f
+            }.start()
+        }
         if (directPlayer != null) {
             // PlayerView sans commandes ignore les appuis : un calque transparent les reçoit.
             val tapLayer = View(this)
@@ -3953,8 +4034,16 @@ class MainActivity : Activity() {
                 if (directPlayer.wantsToPlay) directPlayer.pause() else directPlayer.play()
                 val paused = !directPlayer.wantsToPlay
                 playerPaused = paused
+                // L’icône confirme la pause puis s’efface : elle ne reste pas au milieu de l’image.
+                // La pause reste visible par la barre image par image en haut et le point de la barre de lecture.
+                pauseBadge.removeCallbacks(fadePauseBadge)
+                pauseBadge.animate().cancel()
+                pauseBadge.alpha = 1f
                 pauseBadge.visibility = if (paused) View.VISIBLE else View.GONE
-                if (paused) pop(pauseBadge)
+                if (paused) {
+                    pop(pauseBadge)
+                    pauseBadge.postDelayed(fadePauseBadge, 700)
+                }
             }
         }
         val chrome = FrameLayout(this)
@@ -4114,7 +4203,7 @@ class MainActivity : Activity() {
                 })
             shortTick = { position, duration ->
                 timeline.update(position, duration)
-                pauseBadge.visibility = if (playerPaused && !scrubbing && directPlayer.duration > 0) View.VISIBLE else View.GONE
+                if (!playerPaused || scrubbing) pauseBadge.visibility = View.GONE
             }
             chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(14) })
         }
@@ -6650,10 +6739,54 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(2), dp(4), dp(2))
             visibility = View.GONE
         }
-        fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }
-        bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente") { player.step(-1) })
+        fun tool(glyph: Glyph, text: String, direction: Int = 0, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
+            // Flèche maintenue : image par image en continu, au rythme où le lecteur affiche chaque image.
+            var held = false
+            val repeat = object : Runnable {
+                override fun run() {
+                    if (!isShown) return
+                    held = true
+                    if (player.stepIdle) player.step(direction)
+                    postDelayed(this, 45)
+                }
+            }
+            // Au toucher, une pastille au dégradé de la marque (violet → rose) s’allume derrière l’icône.
+            background = null
+            val glow = View(context).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+                    shape = GradientDrawable.OVAL
+                }
+                alpha = 0f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(glow, 0, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
+            @Suppress("ClickableViewAccessibility")
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        held = false
+                        if (direction != 0) postDelayed(repeat, 350)
+                        glow.animate().cancel()
+                        glow.scaleX = .7f; glow.scaleY = .7f
+                        glow.animate().setStartDelay(0).alpha(1f).scaleX(1f).scaleY(1f).setDuration(90).start()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        removeCallbacks(repeat)
+                        glow.animate().alpha(0f).setStartDelay(140).setDuration(220).start()
+                        // Après un défilement continu, le relâcher ne compte pas comme un pas de plus.
+                        if (held) {
+                            held = false
+                            isPressed = false
+                            return@setOnTouchListener true
+                        }
+                    }
+                }
+                false
+            }
+        }
+        bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente", -1) { player.step(-1) })
         bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video, tapped) {} })
-        bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
+        bar.addView(tool(Glyph.CHEVRON, "Image suivante", 1) { player.step(1) })
         host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })
         return { playing ->
             // Masquée quand les commandes complètes sont affichées (elles ont déjà ‹ et ›).
@@ -6681,11 +6814,11 @@ class MainActivity : Activity() {
         parent.addView(head)
     }
 
-    private fun openShortFromShelf(videos: List<Video>, index: Int, from: Screen) {
+    internal fun openShortFromShelf(videos: List<Video>, index: Int, from: Screen, source: ShortSource? = null) {
         val playlist = videos.map { candidate ->
             knownVideos.get(candidate.id)?.copy(explicitShort = candidate.explicitShort) ?: candidate
         }
-        openShorts(playlist, index, from)
+        openShorts(playlist, index, from, source = source)
     }
 
     private fun shortCarousel(parent: LinearLayout, videos: List<Video>) {
@@ -6963,7 +7096,10 @@ class MainActivity : Activity() {
         // YouTube) : l’image déjà affichée pour cette vidéo sert de remplaçant, la nouvelle la remplace sans fondu.
         if (thumbnails.get(url) == null) lastThumbs.get(video.id)?.let(thumbnails::get)?.let(image::setImageBitmap)
         lastThumbs.put(video.id, url)
-        loadImage(url, image, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap)
+        // Les miniatures de Shorts fournies par YouTube sont des adresses signées qui expirent (fil gardé d’un
+        // lancement à l’autre) : si elle ne répond plus, la miniature standard de la vidéo prend le relais.
+        val fallback = "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg".takeIf { it != url && YouTubeLinks.isVideoId(video.id) }
+        loadImage(url, image, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap, fallback)
         return image
     }
 
@@ -6983,7 +7119,7 @@ class MainActivity : Activity() {
 
     /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
     internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
-                           onBitmap: ((android.graphics.Bitmap) -> Unit)? = null) {
+                           onBitmap: ((android.graphics.Bitmap) -> Unit)? = null, fallback: String? = null) {
         if (!url.startsWith("https://")) return
         imageWindow[image] = url to kind
         val existing = thumbnails.get(url)
@@ -6992,6 +7128,13 @@ class MainActivity : Activity() {
             // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
             val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
                 imageStore.decode(kind, bytes)?.also { imageStore.write(kind, url, bytes) }
+            }
+            if (bitmap == null && fallback != null) {
+                runOnUiThread {
+                    // L’image a pu être réutilisée pour une autre adresse entre-temps.
+                    if (!isDestroyed && imageWindow[image]?.first == url) loadImage(fallback, image, kind, onBitmap)
+                }
+                return@execute
             }
             bitmap?.let { bitmap ->
                 thumbnails.put(url, bitmap)
