@@ -2796,9 +2796,12 @@ class MainActivity : Activity() {
         })
     }
 
-    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen, startAt: Double = 0.0) {
+    internal fun openShorts(videos: List<Video>, index: Int, from: Screen = screen, startAt: Double = 0.0,
+                            source: ShortSource? = null) {
         shortPlayerSession = null
         pendingShortAdvance = null
+        shortSource = source
+        shortSourceLoading = false
         shortPlaylist = videos
         shortIndex = index
         shortTail = null
@@ -2813,8 +2816,40 @@ class MainActivity : Activity() {
      */
     private var shortTail: ShortSession? = null
 
+    /** Suite de la liste d’origine (les Shorts d’une chaîne) : lue jusqu’au bout avant de passer au fil Shorts recommandé. */
+    internal class ShortSource(val hasMore: () -> Boolean, val load: ((List<Video>) -> Unit) -> Unit)
+
+    private var shortSource: ShortSource? = null
+    private var shortSourceLoading = false
+
+    /** Près du bas de la page, [action] charge la suite (null : rien). Vérifié tout de suite si la page est courte. */
+    internal fun setNearBottom(action: (() -> Unit)?) {
+        if (screen != Screen.CHANNEL) return
+        onNearBottom = action
+        if (action != null) readingOrigin?.post { if (onNearBottom === action) checkNearBottom() }
+    }
+
     private fun extendShortPlaylist() {
         if (shortPlayerSession != null || screen != Screen.SHORT_PLAYER) return
+        val source = shortSource
+        if (source != null && source.hasMore()) {
+            if (shortPlaylist.size - shortIndex <= 8 && !shortSourceLoading) {
+                shortSourceLoading = true
+                source.load { found ->
+                    if (shortSource !== source) return@load
+                    shortSourceLoading = false
+                    if (shortPlayerSession != null || screen != Screen.SHORT_PLAYER) return@load
+                    val present = shortPlaylist.mapTo(HashSet(), Video::id)
+                    val extra = found.filter { it.id !in present }
+                    if (extra.isNotEmpty()) shortPlaylist = shortPlaylist + extra
+                    if (pendingShortAdvance == shortIndex) {
+                        pendingShortAdvance = null
+                        moveShort(1)
+                    } else if (extra.isEmpty()) extendShortPlaylist()
+                }
+            }
+            return
+        }
         val tail = shortTail ?: ensureShortSession().also { shortTail = it }
         val present = shortPlaylist.mapTo(HashSet(), Video::id)
         val extra = tail.items.filter { it.id !in present }
@@ -2841,6 +2876,12 @@ class MainActivity : Activity() {
                 // Liste ouverte ailleurs : on enchaîne sur le fil Shorts (chargé si besoin), sans message.
                 extendShortPlaylist()
                 if (next in shortPlaylist.indices) { moveShort(delta); return }
+                if (shortSourceLoading) {
+                    // Les Shorts suivants de la chaîne arrivent : on avance dès qu’ils sont là.
+                    if (pendingShortAdvance != shortIndex) notice("Chargement des Shorts suivants…", short = true)
+                    pendingShortAdvance = shortIndex
+                    return
+                }
                 val tail = shortTail
                 if (tail != null && tail.hasMore) {
                     pendingShortAdvance = shortIndex
@@ -6681,11 +6722,11 @@ class MainActivity : Activity() {
         parent.addView(head)
     }
 
-    private fun openShortFromShelf(videos: List<Video>, index: Int, from: Screen) {
+    internal fun openShortFromShelf(videos: List<Video>, index: Int, from: Screen, source: ShortSource? = null) {
         val playlist = videos.map { candidate ->
             knownVideos.get(candidate.id)?.copy(explicitShort = candidate.explicitShort) ?: candidate
         }
-        openShorts(playlist, index, from)
+        openShorts(playlist, index, from, source = source)
     }
 
     private fun shortCarousel(parent: LinearLayout, videos: List<Video>) {
@@ -6963,7 +7004,10 @@ class MainActivity : Activity() {
         // YouTube) : l’image déjà affichée pour cette vidéo sert de remplaçant, la nouvelle la remplace sans fondu.
         if (thumbnails.get(url) == null) lastThumbs.get(video.id)?.let(thumbnails::get)?.let(image::setImageBitmap)
         lastThumbs.put(video.id, url)
-        loadImage(url, image, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap)
+        // Les miniatures de Shorts fournies par YouTube sont des adresses signées qui expirent (fil gardé d’un
+        // lancement à l’autre) : si elle ne répond plus, la miniature standard de la vidéo prend le relais.
+        val fallback = "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg".takeIf { it != url && YouTubeLinks.isVideoId(video.id) }
+        loadImage(url, image, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap, fallback)
         return image
     }
 
@@ -6983,7 +7027,7 @@ class MainActivity : Activity() {
 
     /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
     internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
-                           onBitmap: ((android.graphics.Bitmap) -> Unit)? = null) {
+                           onBitmap: ((android.graphics.Bitmap) -> Unit)? = null, fallback: String? = null) {
         if (!url.startsWith("https://")) return
         imageWindow[image] = url to kind
         val existing = thumbnails.get(url)
@@ -6992,6 +7036,13 @@ class MainActivity : Activity() {
             // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
             val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
                 imageStore.decode(kind, bytes)?.also { imageStore.write(kind, url, bytes) }
+            }
+            if (bitmap == null && fallback != null) {
+                runOnUiThread {
+                    // L’image a pu être réutilisée pour une autre adresse entre-temps.
+                    if (!isDestroyed && imageWindow[image]?.first == url) loadImage(fallback, image, kind, onBitmap)
+                }
+                return@execute
             }
             bitmap?.let { bitmap ->
                 thumbnails.put(url, bitmap)

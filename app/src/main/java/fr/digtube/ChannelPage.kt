@@ -190,6 +190,7 @@ internal class ChannelPage(private val a: MainActivity) {
     private fun renderContent() {
         val box = content ?: return
         box.removeAllViews()
+        a.setNearBottom(null)
         when (tab) {
             0 -> home(box)
             1 -> videos(box)
@@ -239,8 +240,18 @@ internal class ChannelPage(private val a: MainActivity) {
         val key = "shorts-$popularShorts"
         val current = page(key) { channelShorts(channel.id, popularShorts, null) } ?: return status(box, key)
         if (current.items.isEmpty()) a.empty(box, Glyph.SHORTS, "Aucun Short trouvé sur cette chaîne.")
-        shortGrid(box, current.items, 200)
-        more(box, key, current) { cursor -> channelShorts(channel.id, popularShorts, cursor) }
+        val popular = popularShorts
+        val fetch: Catalog.(String) -> Page<Video> = { cursor -> channelShorts(channel.id, popular, cursor) }
+        val id = channel.id
+        // Dans le lecteur, la suite reste celle de la chaîne (pages suivantes chargées au fil du défilement)
+        // et ne passe au fil Shorts recommandé qu’une fois tous les Shorts de la chaîne vus.
+        val source = MainActivity.ShortSource(
+            hasMore = { channel.id == id && pages[key]?.next != null && "$key+more" !in errors },
+            load = { done -> if (channel.id == id) loadMore(key, fetch, done) else done(emptyList()) })
+        a.shortGrid(box, current.items, null, MainActivity.Screen.CHANNEL, limit = current.items.size, onPlay = { index ->
+            a.openShortFromShelf(current.items, index, MainActivity.Screen.CHANNEL, source)
+        })
+        more(box, key, current, fetch)
     }
 
     private fun lives(box: LinearLayout) {
@@ -714,18 +725,51 @@ internal class ChannelPage(private val a: MainActivity) {
         return null
     }
 
+    /** Suite d’une liste : chargée automatiquement en approchant du bas ; bouton « Réessayer » seulement après un échec. */
     private fun more(box: LinearLayout, key: String, current: Page<Video>, fetch: Catalog.(String) -> Page<Video>) {
-        val cursor = current.next ?: return
-        box.addView(a.button("Charger la suite") {
-            val catalog = Catalog(a.library.apiKey)
-            val id = channel.id
-            a.load({ catalog.fetch(cursor) }) { found ->
-                if (id != channel.id) return@load
-                pages[key] = Page((current.items + found.items).distinctBy(Video::id), found.next)
-                a.remember(found.items)
+        current.next ?: return
+        val failure = errors["$key+more"]
+        if (failure != null) {
+            box.addView(a.label(failure, 14, a.muted).apply { setPadding(0, a.dp(12), 0, a.dp(4)) })
+            box.addView(a.button("Réessayer", glyph = Glyph.HISTORY) {
+                errors.remove("$key+more")
                 renderContent()
+            })
+            return
+        }
+        loadingLabel(box, "Chargement de la suite…")
+        a.setNearBottom { loadMore(key, fetch) }
+    }
+
+    private val moreWaiters = HashMap<String, MutableList<(List<Video>) -> Unit>>()
+
+    /** Charge la page suivante de [key] une seule fois à la fois ; [done] reçoit les nouvelles vidéos (vide si échec ou fin). */
+    private fun loadMore(key: String, fetch: Catalog.(String) -> Page<Video>, done: (List<Video>) -> Unit = {}) {
+        val current = pages[key]
+        val cursor = current?.next
+        if (cursor == null || "$key+more" in errors) return done(emptyList())
+        val waiters = moreWaiters.getOrPut(key) { mutableListOf() }
+        waiters += done
+        if (waiters.size > 1) return
+        val catalog = Catalog(a.library.apiKey)
+        val id = channel.id
+        fun finish(found: List<Video>) = moreWaiters.remove(key)?.forEach { it(found) }
+        a.loadQuietly({ catalog.fetch(cursor) }, failed = { failure ->
+            if (id == channel.id) {
+                errors["$key+more"] = failure.message?.takeIf { failure is IllegalStateException }
+                    ?: "La suite n’a pas pu être chargée. Vérifie ta connexion."
             }
-        })
+            finish(emptyList())
+            if (id == channel.id) renderContent()
+        }) { found ->
+            val fresh = found.items.filter { video -> current.items.none { it.id == video.id } }
+            a.remember(found.items)
+            if (id == channel.id && pages[key] === current) {
+                pages[key] = Page(current.items + fresh, found.next)
+            }
+            finish(fresh)
+            if (id == channel.id) renderContent()
+        }
     }
 
     private fun status(box: LinearLayout, key: String) {
