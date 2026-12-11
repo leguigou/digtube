@@ -37,6 +37,7 @@ import kotlin.math.abs
 
 class MainActivity : Activity() {
     private companion object {
+        const val NEW_BADGE = "digtube_new_badge"
         private const val FEED_PAGE = 20
         private const val HOME_SHORT_GRID_SIZE = 4
         private const val HOME_SHORT_CAROUSEL_SIZE = 15
@@ -6492,8 +6493,9 @@ class MainActivity : Activity() {
             contentDescription = "Position dans l’aperçu"
         }
         cover.addView(timeline, FrameLayout.LayoutParams(-1, dp(36), Gravity.BOTTOM))
-        // Badge de durée remonté au-dessus de la barre pendant l’aperçu.
-        val badge = (0 until cover.childCount).map(cover::getChildAt).lastOrNull { it is TextView }
+        // Badge de durée remonté au-dessus de la barre pendant l’aperçu ; l’étiquette « Nouveau » est masquée pendant la lecture.
+        val badge = (0 until cover.childCount).map(cover::getChildAt).lastOrNull { it is TextView && it.tag != NEW_BADGE }
+        val newLabel = cover.findViewWithTag<View>(NEW_BADGE)
         val showProgress = { position: Double, duration: Double ->
             if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
@@ -6502,6 +6504,7 @@ class MainActivity : Activity() {
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
             if (state == null) fraction = 0f
             badge?.animate()?.translationY(if (state == null) 0f else -dp(20).toFloat())?.setDuration(160)?.start()
+            newLabel?.animate()?.alpha(if (state == null) 1f else 0f)?.setDuration(160)?.start()
             timeline.bringToFront()
             if (state != null) {
                 sound.contentDescription = if (state.muted) "Activer le son de l’aperçu" else "Couper le son de l’aperçu"
@@ -6586,6 +6589,7 @@ class MainActivity : Activity() {
     private fun newBadge(cover: FrameLayout, video: Video, small: Boolean = false) {
         if (!isNew(video)) return
         cover.addView(label("Nouveau", if (small) 11 else 13, Color.WHITE, true).apply {
+            tag = NEW_BADGE
             background = rounded(0xcc0b0c12.toInt(), if (small) 6 else 8)
             setPadding(dp(if (small) 6 else 9), dp(if (small) 1 else 3), dp(if (small) 6 else 9), dp(if (small) 1 else 3))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
