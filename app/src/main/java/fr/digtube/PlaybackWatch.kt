@@ -35,6 +35,9 @@ internal class PlaybackWatch {
     private var replays = 0
     var started = false
         private set
+    var resumePosition: Int? = null
+        private set
+    private var resumeEnded = false
 
     fun touch(time: Double) {
         if (endedAt != null) replayTapAt = time
@@ -60,6 +63,8 @@ internal class PlaybackWatch {
             duration = if (duration == 0.0) length else max(duration, length)
         }
         if (!started) return
+        if (state == State.PLAYING || state == State.SAMPLE) resumeEnded = false
+        updateResume(position, length, state == State.ENDED)
 
         if (state == State.PLAYING) {
             val end = endedAt
@@ -93,6 +98,14 @@ internal class PlaybackWatch {
 
     fun result(): PlaybackResult =
         PlaybackResult(seconds, duration, if (duration > 0) (covered / duration).coerceIn(0.0, 1.0) else 0.0, replays)
+
+    fun updateResume(position: Double, length: Double, ended: Boolean = false) {
+        if (!started || !position.isFinite() || !length.isFinite() || length <= 0 ||
+            position !in 0.0..(length + .5)) return
+        // Zéro désigne un point à retirer. Avant le premier signal valide, null préserve la sauvegarde précédente.
+        if (ended) resumeEnded = true
+        resumePosition = if (resumeEnded || position < 5 || position >= length) 0 else position.toInt()
+    }
 
     private fun cover(from: Double, to: Double) {
         var start = from

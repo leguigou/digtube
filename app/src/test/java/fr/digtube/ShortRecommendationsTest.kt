@@ -48,4 +48,19 @@ class ShortRecommendationsTest {
         assertTrue(exploration.isNotEmpty())
         assertFalse(exploration.any(related::contains))
     }
+
+    @Test fun discoveryRotatesPublicTopicsBeyondExistingInterests() {
+        val (related, discovery) = shortTopics(mapOf("poterie" to 1.0, "terme-prive" to 4.0), 2, discoveryOnly = true)
+        assertTrue(related.isEmpty())
+        assertEquals(15, discovery.distinct().size)
+        assertEquals("poterie et céramique", discovery.last())
+        assertFalse(discovery.contains("terme-prive"))
+    }
+
+    @Test fun discoveryKeepsNewCreatorsFirstAndAvoidsRepeatsAcrossBatches() {
+        val previous = listOf(clip("first", "a"))
+        val wave = listOf(clip("next-a", "a"), clip("known", "known"), clip("fresh", "b"), clip("watched", "b"))
+        val result = arrangeDiscoveredShorts(wave, previous, setOf("watched"), emptySet(), setOf("known"))
+        assertEquals(listOf("fresh", "known", "next-a", "watched"), result.map(Video::id))
+    }
 }

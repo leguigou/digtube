@@ -14,6 +14,9 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 
 /**
  * Lecture des pages YouTube avec NewPipeExtractor (bibliothèque libre, GPL-3.0) : flux vidéo directs et vidéos liées.
@@ -22,6 +25,7 @@ import java.net.URL
  */
 internal object Extraction {
     @Volatile private var ready = false
+    private val streamsInFlight = ConcurrentHashMap<String, FutureTask<StreamInfo>>()
 
     private fun init() {
         if (ready) return
@@ -38,8 +42,20 @@ internal object Extraction {
     /** Informations complètes de lecture (flux audio et vidéo, direct, vidéos liées). Appel réseau : hors fil principal. */
     fun stream(id: String): StreamInfo {
         init()
-        return runCatching { StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) }
-            .onFailure { YouTubeGuard.report(it) }.getOrThrow()
+        val request = FutureTask {
+            runCatching { StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) }
+                .onFailure { YouTubeGuard.report(it) }.getOrThrow()
+        }
+        val active = streamsInFlight.putIfAbsent(id, request) ?: request
+        try {
+            // Un Short sélectionné pendant son préchargement reprend la requête du même identifiant.
+            if (active === request) request.run()
+            return active.get()
+        } catch (failure: ExecutionException) {
+            throw failure.cause ?: failure
+        } finally {
+            if (active === request) streamsInFlight.remove(id, request)
+        }
     }
 
     /** Vidéos liées (colonne « À suivre » de YouTube), sans résoudre les flux de lecture. */

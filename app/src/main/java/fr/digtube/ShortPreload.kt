@@ -91,7 +91,9 @@ internal class ShortPreload(private val context: Context) {
 
     fun discard() {
         generation++
-        queued?.cancel(true)
+        // Une lecture ouverte peut partager la requête déjà en cours pour ce même Short.
+        // On ignore son résultat spéculatif et on annule les tâches qui n’ont pas encore démarré.
+        queued?.cancel(false)
         queued = null
         requested = null
         staged?.let { manager.remove(it.media.source) }
