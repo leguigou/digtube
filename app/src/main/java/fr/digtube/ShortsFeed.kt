@@ -10,6 +10,7 @@ internal class ShortsFeed(private val key: String, channels: List<Channel>, topi
                               val cursor: String? = null, val buffered: List<Video> = emptyList())
     data class Batch(val videos: List<Video>, val exploration: Set<String>, val hasMore: Boolean, val failure: Throwable?)
 
+    private var firstDiscoveryBatch = true
     private val pending = ArrayDeque<Source>().apply {
         repeat(maxOf(channels.size, topics.size, discovery.size)) { index ->
             channels.getOrNull(index)?.let { add(Source(channel = it)) }
@@ -28,8 +29,9 @@ internal class ShortsFeed(private val key: String, channels: List<Channel>, topi
             else page(catalog, source).let { it.copy(next = it.next?.takeIf { next -> next != source.cursor }) }
         }
         return result.fold(onSuccess = { page ->
-            // Dans Découverte, chaque sujet cède la place au suivant après quatre candidats.
-            val batchSize = if (discoveryOnly) 4 else 12
+            // Le premier sujet ne remplit pas à lui seul les deux premières rangées de Découverte.
+            val batchSize = if (discoveryOnly) (if (firstDiscoveryBatch) 2 else 4) else 12
+            if (page.items.isNotEmpty()) firstDiscoveryBatch = false
             val held = page.items.drop(batchSize)
             if (held.isNotEmpty() || page.next != null) pending.addLast(source.copy(cursor = page.next, buffered = held))
             val items = page.items.take(batchSize)
