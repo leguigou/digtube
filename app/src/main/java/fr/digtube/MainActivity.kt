@@ -6739,7 +6739,17 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(2), dp(4), dp(2))
             visibility = View.GONE
         }
-        fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
+        fun tool(glyph: Glyph, text: String, direction: Int = 0, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
+            // Flèche maintenue : image par image en continu, au rythme où le lecteur affiche chaque image.
+            var held = false
+            val repeat = object : Runnable {
+                override fun run() {
+                    if (!isShown) return
+                    held = true
+                    if (player.stepIdle) player.step(direction)
+                    postDelayed(this, 45)
+                }
+            }
             // Au toucher, une pastille au dégradé de la marque (violet → rose) s’allume derrière l’icône.
             background = null
             val glow = View(context).apply {
@@ -6754,19 +6764,29 @@ class MainActivity : Activity() {
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        held = false
+                        if (direction != 0) postDelayed(repeat, 350)
                         glow.animate().cancel()
                         glow.scaleX = .7f; glow.scaleY = .7f
                         glow.animate().setStartDelay(0).alpha(1f).scaleX(1f).scaleY(1f).setDuration(90).start()
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        removeCallbacks(repeat)
                         glow.animate().alpha(0f).setStartDelay(140).setDuration(220).start()
+                        // Après un défilement continu, le relâcher ne compte pas comme un pas de plus.
+                        if (held) {
+                            held = false
+                            isPressed = false
+                            return@setOnTouchListener true
+                        }
+                    }
                 }
                 false
             }
         }
-        bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente") { player.step(-1) })
+        bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente", -1) { player.step(-1) })
         bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video, tapped) {} })
-        bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
+        bar.addView(tool(Glyph.CHEVRON, "Image suivante", 1) { player.step(1) })
         host.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = top })
         return { playing ->
             // Masquée quand les commandes complètes sont affichées (elles ont déjà ‹ et ›).

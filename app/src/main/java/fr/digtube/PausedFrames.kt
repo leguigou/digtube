@@ -37,6 +37,9 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         private set
     val selectedPosition: Double? get() = selectedUs.takeIf { it >= 0 }?.div(1_000_000.0)
 
+    /** Aucun pas en attente : l’image demandée est affichée (sert au défilement continu, bouton maintenu). */
+    val idle: Boolean get() = seek == null && queuedSteps == 0
+
     fun step(count: Int) {
         if (closed || count == 0) return
         revision++
