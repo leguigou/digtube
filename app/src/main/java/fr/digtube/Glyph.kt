@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE, WATCH_LATER
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -134,6 +134,13 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 canvas.drawArc(3.5f, 3.5f, 20.5f, 20.5f, 200f, 300f, false, paint)
                 path(3f, 6f, 4.2f, 9.6f, 7.8f, 8.6f)
                 path(12f, 7.5f, 12f, 12f, 15f, 14f)
+            }
+            Glyph.WATCH_LATER -> {
+                // Horloge avec un + : « À regarder plus tard », distincte de l’Historique.
+                canvas.drawCircle(10.5f, 10.5f, 7f, paint)
+                path(10.5f, 6.8f, 10.5f, 10.5f, 13f, 12f)
+                canvas.drawLine(18.5f, 14.5f, 18.5f, 21.5f, paint)
+                canvas.drawLine(15f, 18f, 22f, 18f, paint)
             }
             Glyph.DOWNLOAD -> { path(12f, 4f, 12f, 15f); path(7f, 10.5f, 12f, 15.5f, 17f, 10.5f); path(5f, 20f, 19f, 20f) }
             Glyph.UPLOAD -> { path(12f, 16f, 12f, 4.5f); path(7f, 9f, 12f, 4f, 17f, 9f); path(5f, 20f, 19f, 20f) }

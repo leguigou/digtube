@@ -1207,7 +1207,7 @@ class MainActivity : Activity() {
             body.addView(it)
             favouriteStrip(it, home = true)
         } else null
-        resumeShelf(Screen.HOME, 2)
+        resumeShelf(Screen.HOME, 1)
         val shelf = column().also { homeFeedShelf = it }
         body.addView(shelf)
         // Premier affichage de la session : le fil du lancement précédent s’affiche tout de suite, le frais arrive derrière.
@@ -2234,11 +2234,6 @@ class MainActivity : Activity() {
         segmented(modes.map(ShortFeedMode::title), session.mode.ordinal, minTouchHeight = 48) {
             selectShortMode(modes[it])
         }
-        if (session.mode != ShortFeedMode.SUBSCRIPTIONS) {
-            body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
-                openExternal(Uri.parse("https://www.youtube.com/shorts"))
-            })
-        }
         val grid = column().also(body::addView)
         val placeholders = column().apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -2489,8 +2484,13 @@ class MainActivity : Activity() {
         }
         body.addView(tiles)
         gap(body)
-        sectionLink("À regarder plus tard", Glyph.HISTORY) { openLocalPlaylist(LocalPlaylists.WATCH_LATER) }
-        sectionLink("Playlists locales", Glyph.LIST) { show(Screen.LOCAL_PLAYLISTS) }
+        // « À regarder plus tard » et les playlists du téléphone tiennent sur une seule rangée de tuiles.
+        val lists = row().apply { gravity = Gravity.TOP }
+        lists.addView(tile(Glyph.WATCH_LATER, "À regarder plus tard") { openLocalPlaylist(LocalPlaylists.WATCH_LATER) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        lists.addView(tile(Glyph.LIST, "Playlists") { show(Screen.LOCAL_PLAYLISTS) },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        body.addView(lists, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         gap(body)
         resumeShelf(Screen.LIBRARY, 3)
         val channels = library.likedChannels()
@@ -2543,7 +2543,7 @@ class MainActivity : Activity() {
         val lists = localPlaylists.all()
         lists.forEach { playlist ->
             val count = playlist.videos.size
-            sectionLink(playlist.name, if (playlist.watchLater) Glyph.HISTORY else Glyph.LIST,
+            sectionLink(playlist.name, if (playlist.watchLater) Glyph.WATCH_LATER else Glyph.LIST,
                 if (count == 1) "1 vidéo" else "$count vidéos") { openLocalPlaylist(playlist.id) }
         }
     }
@@ -2664,8 +2664,8 @@ class MainActivity : Activity() {
         }
         entries.take(limit).forEach(::addEntry)
         if (entries.size > limit) {
-            if (from == Screen.HOME) shelf.addView(button("Voir dans Vous") { show(Screen.LIBRARY) })
-            else {
+            // Accueil : uniquement la dernière vidéo commencée, les autres restent dans Vous.
+            if (from != Screen.HOME) {
                 val more = button("Voir toutes les vidéos à reprendre") {
                     shelf.removeViewAt(shelf.childCount - 1)
                     entries.drop(limit).forEach(::addEntry)
@@ -2983,7 +2983,7 @@ class MainActivity : Activity() {
         val tabs = ChannelsTab.entries.filter { it != ChannelsTab.YOUTUBE || account.profile != null }
         if (channelsTab !in tabs) channelsTab = ChannelsTab.FOLLOWED
         segmented(tabs.map(ChannelsTab::title), tabs.indexOf(channelsTab)) { channelsTab = tabs[it]; show(Screen.CHANNELS) }
-        sectionLink("Groupes", Glyph.CHANNELS) { show(Screen.CHANNEL_GROUPS) }
+        if (channelsTab == ChannelsTab.FOLLOWED) sectionLink("Groupes", Glyph.CHANNELS) { show(Screen.CHANNEL_GROUPS) }
         when (channelsTab) {
             ChannelsTab.FOLLOWED -> subscriptions(followed)
             ChannelsTab.LIKED -> {
