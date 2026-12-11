@@ -4018,6 +4018,12 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), dp(18))
             visibility = View.GONE
         }
+        val fadePauseBadge = Runnable {
+            pauseBadge.animate().alpha(0f).setDuration(220).withEndAction {
+                pauseBadge.visibility = View.GONE
+                pauseBadge.alpha = 1f
+            }.start()
+        }
         if (directPlayer != null) {
             // PlayerView sans commandes ignore les appuis : un calque transparent les reçoit.
             val tapLayer = View(this)
@@ -4028,8 +4034,16 @@ class MainActivity : Activity() {
                 if (directPlayer.wantsToPlay) directPlayer.pause() else directPlayer.play()
                 val paused = !directPlayer.wantsToPlay
                 playerPaused = paused
+                // L’icône confirme la pause puis s’efface : elle ne reste pas au milieu de l’image.
+                // La pause reste visible par la barre image par image en haut et le point de la barre de lecture.
+                pauseBadge.removeCallbacks(fadePauseBadge)
+                pauseBadge.animate().cancel()
+                pauseBadge.alpha = 1f
                 pauseBadge.visibility = if (paused) View.VISIBLE else View.GONE
-                if (paused) pop(pauseBadge)
+                if (paused) {
+                    pop(pauseBadge)
+                    pauseBadge.postDelayed(fadePauseBadge, 700)
+                }
             }
         }
         val chrome = FrameLayout(this)
@@ -4189,7 +4203,7 @@ class MainActivity : Activity() {
                 })
             shortTick = { position, duration ->
                 timeline.update(position, duration)
-                pauseBadge.visibility = if (playerPaused && !scrubbing && directPlayer.duration > 0) View.VISIBLE else View.GONE
+                if (!playerPaused || scrubbing) pauseBadge.visibility = View.GONE
             }
             chrome.addView(timeline, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = dp(14) })
         }
