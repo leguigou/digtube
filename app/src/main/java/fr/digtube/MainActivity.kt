@@ -6739,7 +6739,31 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(2), dp(4), dp(2))
             visibility = View.GONE
         }
-        fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }
+        fun tool(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
+            // Au toucher, une pastille au dégradé de la marque (violet → rose) s’allume derrière l’icône.
+            background = null
+            val glow = View(context).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+                    shape = GradientDrawable.OVAL
+                }
+                alpha = 0f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(glow, 0, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
+            @Suppress("ClickableViewAccessibility")
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        glow.animate().cancel()
+                        glow.scaleX = .7f; glow.scaleY = .7f
+                        glow.animate().setStartDelay(0).alpha(1f).scaleX(1f).scaleY(1f).setDuration(90).start()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        glow.animate().alpha(0f).setStartDelay(140).setDuration(220).start()
+                }
+                false
+            }
+        }
         bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente") { player.step(-1) })
         bar.addView(tool(Glyph.CAMERA, "Capturer cette image") { captureShortFrame(player.view, video, tapped) {} })
         bar.addView(tool(Glyph.CHEVRON, "Image suivante") { player.step(1) })
