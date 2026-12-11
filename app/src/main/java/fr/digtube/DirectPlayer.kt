@@ -170,6 +170,7 @@ internal class DirectPlayer(
                             "source_ms=${sourceReadyTime - startTime} first_frame_ms=${now - (selectedAt ?: startTime)}")
                 }
                 onStarted()
+                if (mode == Mode.SHORT) handler.post { if (!released) info?.let(::publishInfo) }
             }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !released) onEnded() }
             override fun onVideoSizeChanged(size: VideoSize) {
@@ -181,6 +182,8 @@ internal class DirectPlayer(
     }
 
     val isPlaying get() = !released && exo.isPlaying
+    val hasRenderedFrame get() = !released && !firstFrame
+    val hasEnded get() = !released && exo.playbackState == Player.STATE_ENDED
     /** Lecture demandée, même si l’image n’avance pas encore (chargement) : base des boutons lecture / pause. */
     val wantsToPlay get() = !released && exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
     val canPreloadNext get() = !released && !firstFrame && exo.isPlaying &&
@@ -219,13 +222,17 @@ internal class DirectPlayer(
         captionsAvailable = captionsLanguage != null
         chapters = runCatching { media.info.streamSegments.orEmpty()
             .map { it.startTimeSeconds.toDouble() to it.title.orEmpty() }.sortedBy { it.first } }.getOrDefault(emptyList())
-        onRelated(Extraction.videos(media.info.relatedItems))
-        onInfo(media.info)
+        if (mode != Mode.SHORT) publishInfo(media.info)
         if (startAt > 0) exo.setMediaSource(media.source, (startAt * 1000).toLong())
         else exo.setMediaSource(media.source)
         exo.prepare()
         exo.playWhenReady = true
         handler.post(ticker)
+    }
+
+    private fun publishInfo(stream: StreamInfo) {
+        onRelated(Extraction.videos(stream.relatedItems))
+        onInfo(stream)
     }
 
     fun pause() { if (!released) exo.pause() }

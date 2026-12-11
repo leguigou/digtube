@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackWatchTest {
+    @Test fun resumeKeepsPausedPositionAndClearsAtEnd() {
+        val watch = PlaybackWatch()
+        watch.accept(State.STOP, 0.0, 0.0, 120.0, 1.0)
+        assertNull(watch.resumePosition)
+        watch.accept(State.PLAYING, 1.0, 42.0, 120.0, 1.0)
+        watch.accept(State.STOP, 1.5, 42.8, 120.0, 1.0)
+        watch.interrupt()
+        assertEquals(42, watch.resumePosition)
+        watch.updateResume(Double.NaN, 120.0)
+        assertEquals(42, watch.resumePosition)
+        watch.accept(State.ENDED, 2.0, 119.5, 120.0, 1.0)
+        watch.accept(State.STOP, 2.5, 119.5, 120.0, 1.0)
+        assertEquals(0, watch.resumePosition)
+        watch.accept(State.PLAYING, 3.0, 12.0, 120.0, 1.0)
+        assertEquals(12, watch.resumePosition)
+    }
+
     @Test fun skipsAndPausedTimeDoNotCountAsCoverage() {
         val watch = PlaybackWatch()
         watch.accept(State.PLAYING, 0.0, 0.0, 60.0, 1.0)

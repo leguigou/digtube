@@ -268,10 +268,35 @@ class Library(context: Context) {
         save("watched", entries)
     }
 
-    fun removeWatch(id: String) = save("watched", objects("watched").filterNot { it.optString("id") == id })
+    fun removeWatch(id: String) {
+        save("watched", objects("watched").filterNot { it.optString("id") == id })
+        saveResume(id, 0)
+    }
+
+    internal fun resumeVideos(): List<Pair<Video, Int>> {
+        val entries = objects("resume_local")
+        if (entries.isEmpty()) return emptyList()
+        val videos = objects("watched").associateBy { it.optString("id") }
+        return entries.mapNotNull { entry ->
+            val seconds = entry.optInt("seconds")
+            videos[entry.optString("id")]?.takeUnless { it.optBoolean("short") }
+                ?.takeIf { seconds >= 5 }?.let { decode(it) to seconds }
+        }
+    }
+
+    internal fun saveResume(id: String, seconds: Int) {
+        val entries = objects("resume_local")
+        val old = entries.firstOrNull { it.optString("id") == id }
+        if (old?.optInt("seconds") == seconds || (old == null && seconds == 0)) return
+        val remaining = entries.filterNot { it.optString("id") == id }
+        val next = if (seconds == 0) remaining
+            else listOf(JSONObject().put("id", id).put("seconds", seconds)) + remaining
+        // Ce stockage est distinct de l’historique exporté et des sauvegardes automatiques.
+        save("resume_local", next.take(20))
+    }
 
     fun clearWatched() {
-        prefs.edit().remove("watched").remove("impressions").remove("short_exposures").apply()
+        prefs.edit().remove("watched").remove("resume_local").remove("impressions").remove("short_exposures").apply()
         note("clear_watched", "Historique de visionnage", "")
     }
 
@@ -485,6 +510,10 @@ class Library(context: Context) {
     var directPlayback: Boolean
         get() = prefs.getBoolean("direct_playback", false)
         set(value) { prefs.edit().putBoolean("direct_playback", value).apply() }
+
+    var discoverShortsOnly: Boolean
+        get() = prefs.getBoolean("shorts_discovery_mode", false)
+        set(value) { prefs.edit().putBoolean("shorts_discovery_mode", value).apply() }
 
     /** Hauteur maximale en lecture directe (360 à 2160). */
     var directQuality: Int

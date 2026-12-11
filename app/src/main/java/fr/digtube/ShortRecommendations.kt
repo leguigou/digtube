@@ -1,7 +1,7 @@
 package fr.digtube
 
 /** Des requêtes publiques prédéfinies. L’historique sert uniquement à les choisir sur le téléphone. */
-internal fun shortTopics(interests: Map<String, Double>, seed: Long): Pair<List<String>, List<String>> {
+internal fun shortTopics(interests: Map<String, Double>, seed: Long, discoveryOnly: Boolean = false): Pair<List<String>, List<String>> {
     val topics = linkedMapOf(
         "poterie et céramique" to "ceramique poterie argile cuisson pottery clay sculpture",
         "voyage et vanlife" to "voyage vanlife van voyages travel camping roadtrip randonnee",
@@ -23,10 +23,32 @@ internal fun shortTopics(interests: Map<String, Double>, seed: Long): Pair<List<
         topic to words.split(' ').sumOf { interests[it] ?: 0.0 }
     }
     val related = matches.filter { it.second > 0 }.sortedByDescending { it.second }.take(5).map { it.first }
+    if (discoveryOnly) return emptyList<String>() to matches.sortedBy { it.second }.map { it.first }
     // Deux thèmes de découverte par session seulement (tirés au sort) : avant, tous les autres thèmes étaient
     // cherchés en alternance avec tes chaînes et noyaient le fil sous des sujets sans rapport.
     val exploration = matches.filter { it.first !in related }.take(2).map { it.first }
     return related to exploration
+}
+
+/** Découverte : jamais deux Shorts du même créateur à la suite lorsqu’un autre est prêt. */
+internal fun arrangeDiscoveredShorts(
+    candidates: List<Video>, previous: List<Video>, watched: Set<String>, recent: Set<String>,
+    knownChannels: Set<String>
+): List<Video> {
+    val ordered = candidates.sortedWith(compareBy<Video> { it.id in watched }.thenBy { it.id in recent }
+        .thenBy { it.channelId in knownChannels }).toMutableList()
+    val result = ArrayList<Video>(ordered.size)
+    fun creator(video: Video) = video.channelId.ifBlank { video.channel.ifBlank { video.id } }
+    val lastCreators = ArrayDeque(previous.takeLast(4).map(::creator))
+    while (ordered.isNotEmpty()) {
+        val index = ordered.indexOfFirst { creator(it) !in lastCreators }.takeIf { it >= 0 }
+            ?: ordered.indexOfFirst { creator(it) != lastCreators.lastOrNull() }.coerceAtLeast(0)
+        val video = ordered.removeAt(index)
+        if (lastCreators.size == 4) lastCreators.removeFirst()
+        lastCreators.addLast(creator(video))
+        result.add(video)
+    }
+    return result
 }
 
 /** Réserve une position par dizaine quand des Shorts de découverte sont disponibles. */

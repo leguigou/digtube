@@ -149,7 +149,7 @@ class MainActivity : Activity() {
     private var shortResults = Page<Video>(emptyList())
     private var shortQuery = ""
     private class ShortSession(val source: ShortsFeed, seeds: List<Video>, val knownChannels: Set<String>,
-                               val recent: Set<String>) {
+                               val recent: Set<String>, val discoveryOnly: Boolean) {
         val items = mutableListOf<Video>()
         val published = HashSet<String>()
         val pending = seeds.associateByTo(LinkedHashMap(), Video::id)
@@ -193,6 +193,8 @@ class MainActivity : Activity() {
     private var playbackWatch: PlaybackWatch? = null
     private var playbackVideo: Video? = null
     private var playbackEntry: Int? = null
+    private var nextResumeCheckpoint = 0.0
+    private var lastPlaybackState: PlaybackWatch.State? = null
     private var inForeground = false
     private var fullscreen: View? = null
     private var chromeCallback: WebChromeClient.CustomViewCallback? = null
@@ -352,6 +354,7 @@ class MainActivity : Activity() {
             feedCache = fresh
         }
         homeChannelStrip = null
+        homeFeedShelf = null
         feedPreview.detach()
         onNearBottom = null
         homePostsChanged = null
@@ -488,11 +491,31 @@ class MainActivity : Activity() {
         refreshRound++
         if (target == Screen.HOME) homePostPicks.clear()
         startFeedRotation()
+        val visibleFeed = homeFeedShelf?.takeIf { target == Screen.HOME && it.isAttachedToWindow && it.childCount > 0 }
+        val previousFeed = feedCache
         feedCache = null
         discoveryCache = null
         relatedCache = null
         resetFeedStream()
         forceHomePosts = target == Screen.HOME
+        if (visibleFeed != null && !previousFeed.isNullOrEmpty()) {
+            feedCache = previousFeed
+            val round = refreshRound
+            generation++
+            freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+            freshFeedPill = null
+            pendingFreshFeed = null
+            onNearBottom = null
+            homePostsChanged = null
+            fetchFeed(null) { fresh ->
+                if (refreshRound == round && !isDestroyed) {
+                    if (screen == Screen.HOME && visibleFeed.isAttachedToWindow) loadFeedPosts()
+                    offerFreshFeed(visibleFeed, fresh, manual = true)
+                }
+            }
+            notice("Nouvelles recommandations en cours de chargement…")
+            return
+        }
         if (target == Screen.SHORTS) { shortSession = null; shortsTabResume = -1 }
         if (target == Screen.CHANNEL) channelPage.refresh()
         show(target)
@@ -982,6 +1005,7 @@ class MainActivity : Activity() {
         val background = status == null
         val expected = generation
         val index = channelIndex
+        val round = refreshRound
         var targets = emptyList<String>()
         var later = emptyList<String>()
         var lightDone = false
@@ -1032,9 +1056,12 @@ class MainActivity : Activity() {
             }
         }
         fun wrapUp() {
+            if (isDestroyed) return
             images.execute { index.save() }
+            if (round != refreshRound) return
             if (background) {
-                if (!index.isEmpty()) { adoptSources(); done(index.ready()) }
+                adoptSources()
+                done(index.ready())
                 return
             }
             if (!current()) {
@@ -1103,35 +1130,40 @@ class MainActivity : Activity() {
     private var feedFromSnapshot = false
     private var snapshotTried = false
     private var freshFeedPill: View? = null
+    private var homeFeedShelf: LinearLayout? = null
 
     /**
      * Le fil frais est arrivé alors que l’accueil montrait celui du lancement précédent : s’il apporte des nouveautés,
      * une pastille « Nouvelles vidéos » attend ton toucher, même en haut de page (rien ne bouge tout seul) ; sinon le
      * fil est mis à jour en gardant les premières cartes à leur place.
      */
-    private fun offerFreshFeed(shelf: LinearLayout, fresh: List<Video>) {
+    private fun offerFreshFeed(shelf: LinearLayout, fresh: List<Video>, manual: Boolean = false) {
         feedFromSnapshot = false
-        fresh.forEach { knownVideos.put(it.id, it) }
+        val available = fresh.ifEmpty { feedCache.orEmpty() }
+        available.forEach { knownVideos.put(it.id, it) }
         val shownIds = feedCache.orEmpty().mapTo(HashSet(), Video::id)
-        val added = fresh.count { it.id !in shownIds && !it.explicitShort }
+        val added = available.count { it.id !in shownIds && !it.explicitShort }
         // keepHead : rien de nouveau, les cartes du haut restent où elles sont (pas de vidéos qui changent sous tes yeux).
         fun apply(keepHead: Boolean = false) {
             freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
             freshFeedPill = null
             pendingFreshFeed = null
             if (!keepHead) feedHead = emptyList()
-            android.util.Log.d("DigTubeFeed", "déclencheur : fil frais après le fil gardé (${fresh.size} vidéos, en-tête gardé : $keepHead)")
-            feedCache = fresh
-            if (screen == Screen.HOME && shelf.isAttachedToWindow) renderFeed(shelf, fresh)
+            android.util.Log.d("DigTubeFeed", "déclencheur : fil frais après le fil gardé (${available.size} vidéos, en-tête gardé : $keepHead)")
+            feedCache = available
+            if (screen == Screen.HOME && shelf.isAttachedToWindow) renderFeed(shelf, available)
         }
         // Sur l’accueil, les nouveautés attendent toujours ton toucher sur la pastille, même en haut de page :
         // le fil affiché ne se réordonne jamais tout seul.
-        if (screen != Screen.HOME || !shelf.isAttachedToWindow || added == 0) {
-            apply(keepHead = added == 0)
+        val scrolled = (readingOrigin?.scrollY ?: 0) > 0
+        if (screen != Screen.HOME || !shelf.isAttachedToWindow || (added == 0 && !scrolled)) {
+            apply(keepHead = added == 0 && !manual)
             return
         }
         val root = findViewById<FrameLayout>(android.R.id.content) ?: return apply()
-        val pill = label("↑  $added nouvelle${if (added > 1) "s" else ""} vidéo${if (added > 1) "s" else ""}", 14, onAccent, true).apply {
+        val caption = if (added == 0) "Afficher le fil actualisé"
+            else "↑  $added nouvelle${if (added > 1) "s" else ""} vidéo${if (added > 1) "s" else ""}"
+        val pill = label(caption, 14, onAccent, true).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
                 cornerRadius = dp(20).toFloat()
             }
@@ -1145,7 +1177,7 @@ class MainActivity : Activity() {
         }
         freshFeedPill?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
         freshFeedPill = pill
-        pendingFreshFeed = fresh
+        pendingFreshFeed = available
         root.addView(pill, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(HEADER_HEIGHT + 14)
         })
@@ -1161,7 +1193,8 @@ class MainActivity : Activity() {
             body.addView(it)
             favouriteStrip(it, home = true)
         } else null
-        val shelf = column()
+        resumeShelf(Screen.HOME, 2)
+        val shelf = column().also { homeFeedShelf = it }
         body.addView(shelf)
         // Premier affichage de la session : le fil du lancement précédent s’affiche tout de suite, le frais arrive derrière.
         if (feedCache == null && refreshRound == 0 && !snapshotTried) {
@@ -1223,7 +1256,8 @@ class MainActivity : Activity() {
                 if (isDestroyed || relatedCache?.isEmpty() != true) return@runOnUiThread
                 relatedCache = picks
                 picks.forEach { knownVideos.put(it.video.id, it.video) }
-                if (picks.isNotEmpty() && screen == Screen.HOME && shelf.isAttachedToWindow) feedCache?.let {
+                if (picks.isNotEmpty() && screen == Screen.HOME && shelf.isAttachedToWindow &&
+                    (readingOrigin?.scrollY ?: 0) == 0) feedCache?.let {
                     android.util.Log.d("DigTubeFeed", "déclencheur : vidéos liées (${picks.size})")
                     renderFeed(shelf, it)
                 }
@@ -1318,7 +1352,7 @@ class MainActivity : Activity() {
             discoveryCache = found
             android.util.Log.d("DigTubeFeed", "déclencheur : découverte (${found.size} vidéos)")
             found.forEach { knownVideos.put(it.id, it) }
-            feedCache?.let { renderFeed(shelf, it) }
+            if (shelf.isAttachedToWindow && (readingOrigin?.scrollY ?: 0) == 0) feedCache?.let { renderFeed(shelf, it) }
         }
     }
 
@@ -1334,6 +1368,7 @@ class MainActivity : Activity() {
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
     private fun renderFeed(list: LinearLayout, source: List<Video>) {
+        val round = refreshRound
         list.post { hideLaunchArt() }
         homeChannelStrip?.let { favouriteStrip(it, home = true) }
         // Les cartes et posts déjà affichés sont détachés puis repris par identifiant (pas reconstruits).
@@ -1597,7 +1632,7 @@ class MainActivity : Activity() {
                 }
                 topic?.let { term -> runCatching { catalog.search(term, false, null).items }.onSuccess(found::addAll) }
                 runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
+                    if (isDestroyed || round != refreshRound) return@runOnUiThread
                     feedOlder.putAll(nextCursors)
                     found.filter(Video::explicitShort).mapTo(shortIds, Video::id)
                     val newClips = library.rank(found.filter(Video::explicitShort)).filter { clipIds.add(it.id) }
@@ -2142,13 +2177,15 @@ class MainActivity : Activity() {
                     .map { Channel(it.video.channelId, it.video.channel) }
             val channels = (followed + familiar).filter { YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
                 .sortedByDescending { rec.channelScore(it.id) }
-            val (related, exploration) = if (rec.tuning.discovery == 0) emptyList<String>() to emptyList()
-                else shortTopics(rec.interests, Recommender.shuffleSeed)
-            ShortSession(ShortsFeed(library.apiKey, channels, related, exploration),
+            val discoveryOnly = library.discoverShortsOnly
+            val (related, exploration) = if (!discoveryOnly && rec.tuning.discovery == 0) emptyList<String>() to emptyList()
+                else shortTopics(rec.interests, Recommender.shuffleSeed, discoveryOnly)
+            ShortSession(ShortsFeed(library.apiKey, if (discoveryOnly) emptyList() else channels,
+                related, exploration, discoveryOnly),
                 // Les Shorts récents de tes chaînes (index gardé sur le téléphone) servent de départ, même si l’accueil
                 // n’a pas encore été chargé.
-                savedShorts(feedCache ?: channelIndex.ready()), channels.mapTo(HashSet(), Channel::id),
-                recentShortExposures).also {
+                if (discoveryOnly) emptyList() else savedShorts(feedCache ?: channelIndex.ready()),
+                channels.mapTo(HashSet(), Channel::id), recentShortExposures, discoveryOnly).also {
                 shortSession = it
                 publishShorts(it, limit = 2)
             }
@@ -2156,6 +2193,9 @@ class MainActivity : Activity() {
 
     private fun shorts() {
         val session = ensureShortSession()
+        segmented(listOf("Pour toi", "Découverte"), if (session.discoveryOnly) 1 else 0, minTouchHeight = 48) {
+            selectShortMode(it == 1)
+        }
         body.addView(button("Fil Shorts sur YouTube", glyph = Glyph.EXTERNAL) {
             openExternal(Uri.parse("https://www.youtube.com/shorts"))
         })
@@ -2237,6 +2277,16 @@ class MainActivity : Activity() {
         if (session.items.size < 12) loadShortPage(session)
     }
 
+    private fun selectShortMode(discoveryOnly: Boolean) {
+        library.discoverShortsOnly = discoveryOnly
+        shortSession = null
+        shortTail = null
+        shortsTabResume = -1
+        shortQuery = ""
+        shortResults = Page(emptyList())
+        show(Screen.SHORTS)
+    }
+
     private fun noteShortExposures(ids: Set<String>) {
         library.noteShortExposures(ids.filter(shortExposedThisLaunch::add).toSet())
     }
@@ -2273,11 +2323,17 @@ class MainActivity : Activity() {
         val savedIds = library.shorts().mapTo(HashSet(), Video::id)
         val rec = library.recommender()
         // Même exigence que l’accueil : les Shorts de chaînes inconnues hors de tes centres d’intérêt sont écartés.
-        session.pending.values.removeAll { it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels) }
+        val dislikedIds = if (session.discoveryOnly) library.dislikedIds() else emptySet()
+        session.pending.values.removeAll {
+            (session.discoveryOnly && (it.id in dislikedIds || it.channelId in hiddenIds)) ||
+                (it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels))
+        }
         if (session.pending.isEmpty()) return
-        val ranked = rec.rank(session.pending.values.toList()) { it.id !in savedIds }
-        val ordered = arrangeShorts(ranked, session.items,
-            library.watched().mapTo(HashSet()) { it.video.id }, session.recent,
+        val watched = library.watched().mapTo(HashSet()) { it.video.id }
+        val candidates = session.pending.values.toList()
+        val ordered = if (session.discoveryOnly) arrangeDiscoveredShorts(candidates, session.items, watched,
+            session.recent, session.knownChannels)
+        else arrangeShorts(rec.rank(candidates) { it.id !in savedIds }, session.items, watched, session.recent,
             session.discoveryIds, session.knownChannels, feedImpressions)
         val next = if (limit == null) ordered else ordered.take(limit)
         session.items += next
@@ -2297,7 +2353,7 @@ class MainActivity : Activity() {
         session.loading = true
         session.failure = null
         if (shortSession === session) shortSessionChanged?.invoke()
-        val useBuffered = preferBuffered && !session.warmingUp
+        val useBuffered = preferBuffered && !session.warmingUp && !session.discoveryOnly
         shortWorker.execute {
             val result = session.source.load(useBuffered)
             runOnUiThread {
@@ -2364,6 +2420,7 @@ class MainActivity : Activity() {
         }
         body.addView(tiles)
         gap(body)
+        resumeShelf(Screen.LIBRARY, 3)
         val channels = library.likedChannels()
         if (channels.isNotEmpty()) {
             sectionHeader(body, "Chaînes que j’aime", "${channels.size}") { openHistory(1) }
@@ -2377,6 +2434,31 @@ class MainActivity : Activity() {
             compactRow(body, video, Screen.LIBRARY, showChannel = true)
         }
         if (liked.size > 12) body.addView(button("Tous mes J’aime", glyph = Glyph.HEART) { openHistory(1) })
+    }
+
+    private fun resumeShelf(from: Screen, limit: Int) {
+        val entries = library.resumeVideos()
+        if (entries.isEmpty()) return
+        val shelf = column().also(body::addView)
+        section(shelf, "Reprendre la lecture", null)
+        fun addEntry(entry: Pair<Video, Int>) {
+            val (saved, position) = entry
+            val video = (knownVideos.get(saved.id) ?: saved).copy(explicitShort = false)
+            compactRow(shelf, video, from, showChannel = true, note = "Reprendre à ${durationLabel(position.toLong())}",
+                onPlay = { watch(video, from, startAt = position.toDouble()) })
+        }
+        entries.take(limit).forEach(::addEntry)
+        if (entries.size > limit) {
+            if (from == Screen.HOME) shelf.addView(button("Voir dans Vous") { show(Screen.LIBRARY) })
+            else {
+                val more = button("Voir toutes les vidéos à reprendre") {
+                    shelf.removeViewAt(shelf.childCount - 1)
+                    entries.drop(limit).forEach(::addEntry)
+                }
+                shelf.addView(more)
+            }
+        }
+        gap(body)
     }
 
     /** Carte profil : bandeau dégradé, avatar, statut de connexion, chiffres clés et actions. */
@@ -3094,7 +3176,7 @@ class MainActivity : Activity() {
         val selectedAt = android.os.SystemClock.elapsedRealtime()
         if (!short && video.explicitShort) {
             val playlist = (listOf(video) + savedShorts(feedCache.orEmpty())).distinctBy(Video::id)
-            openShorts(playlist, 0, from)
+            openShorts(playlist, 0, from, startAt)
             return
         }
         if (screen != Screen.WATCH && screen != Screen.SHORT_PLAYER) watchBackY = readingOrigin?.scrollY ?: 0
@@ -3102,6 +3184,8 @@ class MainActivity : Activity() {
         show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
         playbackVideo = video.copy(explicitShort = short || video.explicitShort)
         playbackWatch = PlaybackWatch()
+        lastPlaybackState = null
+        nextResumeCheckpoint = playbackTime() + 15
         if (short) noteShortExposures(setOf(video.id))
         val pageUrl = playerUrl(video.id, startAt = startAt)
         if (short) {
@@ -3113,12 +3197,13 @@ class MainActivity : Activity() {
                     onFailure = { message ->
                         frame.post {
                             if (direct === shortPlayer && screen == Screen.SHORT_PLAYER) {
+                                val resumeAt = shortPlayer.position.takeIf { shortPlayer.hasRenderedFrame } ?: startAt
                                 directRefused = video.id
                                 if (message == YouTubeGuard.MESSAGE) retryBanner(message) {
                                     directRefused = null
-                                    watch(video, watchBack, true, startAt)
+                                    watch(video, watchBack, true, resumeAt)
                                 } else notice("$message Retour au lecteur YouTube.", short = true)
-                                watch(video, watchBack, true, startAt)
+                                watch(video, watchBack, true, resumeAt)
                             }
                         }
                     },
@@ -3155,11 +3240,12 @@ class MainActivity : Activity() {
         val viewport = MediaFrame(16f / 9f, dp(200), dp(378))
         viewport.setBackgroundColor(Color.BLACK)
         body.addView(viewport, LinearLayout.LayoutParams(-1, -2))
-        fun useWebPlayer() {
-            val web = createPlayer(pageUrl)
+        fun useWebPlayer(position: Double = startAt) {
+            val url = playerUrl(video.id, startAt = position)
+            val web = createPlayer(url)
             player = web
             viewport.addView(web, FrameLayout.LayoutParams(-1, -1))
-            startPlayback(web, pageUrl)
+            startPlayback(web, url)
             updatePictureInPicture()
         }
         if (library.directPlayback) {
@@ -3167,14 +3253,15 @@ class MainActivity : Activity() {
             directPlayer = DirectPlayer(this, video, startAt, library.directQuality,
                 onFailure = { message ->
                     if (direct === directPlayer) {
+                        val resumeAt = directPlayer.position.takeIf { directPlayer.hasRenderedFrame } ?: startAt
                         if (directFullscreen) setDirectFullscreen(false)
                         dropVideo()
                         direct = null
                         viewport.removeView(directPlayer.view)
                         directPlayer.release()
-                        if (message == YouTubeGuard.MESSAGE) retryBanner(message) { watch(video, watchBack, false, startAt) }
+                        if (message == YouTubeGuard.MESSAGE) retryBanner(message) { watch(video, watchBack, false, resumeAt) }
                         else notice("$message Retour au lecteur YouTube.")
-                        useWebPlayer()
+                        useWebPlayer(resumeAt)
                     }
                 },
                 onTick = { signal -> if (direct === directPlayer && (inForeground || isInPictureInPictureMode)) acceptPlayback(signal) },
@@ -3673,6 +3760,12 @@ class MainActivity : Activity() {
         var captions = false
         options.setOnClickListener {
             optionSheet("Options du Short", buildList {
+                if (watchBack == Screen.SHORTS) {
+                    val nextMode = !library.discoverShortsOnly
+                    add(Triple(Glyph.SPARK, if (nextMode) "Passer à Découverte" else "Revenir à Pour toi") {
+                        selectShortMode(nextMode)
+                    })
+                }
                 add(Triple(Glyph.LIST, "Description") {
                     confirmSheet(Glyph.LIST, current.label,
                         current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } }, null, cancel = "Fermer")
@@ -4278,12 +4371,17 @@ class MainActivity : Activity() {
         val (kind, position, duration, rate) = signal.split('|', limit = 5).takeIf { it.size == 4 } ?: return
         val state = PlaybackWatch.State.entries.firstOrNull { it.name == kind } ?: return
         val started = tracker.started
-        tracker.accept(state, playbackTime(), position.toDoubleOrNull() ?: return,
+        val now = playbackTime()
+        tracker.accept(state, now, position.toDoubleOrNull() ?: return,
             duration.toDoubleOrNull() ?: return, rate.toDoubleOrNull() ?: return)
         if (!started && tracker.started) {
             playbackEntry = library.recordWatch(knownVideos.get(video.id) ?: video, video.explicitShort)
         }
         if (state == PlaybackWatch.State.ENDED) checkpointPlayback()
+        else if (now >= nextResumeCheckpoint || (state == PlaybackWatch.State.STOP && lastPlaybackState != state)) {
+            checkpointResume()
+        }
+        lastPlaybackState = state
     }
 
     private fun checkpointPlayback() {
@@ -4291,15 +4389,27 @@ class MainActivity : Activity() {
         val video = playbackVideo ?: return
         val entry = playbackEntry ?: return
         library.recordPlayback(video.id, entry, tracker.result())
+        checkpointResume()
+    }
+
+    private fun checkpointResume() {
+        val video = playbackVideo?.takeUnless(Video::explicitShort) ?: return
+        val tracker = playbackWatch ?: return
+        nextResumeCheckpoint = playbackTime() + 15
+        // Le lecteur direct peut être interrogé au moment de sortir, entre deux relevés de position.
+        direct?.takeIf { it.hasRenderedFrame }?.let {
+            tracker.updateResume(it.position, it.duration, it.hasEnded)
+        }
+        tracker.resumePosition?.let { library.saveResume(video.id, it) }
     }
 
     private fun leavePlayer() {
+        checkpointPlayback()
         if (directFullscreen) setDirectFullscreen(false)
         dropVideo()
         direct?.release()
         direct = null
         if (screen != Screen.SHORT_PLAYER) shortPreload?.discard()
-        checkpointPlayback()
         playbackWatch = null
         playbackVideo = null
         playbackEntry = null
@@ -5306,7 +5416,7 @@ class MainActivity : Activity() {
     }
 
     /** Sélecteur en gélules de largeur égale, la gélule active en dégradé. */
-    private fun segmented(names: List<String>, selected: Int, choose: (Int) -> Unit) {
+    private fun segmented(names: List<String>, selected: Int, minTouchHeight: Int = 40, choose: (Int) -> Unit) {
         val bar = row().apply { background = rounded(surface, 26); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         names.forEachIndexed { index, name ->
             val active = index == selected
@@ -5314,7 +5424,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                minHeight = dp(40)
+                minHeight = dp(minTouchHeight)
                 setPadding(dp(6), 0, dp(6), 0)
                 background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
                     .apply { cornerRadius = dp(22).toFloat() } else ripple(Color.TRANSPARENT, 22)
@@ -6003,14 +6113,15 @@ class MainActivity : Activity() {
     }
 
     /** Vignette à gauche, texte à droite : liste compacte des vidéos d’une chaîne, de l’historique, etc. */
-    internal fun compactRow(list: LinearLayout, video: Video, from: Screen, showChannel: Boolean = false, note: String? = null) {
+    internal fun compactRow(list: LinearLayout, video: Video, from: Screen, showChannel: Boolean = false,
+                            note: String? = null, onPlay: () -> Unit = { watch(video, from) }) {
         val line = row().apply {
             gravity = Gravity.TOP
             setPadding(0, dp(6), 0, dp(6))
             background = ripple(Color.TRANSPARENT, 16)
             isFocusable = true
-            contentDescription = video.label
-            setOnClickListener { watch(video, from) }
+            contentDescription = listOfNotNull(video.label, note).joinToString(" · ")
+            setOnClickListener { onPlay() }
         }
         trackChannel(line, video.channelId)
         val cover = MediaFrame(16f / 9f).apply {
