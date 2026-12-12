@@ -38,6 +38,7 @@ import kotlin.math.abs
 class MainActivity : Activity() {
     private companion object {
         const val NEW_BADGE = "digtube_new_badge"
+        const val SPONSOR_PILL = "digtube_sponsor_pill"
         private const val FEED_PAGE = 20
         private const val HOME_SHORT_GRID_SIZE = 4
         private const val HOME_SHORT_CAROUSEL_SIZE = 15
@@ -3773,6 +3774,7 @@ class MainActivity : Activity() {
             showFrameTools = frameTools(directPlayer, video, dp(8), covered = { controls.visible })
             viewport.addView(directPlayer.view, FrameLayout.LayoutParams(-1, -1))
             directPlayer.start()
+            sponsorBlock(directPlayer, video)
             updatePictureInPicture()
         } else {
             useWebPlayer()
@@ -5801,6 +5803,80 @@ class MainActivity : Activity() {
         box.addView(button("Valeurs par défaut", glyph = Glyph.HISTORY) { library.tuning = Tuning(); discoveryCache = null; show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0) })
     }
 
+    /**
+     * SponsorBlock dans le lecteur direct : une fois la durée connue, et seulement pour les vidéos assez longues
+     * (réglage, 15 min par défaut), les passages sponsorisés sont demandés puis sautés quand la lecture y entre.
+     * Une pastille « Revenir » permet de revoir le passage ; un saut volontaire dans un passage est respecté.
+     */
+    private fun sponsorBlock(player: DirectPlayer, video: Video) {
+        if (!library.sponsorBlock || video.explicitShort || !YouTubeLinks.isVideoId(video.id)) return
+        var segments: List<SkipSegment>? = null
+        var requested = false
+        var previous = -10.0
+        val ignored = HashSet<SkipSegment>()
+        val check = object : Runnable {
+            override fun run() {
+                if (direct !== player) return
+                val duration = player.duration
+                if (!requested && duration > 0) {
+                    requested = true
+                    if (duration < library.sponsorMinMinutes * 60.0) return
+                    images.execute {
+                        val found = runCatching { SponsorBlock.fetch(video.id) }.getOrDefault(emptyList())
+                        runOnUiThread {
+                            if (isDestroyed || direct !== player) return@runOnUiThread
+                            val usable = SponsorBlock.usable(found, duration)
+                            segments = usable
+                            directControls?.skipSegments = usable
+                        }
+                    }
+                }
+                val list = segments
+                if (list != null && list.isEmpty()) return
+                val position = player.position
+                if (list != null && player.wantsToPlay) {
+                    SponsorBlock.toSkip(list, previous, position, ignored)?.let { segment ->
+                        player.seekTo(segment.end)
+                        previous = segment.end
+                        sponsorSkipped(player, segment, ignored)
+                        frame.postDelayed(this, 250)
+                        return
+                    }
+                }
+                previous = position
+                frame.postDelayed(this, 250)
+            }
+        }
+        frame.post(check)
+    }
+
+    private fun sponsorSkipped(player: DirectPlayer, segment: SkipSegment, ignored: MutableSet<SkipSegment>) {
+        val host = player.view
+        host.findViewWithTag<View>(SPONSOR_PILL)?.let(host::removeView)
+        val seconds = (segment.end - segment.start).toLong()
+        val pill = label("Sponsor passé (${durationLabel(seconds)}) · Revenir", 13, Color.WHITE, true).apply {
+            tag = SPONSOR_PILL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            elevation = dp(4).toFloat()
+            isFocusable = true
+            contentDescription = "Passage sponsorisé passé. Revenir au passage"
+            setOnClickListener {
+                ignored += segment
+                player.seekTo(segment.start)
+                host.removeView(this)
+            }
+        }
+        host.addView(pill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            setMargins(dp(12), 0, 0, dp(52))
+        })
+        pill.postDelayed({
+            pill.animate().alpha(0f).setDuration(250).withEndAction { (pill.parent as? android.view.ViewGroup)?.removeView(pill) }.start()
+        }, 5_000)
+    }
+
     private fun playbackControls(box: LinearLayout) {
         fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
             text = title
@@ -5838,6 +5914,29 @@ class MainActivity : Activity() {
             box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
             box.addView(label("Au-delà de 720p, la consommation de données et de batterie augmente nettement.", 12, muted)
                 .apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
+            box.addView(switch("Passer les passages sponsorisés (SponsorBlock)", library.sponsorBlock) {
+                library.sponsorBlock = it
+                show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+            if (library.sponsorBlock) {
+                box.addView(label("Pour les vidéos d’au moins", 13, muted, true).apply { setPadding(dp(2), dp(4), 0, dp(2)) })
+                val minutes = row()
+                fun renderMinutes() {
+                    minutes.removeAllViews()
+                    listOf(0, 5, 10, 15, 20, 30, 45).forEach { value ->
+                        minutes.addView(chip(if (value == 0) "Toutes" else "$value min", library.sponsorMinMinutes == value) {
+                            library.sponsorMinMinutes = value
+                            renderMinutes()
+                        })
+                    }
+                }
+                renderMinutes()
+                box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(minutes) })
+            }
+            box.addView(label("Les passages sponsorisés signalés par la communauté SponsorBlock (sponsor.ajay.app, données sous " +
+                "licence CC BY-NC-SA 4.0) sont sautés automatiquement et marqués en vert sur la barre de lecture ; « Revenir » " +
+                "permet de les revoir. Seul un fragment anonymisé de l’identifiant de la vidéo est envoyé. Une vidéo que personne " +
+                "n’a encore signalée n’a aucun passage marqué.", 12, muted).apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
         }
         box.addView(switch("Picture-in-picture en quittant l’appli", library.pictureInPicture) {
             library.pictureInPicture = it
