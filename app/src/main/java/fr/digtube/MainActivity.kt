@@ -38,6 +38,9 @@ import kotlin.math.abs
 class MainActivity : Activity() {
     private companion object {
         const val NEW_BADGE = "digtube_new_badge"
+        const val BLOCK_SHORTS = 0
+        const val BLOCK_POST = 1
+        const val BLOCK_SHORTS_THEN_POST = 2
         const val SPONSOR_PILL = "digtube_sponsor_pill"
         private const val FEED_PAGE = 20
         private const val HOME_SHORT_GRID_SIZE = 4
@@ -535,7 +538,7 @@ class MainActivity : Activity() {
     /** Recharge les données de l’écran et renouvelle les recommandations. */
     private fun refresh(target: Screen) {
         refreshRound++
-        if (target == Screen.HOME) homePostPicks.clear()
+        if (target == Screen.HOME) { homePostPicks.clear(); homeBlockKinds.clear() }
         startFeedRotation()
         val visibleFeed = homeFeedShelf?.takeIf { target == Screen.HOME && it.isAttachedToWindow && it.childCount > 0 }
         val previousFeed = feedCache
@@ -1539,19 +1542,39 @@ class MainActivity : Activity() {
             fillPosts()
         }
 
-        // Les emplacements alternent entre Shorts et posts. Les blocs Shorts alternent entre grille et carrousel.
+        // Chaque encart est choisi selon ce qui est réellement prêt : un post disponible passe avant une place vide,
+        // Shorts et posts alternent quand les deux sont prêts. Les blocs Shorts alternent entre grille et carrousel.
         var clipCursor = 0
-        // Premier encart : Shorts ou post selon le tirage, puis alternance.
-        var slot = layoutRandom.nextInt(2)
+        var blockIndex = 0
+        var lastKind = layoutRandom.nextInt(2)
         var gridNext = refreshRound % 2 == 0
         // Écart entre deux encarts : 4 à 8 vidéos, tiré au sort à chaque fois.
         var nextBlock = 4 + layoutRandom.nextInt(5)
+        // Posts reçus et pas encore placés (les places vides réservées les prendront en premier).
+        fun readyPosts(): Int {
+            val waiting = postSlots.count { it.childCount == 0 }
+            return feedPosts.orEmpty().count { (owner, post) -> owner.id !in hiddenIds && post.id !in shownPostIds } - waiting
+        }
         fun block(target: LinearLayout) {
             val shortsOk = recommender.tuning.shortsInHome && clipCursor < clips.size
-            val wantPost = slot++ % 2 == 1
-            if ((wantPost && feedPostOwners.isNotEmpty()) || !shortsOk) {
+            val postsExpected = feedPostOwners.isNotEmpty()
+            val index = blockIndex++
+            // Encart déjà décidé à un rendu précédent : même nature, pour ne pas déplacer ce qui est déjà lu.
+            val kind = homeBlockKinds.getOrNull(index) ?: run {
+                val postOk = postsExpected && readyPosts() > 0
+                when {
+                    postOk && shortsOk -> if (lastKind == BLOCK_POST) BLOCK_SHORTS else BLOCK_POST
+                    postOk -> BLOCK_POST
+                    // Shorts prêts, posts encore en route : les Shorts s’affichent tout de suite et une place vide
+                    // (invisible) suit, prise par le premier post qui arrive si elle est encore sous ta lecture.
+                    shortsOk -> if (postsExpected && feedPostsCollecting) BLOCK_SHORTS_THEN_POST else BLOCK_SHORTS
+                    else -> BLOCK_POST
+                }.also { homeBlockKinds += it }
+            }
+            lastKind = if (kind == BLOCK_POST) BLOCK_POST else BLOCK_SHORTS
+            if (kind == BLOCK_POST || !shortsOk) {
                 reservePost(target)
-            } else if (shortsOk) {
+            } else {
                 val count = if (gridNext) HOME_SHORT_GRID_SIZE else HOME_SHORT_CAROUSEL_SIZE
                 val end = minOf(clipCursor + count, clips.size)
                 val chunk = clips.subList(clipCursor, end).filter { it.channelId !in hiddenIds }
@@ -1563,6 +1586,7 @@ class MainActivity : Activity() {
                 }
                 clipCursor = end
                 gridNext = !gridNext
+                if (kind == BLOCK_SHORTS_THEN_POST) reservePost(target)
             }
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
@@ -6618,6 +6642,8 @@ class MainActivity : Activity() {
     private var homePostBoxes = HashMap<String, View>()
     private var homePostBoxesPrevious = HashMap<String, View>()
     private val homePostPicks = ArrayList<String>()
+    /** Nature de chaque encart de l’accueil depuis la dernière actualisation (gardée d’un rendu à l’autre : rien ne bouge). */
+    private val homeBlockKinds = ArrayList<Int>()
     private var feedRenders = 0
     private var homePostBoxesBuilt = 0
     private var feedCardsReused = 0
