@@ -8,3 +8,6 @@
 *.jks
 *.keystore
 *.p12
+.taste-skill/
+site/.taste-skill/
+site/shots/
