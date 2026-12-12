@@ -174,6 +174,8 @@ private object HttpDownloader : Downloader() {
             if (code == 429) throw ReCaptchaException("YouTube demande une vérification (code 429).", request.url())
             val body = (if (code in 200..399) connection.inputStream else connection.errorStream)
                 ?.use { it.readBytes().toString(Charsets.UTF_8) }
+            // Au passage, sans requête en plus : mention « Inclut une promotion rémunérée » du lecteur YouTube.
+            if (code in 200..299) PaidPromotions.inspect(request.url(), body)
             return Response(code, connection.responseMessage, connection.headerFields.entries.filter { it.key != null }.associate { it.key!! to it.value },
                 body, connection.url.toString())
         } finally {
