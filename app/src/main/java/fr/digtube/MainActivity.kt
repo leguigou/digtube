@@ -42,6 +42,7 @@ class MainActivity : Activity() {
         const val BLOCK_POST = 1
         const val BLOCK_SHORTS_THEN_POST = 2
         const val SPONSOR_PILL = "digtube_sponsor_pill"
+        const val PAID_BADGE = "digtube_paid_badge"
         private const val FEED_PAGE = 20
         private const val HOME_SHORT_GRID_SIZE = 4
         private const val HOME_SHORT_CAROUSEL_SIZE = 15
@@ -3799,6 +3800,7 @@ class MainActivity : Activity() {
             viewport.addView(directPlayer.view, FrameLayout.LayoutParams(-1, -1))
             directPlayer.start()
             sponsorBlock(directPlayer, video)
+            showPaidPromotion(directPlayer, video)
             updatePictureInPicture()
         } else {
             useWebPlayer()
@@ -5874,6 +5876,49 @@ class MainActivity : Activity() {
         frame.post(check)
     }
 
+    /** Lecteur direct : la mention de promotion rémunérée s’affiche au début, comme sur YouTube (lue avec la vidéo). */
+    private fun showPaidPromotion(player: DirectPlayer, video: Video) {
+        val check = object : Runnable {
+            var tries = 0
+            override fun run() {
+                if (direct !== player) return
+                if (player.duration <= 0) { if (++tries < 60) frame.postDelayed(this, 250); return }
+                val overlay = PaidPromotions.get(video.id) ?: return
+                if (player.position < 15) paidBadge(player.view, overlay, small = false)
+            }
+        }
+        frame.post(check)
+    }
+
+    /** Bandeau « Inclut une promotion rémunérée » en haut à gauche, retiré en fondu après la durée indiquée par YouTube. */
+    private fun paidBadge(host: FrameLayout, overlay: PaidOverlay, small: Boolean) {
+        host.findViewWithTag<View>(PAID_BADGE)?.let(host::removeView)
+        val badge = row().apply {
+            tag = PAID_BADGE
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply { setColor(0xCC0B0C12.toInt()); cornerRadius = dp(10).toFloat() }
+            setPadding(dp(if (small) 8 else 10), dp(if (small) 4 else 6), dp(if (small) 10 else 12), dp(if (small) 4 else 6))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = overlay.text
+            // Liseré au dégradé de la marque, à la place du trait bleu de YouTube.
+            addView(View(context).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(accent, accentEnd)).apply {
+                    cornerRadius = dp(2).toFloat()
+                }
+            }, LinearLayout.LayoutParams(dp(3), dp(if (small) 14 else 18)).apply { marginEnd = dp(8) })
+            addView(label(overlay.text, if (small) 12 else 14, Color.WHITE, true).apply { maxLines = 1 })
+        }
+        host.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            val margin = dp(if (small) 8 else 12)
+            setMargins(margin, margin, margin, 0)
+        })
+        badge.alpha = 0f
+        badge.animate().alpha(1f).setDuration(180).start()
+        badge.postDelayed({
+            badge.animate().alpha(0f).setDuration(300).withEndAction { (badge.parent as? android.view.ViewGroup)?.removeView(badge) }.start()
+        }, overlay.durationMs)
+    }
+
     private fun sponsorSkipped(player: DirectPlayer, segment: SkipSegment, ignored: MutableSet<SkipSegment>) {
         val host = player.view
         host.findViewWithTag<View>(SPONSOR_PILL)?.let(host::removeView)
@@ -6718,6 +6763,9 @@ class MainActivity : Activity() {
             if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
         feedPreview.register(cover, video, renderProgress = showProgress) { state ->
+            // Promotion rémunérée déclarée : bandeau en haut de la vignette dès que l’aperçu démarre, le temps indiqué par YouTube.
+            if (state == null) cover.findViewWithTag<View>(PAID_BADGE)?.let(cover::removeView)
+            else if (cover.findViewWithTag<View>(PAID_BADGE) == null) PaidPromotions.get(video.id)?.let { paidBadge(cover, it, small = true) }
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
             if (state == null) fraction = 0f
