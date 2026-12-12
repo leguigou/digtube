@@ -66,6 +66,9 @@ internal class DirectControls(
     }
     private var dragging = false
     private var dragFraction = 0f
+    /** Passages sponsorisés (SponsorBlock), dessinés en vert sur la barre. */
+    var skipSegments: List<SkipSegment> = emptyList()
+        set(value) { field = value; timeline.invalidate() }
     private var lastScrub = 0L
     private var resumeAfterDrag = false
 
@@ -73,6 +76,7 @@ internal class DirectControls(
         private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x4DFFFFFF }
         private val buffered = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x80FFFFFF.toInt() }
         private val played = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = red }
+        private val sponsor = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE600D400.toInt() }
 
         override fun onDraw(canvas: Canvas) {
             val duration = player.duration
@@ -98,6 +102,11 @@ internal class DirectControls(
                 part(bufferedFraction, buffered)
                 part(fraction, played)
                 from = cut
+            }
+            skipSegments.forEach { segment ->
+                val left = start + (end - start) * (segment.start / duration).toFloat().coerceIn(0f, 1f)
+                val right = start + (end - start) * (segment.end / duration).toFloat().coerceIn(0f, 1f)
+                if (right > left) canvas.drawRect(left, center - line / 2, maxOf(right, left + a.dp(2)), center + line / 2, sponsor)
             }
             canvas.drawCircle(start + (end - start) * fraction, center, a.dp(if (dragging) 14 else 7).toFloat(), played)
         }

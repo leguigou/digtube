@@ -516,6 +516,15 @@ class Library(context: Context) {
             prefs.getBoolean("shorts_discovery_mode", false))
         set(value) { prefs.edit().putString("shorts_feed_mode", value.name).remove("shorts_discovery_mode").apply() }
 
+    /** SponsorBlock : sauter les passages sponsorisés signalés par la communauté (lecteur direct, formats longs). */
+    var sponsorBlock: Boolean
+        get() = prefs.getBoolean("sponsor_block", true)
+        set(value) { prefs.edit().putBoolean("sponsor_block", value).apply() }
+    /** Durée minimale (minutes) d’une vidéo pour chercher ses passages sponsorisés (0 : toutes). */
+    var sponsorMinMinutes: Int
+        get() = prefs.getInt("sponsor_min_minutes", 15)
+        set(value) { prefs.edit().putInt("sponsor_min_minutes", value).apply() }
+
     /** Hauteur maximale en lecture directe (360 à 2160). */
     var directQuality: Int
         get() = prefs.getInt("direct_quality", 720)
