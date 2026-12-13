@@ -101,6 +101,7 @@ internal class Downloads(private val a: MainActivity) {
             setLayout(-1, -2)
             setGravity(Gravity.BOTTOM)
         }
+        a.sheetMotion(dialog, shell)
         dialog.show()
 
         Thread {
