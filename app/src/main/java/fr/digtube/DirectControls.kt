@@ -332,9 +332,7 @@ internal class DirectControls(
 
     private fun chapterList() {
         handler.removeCallbacks(autoHide)
-        a.optionSheet("Chapitres", player.chapters.map { (start, title) ->
-            Triple(Glyph.PLAY, "${clock(start)} · $title") { player.seekTo(start); render(); scheduleHide() }
-        })
+        a.showChapters(player.chapterItems, player.position) { chapter -> player.seekTo(chapter.start); render(); scheduleHide() }
     }
 
     private fun speedSheet() {

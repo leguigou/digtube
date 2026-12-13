@@ -25,7 +25,7 @@ import java.util.concurrent.FutureTask
  */
 /** Ce que YouTube affiche sous une vidéo : description, J’aime, vues, date et mots-clés. */
 internal data class VideoAbout(val description: String, val html: Boolean, val likes: Long, val views: Long,
-                               val uploadedAt: Long?, val tags: List<String>)
+                               val uploadedAt: Long?, val tags: List<String>, val chapters: List<Chapter> = emptyList())
 
 internal object Extraction {
     @Volatile private var ready = false
@@ -46,7 +46,12 @@ internal object Extraction {
             likes = info.likeCount,
             views = info.viewCount,
             uploadedAt = runCatching { info.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() }.getOrNull(),
-            tags = info.tags.orEmpty()))
+            tags = info.tags.orEmpty(),
+            // Chapitres fournis par YouTube (avec leur miniature), sinon ceux écrits dans la description.
+            chapters = runCatching {
+                info.streamSegments.orEmpty().map { Chapter(it.startTimeSeconds.toDouble(), it.title.orEmpty(), it.previewUrl) }
+                    .sortedBy { it.start }
+            }.getOrDefault(emptyList()).takeIf { it.size > 1 } ?: Chapters.fromDescription(description?.content.orEmpty())))
     }
     private val streamsInFlight = ConcurrentHashMap<String, FutureTask<StreamInfo>>()
 
@@ -54,7 +59,9 @@ internal object Extraction {
         if (ready) return
         synchronized(this) {
             if (!ready) {
-                NewPipe.init(HttpDownloader, Localization("fr", "FR"), ContentCountry("FR"))
+                // « fr » et non « fr-FR » : YouTube ne connaît que « fr » (et « fr-CA ») ; une langue inconnue le fait
+                // répondre en anglais (descriptions traduites, « Includes paid promotion »…).
+                NewPipe.init(HttpDownloader, Localization("fr"), ContentCountry("FR"))
                 ready = true
             }
         }

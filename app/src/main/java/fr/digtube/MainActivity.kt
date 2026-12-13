@@ -3281,6 +3281,13 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
+    /** Saut à [seconds] dans la vidéo de l’écran Lecture (lecteur direct ou lecteur YouTube), lecture relancée. */
+    private fun seekWatch(seconds: Double) {
+        if (screen != Screen.WATCH) return
+        direct?.let { it.seekTo(seconds); it.play(); return }
+        player?.evaluateJavascript("window.digtubeSeekTo && window.digtubeSeekTo($seconds)", null)
+    }
+
     private fun seekPausedVideo(seconds: Double) {
         if (!playerPaused) return
         direct?.let { it.seekTo(it.position + seconds); return }
@@ -4057,9 +4064,10 @@ class MainActivity : Activity() {
         paintAttribution()
         attribution.setOnClickListener { showDescription(current) }
         // Lecteur direct : les infos arrivent avec la vidéo (même requête) ; on attend qu’elles soient là.
+        var paintChapters: () -> Unit = {}
         if (direct != null) netPool.execute {
             Extraction.loadAbout(video.id)
-            runOnUiThread { if (!isDestroyed && attribution.isAttachedToWindow) paintAttribution() }
+            runOnUiThread { if (!isDestroyed && attribution.isAttachedToWindow) { paintAttribution(); paintChapters() } }
         }
         val creator = row()
         val creatorSlot = FrameLayout(this)
@@ -4110,11 +4118,33 @@ class MainActivity : Activity() {
             actions.addView(pillAction(Glyph.PIP, "Mini-lecteur") { enterPictureInPictureNow() })
         actions.addView(pillAction(Glyph.EXTERNAL, "YouTube") { openExternal(videoUri(current)) })
         panel.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(actions) })
+        // Bouton « Chapitres » en tête des actions, seulement si la vidéo en a (YouTube ou description).
+        var chapterPill: TextView? = null
+        paintChapters = {
+            val chapters = Extraction.about(current.id)?.chapters?.takeIf { it.size > 1 }
+                ?: Chapters.fromDescription(current.description)
+            if (chapters.size > 1) {
+                val text = "Chapitres · ${chapters.size}"
+                val pill = chapterPill ?: pillAction(Glyph.LIST, text) {}.also { pill ->
+                    chapterPill = pill
+                    actions.addView(pill, 0)
+                    if (!motionOff()) { pill.alpha = 0f; pill.animate().alpha(1f).setDuration(200).start() }
+                }
+                pill.text = text
+                pill.contentDescription = "Chapitres de la vidéo (${chapters.size})"
+                pill.setOnClickListener {
+                    val playing = direct?.takeIf { screen == Screen.WATCH }
+                    showChapters(chapters, playing?.position) { chapter -> seekWatch(chapter.start) }
+                }
+            }
+        }
+        paintChapters()
         resolveVideo(video) { details ->
             current = details
             heading.text = current.label
             name.text = current.channel.ifBlank { "YouTube" }
             paintAttribution()
+            paintChapters()
             creatorAvatar()
             followButton()
         }
@@ -8354,21 +8384,7 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(8))
             elevation = dp(6).toFloat()
         }
-        // Titre et bouton fermer (croix dans un cercle) en haut à droite.
-        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(label(title, 18, textColor, true).apply {
-            setPadding(dp(12), dp(5), 0, dp(9))
-            isAccessibilityHeading = true
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(FrameLayout(this).apply {
-            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
-                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }, null)
-            contentDescription = "Fermer"
-            isFocusable = true
-            addView(icon(Glyph.CLOSE, textColor), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4); bottomMargin = dp(4) })
-        sheet.addView(head, LinearLayout.LayoutParams(-1, -2))
+        sheet.addView(sheetHead(title, dialog), LinearLayout.LayoutParams(-1, -2))
         val list = column()
         options.forEach { (glyph, name, action) ->
             val item = row().apply {
@@ -8392,6 +8408,92 @@ class MainActivity : Activity() {
             setLayout(-1, -2)
             setGravity(Gravity.BOTTOM)
         }
+        sheetMotion(dialog, shell)
+    }
+
+    /** En-tête des feuilles du bas : titre et bouton fermer (croix dans un cercle) en haut à droite. */
+    private fun sheetHead(title: String, dialog: android.app.Dialog) = row().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(label(title, 18, textColor, true).apply {
+            setPadding(dp(12), dp(5), 0, dp(9))
+            isAccessibilityHeading = true
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(FrameLayout(this@MainActivity).apply {
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }, null)
+            contentDescription = "Fermer"
+            isFocusable = true
+            addView(icon(Glyph.CLOSE, textColor), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4); bottomMargin = dp(4) })
+    }
+
+    /**
+     * Fenêtre « Chapitres » : miniature (si YouTube en fournit), début et titre de chaque chapitre. Le chapitre en
+     * cours ([position], en secondes, si connue) est surligné et visible à l’ouverture. Toucher un chapitre y saute.
+     */
+    internal fun showChapters(chapters: List<Chapter>, position: Double?, onPick: (Chapter) -> Unit) {
+        if (chapters.isEmpty()) return
+        val dialog = android.app.Dialog(this)
+        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
+        val sheet = column().apply {
+            background = rounded(card, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(8))
+            elevation = dp(6).toFloat()
+        }
+        sheet.addView(sheetHead("Chapitres · ${chapters.size}", dialog), LinearLayout.LayoutParams(-1, -2))
+        val current = position?.let { Chapters.indexAt(chapters, it) }
+        val thumbnails = chapters.any { !it.thumbnail.isNullOrBlank() }
+        val list = column()
+        var currentRow: View? = null
+        chapters.forEachIndexed { index, chapter ->
+            val active = index == current
+            val item = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                background = ripple(if (active) surface else Color.TRANSPARENT, 12)
+                setPadding(dp(8), dp(6), dp(12), dp(6))
+                isFocusable = true
+                contentDescription = "${chapter.title}, à ${Chapters.clock(chapter.start)}${if (active) ", en cours" else ""}"
+                setOnClickListener { dialog.dismiss(); onPick(chapter) }
+            }
+            if (thumbnails) {
+                val frameView = FrameLayout(this).apply {
+                    background = rounded(surface, 12)
+                    clipToOutline = true
+                }
+                chapter.thumbnail?.takeIf { it.isNotBlank() }?.let { url ->
+                    frameView.addView(image(url), FrameLayout.LayoutParams(-1, -1))
+                }
+                item.addView(frameView, LinearLayout.LayoutParams(dp(112), dp(63)).apply { marginEnd = dp(12) })
+            } else {
+                item.addView(icon(if (active) Glyph.PLAY else Glyph.LIST, if (active) accent else muted),
+                    LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(4); marginEnd = dp(14) })
+            }
+            val text = column()
+            text.addView(label(chapter.title, 16, textColor, active).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            text.addView(label(Chapters.clock(chapter.start) + if (active) " · en cours" else "", 13, accent, true)
+                .apply { setPadding(0, dp(2), 0, 0) })
+            item.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+            list.addView(item, LinearLayout.LayoutParams(-1, -2))
+            if (active) currentRow = item
+        }
+        val scroll = ScrollView(this).apply { addView(list) }
+        val rowHeight = dp(if (thumbnails) 76 else 58)
+        sheet.addView(scroll, LinearLayout.LayoutParams(-1, minOf(rowHeight * chapters.size, (frame.height * .63f).toInt())))
+        shell.addView(sheet)
+        dialog.setContentView(shell)
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM)
+        }
+        // Le chapitre en cours visible à l’ouverture (un peu de la ligne précédente au-dessus).
+        currentRow?.let { target -> scroll.post { scroll.scrollTo(0, maxOf(0, target.top - dp(24))) } }
         sheetMotion(dialog, shell)
     }
 

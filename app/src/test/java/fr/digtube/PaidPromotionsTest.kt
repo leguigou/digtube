@@ -22,4 +22,10 @@ class PaidPromotionsTest {
             """{"videoDetails":{"videoId":"paid0000001"},"paidContentOverlay":{"paidContentOverlayRenderer":{"durationMs":4000}}}""")
         assertEquals(PaidOverlay("Inclut une promotion rémunérée", 4_000L), PaidPromotions.get("paid0000001"))
     }
+
+    @Test fun alwaysShowsTheBannerInFrench() {
+        val body = """{"videoDetails":{"videoId":"english0001"},"paidContentOverlay":{"paidContentOverlayRenderer":
+            {"text":{"runs":[{"text":"Includes paid promotion"}]},"durationMs":"8000"}}}"""
+        assertEquals(PaidOverlay("Inclut une promotion rémunérée", 8_000L), PaidPromotions.parse(body)!!.second)
+    }
 }

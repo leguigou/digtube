@@ -192,6 +192,8 @@ internal class DirectPlayer(
         exo.bufferedPosition - exo.currentPosition >= 1_000
     /** Chapitres de la vidéo (début en secondes, titre), vides s’il n’y en a pas. */
     var chapters: List<Pair<Double, String>> = emptyList()
+    /** Mêmes chapitres, avec leur miniature (fenêtre « Chapitres »). */
+    var chapterItems: List<Chapter> = emptyList()
         private set
 
     private var startTime = 0L
@@ -222,8 +224,10 @@ internal class DirectPlayer(
         quality = media.quality
         captionsLanguage = media.captionLanguage
         captionsAvailable = captionsLanguage != null
-        chapters = runCatching { media.info.streamSegments.orEmpty()
-            .map { it.startTimeSeconds.toDouble() to it.title.orEmpty() }.sortedBy { it.first } }.getOrDefault(emptyList())
+        chapterItems = runCatching { media.info.streamSegments.orEmpty()
+            .map { Chapter(it.startTimeSeconds.toDouble(), it.title.orEmpty(), it.previewUrl) }.sortedBy { it.start } }
+            .getOrDefault(emptyList()).takeIf { it.size > 1 } ?: Chapters.fromDescription(media.info.description?.content.orEmpty())
+        chapters = chapterItems.map { it.start to it.title }
         if (mode != Mode.SHORT) publishInfo(media.info)
         if (startAt > 0) exo.setMediaSource(media.source, (startAt * 1000).toLong())
         else exo.setMediaSource(media.source)
