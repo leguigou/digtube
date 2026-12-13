@@ -41,7 +41,8 @@ internal object Extraction {
         val description = info.description
         abouts.put(id, VideoAbout(
             description = description?.content.orEmpty(),
-            html = description?.type == org.schabi.newpipe.extractor.stream.Description.HTML,
+            // YouTube renvoie une description HTML (liens, retours à la ligne) ; texte brut sinon.
+            html = description?.content.orEmpty().let { it.contains("<br") || it.contains("<a ") },
             likes = info.likeCount,
             views = info.viewCount,
             uploadedAt = runCatching { info.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() }.getOrNull(),

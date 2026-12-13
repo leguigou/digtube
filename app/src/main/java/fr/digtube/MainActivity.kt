@@ -4745,9 +4745,6 @@ class MainActivity : Activity() {
     }
 
 
-    private fun compactCount(value: Long): String = android.icu.text.CompactDecimalFormat.getInstance(Locale.FRENCH,
-        android.icu.text.CompactDecimalFormat.CompactStyle.SHORT).format(value)
-
     /** Hashtags de la description (#visual7…), dans leur ordre d’apparition. */
     private fun hashtags(about: VideoAbout): List<String> {
         val plain = if (about.html) android.text.Html.fromHtml(about.description, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
