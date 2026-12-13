@@ -394,6 +394,7 @@ class MainActivity : Activity() {
     }
 
     private fun show(next: Screen, scrollY: Int = 0) {
+        val showStart = android.os.SystemClock.uptimeMillis()
         // Ouverture directe d’un autre écran (lien partagé…) : l’image de lancement s’efface sans attendre le fil.
         if (next != Screen.HOME) hideLaunchArt()
         generation++
@@ -432,6 +433,7 @@ class MainActivity : Activity() {
         frame.requestApplyInsets()
         if (next == Screen.SHORT_PLAYER) {
             readingOrigin = null
+            tapStartedAt = 0L
             return
         }
         val shell = LinearLayout(this).apply {
@@ -548,6 +550,28 @@ class MainActivity : Activity() {
         }
         restorePosition()
         enterPage(page, previous, next)
+        reportTiming(next, showStart)
+    }
+
+    /** Heure du toucher d’onglet en attente d’affichage (0 : aucun), pour mesurer « toucher → écran affiché ». */
+    private var tapStartedAt = 0L
+
+    /**
+     * Réglage « Mesurer l’affichage des écrans » : après chaque changement d’écran, une bulle donne le temps de
+     * construction de la page et le temps jusqu’à son affichage (depuis le toucher de l’onglet s’il y en a un).
+     */
+    private fun reportTiming(next: Screen, showStart: Long) {
+        val tapped = tapStartedAt.also { tapStartedAt = 0L }
+        if (!library.showTimings) return
+        val built = android.os.SystemClock.uptimeMillis() - showStart
+        val start = if (tapped > 0) tapped else showStart
+        frame.postOnAnimation {
+            frame.post {
+                val shown = android.os.SystemClock.uptimeMillis() - start
+                android.util.Log.d("DigTubeTiming", "${next.title} : construit en $built ms, affiché en $shown ms")
+                notice("${next.title} : construit en $built ms, affiché en $shown ms${if (tapped > 0) " après le toucher" else ""}", short = true)
+            }
+        }
     }
 
     private var cascadeShownAt = 0L
@@ -1031,10 +1055,7 @@ class MainActivity : Activity() {
                 minimumHeight = dp(52)
                 contentDescription = destination.title
                 isFocusable = true
-                setOnClickListener {
-                    if (screen != destination) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                    openTab(destination)
-                }
+                setOnClickListener { tapTab(destination) }
             }
             var iconView: ImageView? = null
             var ring: FrameLayout? = null
@@ -1101,14 +1122,47 @@ class MainActivity : Activity() {
         val before = capsulePainted
         if (bar == null || before == null || before == selected || motionOff()) { paintCapsule(selected); return }
         capsulePainted = selected
-        bar.post {
-            val now = navSelection()
-            if (bar.isAttachedToWindow) android.transition.TransitionManager.beginDelayedTransition(bar,
-                android.transition.TransitionSet().addTransition(android.transition.ChangeBounds())
-                    .addTransition(android.transition.Fade()).setDuration(280)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(1f)))
-            paintCapsule(now)
-            capsuleTabs.firstOrNull { it.destination == now }?.let { part -> pop(part.icon ?: part.ring ?: return@let) }
+        bar.post { if (bar.isAttachedToWindow) moveCapsule(bar, navSelection()) else paintCapsule(navSelection()) }
+    }
+
+    /** La capsule s’étire vers l’onglet [selected], son intitulé apparaît en fondu, l’icône rebondit. */
+    private fun moveCapsule(bar: android.view.ViewGroup, selected: Screen) {
+        android.transition.TransitionManager.beginDelayedTransition(bar,
+            android.transition.TransitionSet().addTransition(android.transition.ChangeBounds())
+                .addTransition(android.transition.Fade()).setDuration(280)
+                .setInterpolator(android.view.animation.OvershootInterpolator(1f)))
+        paintCapsule(selected)
+        capsuleTabs.firstOrNull { it.destination == selected }?.let { part -> pop(part.icon ?: part.ring ?: return@let) }
+    }
+
+    /** Onglet touché dont la page n’est pas encore construite (un second toucher change seulement la cible). */
+    private var pendingTab: Screen? = null
+
+    /**
+     * Toucher d’un onglet : la capsule passe tout de suite sur l’onglet (retour immédiat), puis la page se construit
+     * juste après l’affichage de cette image. Avant, rien ne bougeait tant que la page n’était pas prête.
+     */
+    private fun tapTab(destination: Screen) {
+        if (screen == destination && pendingTab == null) return
+        frame.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        val bar = (capsuleBar as? android.view.ViewGroup)?.getChildAt(0) as? android.view.ViewGroup
+        if (bar == null || !bar.isAttachedToWindow) { openTab(destination); return }
+        if (capsulePainted != destination) {
+            if (motionOff()) paintCapsule(destination) else moveCapsule(bar, destination)
+        }
+        val first = pendingTab == null
+        if (first) tapStartedAt = android.os.SystemClock.uptimeMillis()
+        pendingTab = destination
+        if (!first) return
+        // Image suivante dessinée (capsule déplacée), puis construction de la page.
+        frame.postOnAnimation {
+            frame.post {
+                val target = pendingTab ?: return@post
+                pendingTab = null
+                // Retour sur l’onglet déjà affiché : rien à construire, pas de mesure en attente.
+                if (target == screen) { tapStartedAt = 0L; return@post }
+                if (!isDestroyed) openTab(target)
+            }
         }
     }
 
@@ -1596,7 +1650,7 @@ class MainActivity : Activity() {
             homePostBoxesBuilt = 0
         }
         val recommender = library.recommender()
-        val watchedIds = library.watched().map { it.video.id }.toHashSet()
+        val watchedIds = library.watchedIds()
         val seen = feedImpressions
         // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
         val shortLimit = library.shortMaxSeconds.toLong()
@@ -1646,7 +1700,11 @@ class MainActivity : Activity() {
         }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         val clipIds = clips.mapTo(HashSet(), Video::id)
-        fun impress(items: List<Video>) = library.addImpressions(items.map(Video::id).filter(impressedThisSession::add))
+        // Enregistrement en arrière-plan : la liste (jusqu’à 3000 vidéos) est réécrite à chaque fois.
+        fun impress(items: List<Video>) {
+            val ids = items.map(Video::id).filter(impressedThisSession::add)
+            if (ids.isNotEmpty()) worker.execute { library.addImpressions(ids) }
+        }
 
         val postSlots = ArrayList<LinearLayout>()
         val shownPostIds = HashSet<String>()
@@ -2092,7 +2150,7 @@ class MainActivity : Activity() {
             else if (profile.description.isNotBlank()) copy.addView(label(profile.description.replace('\n', ' '), 12, muted).apply {
                 maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
             tile.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-            val followed = library.channels().any { it.id == channel.id }
+            val followed = library.isFollowed(channel.id)
             tile.addView(button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
                 if (followed) library.unfollow(channel.id) else library.follow(channel)
                 followBurst(tapped, !followed)
@@ -2615,7 +2673,7 @@ class MainActivity : Activity() {
                 (it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels))
         }
         if (session.pending.isEmpty()) return emptyList()
-        val watched = library.watched().mapTo(HashSet()) { it.video.id }
+        val watched = library.watchedIds()
         val candidates = session.pending.values.toList()
         return if (discoveryOnly) arrangeDiscoveredShorts(candidates, session.items, watched,
             session.recent, session.knownChannels)
@@ -3521,7 +3579,7 @@ class MainActivity : Activity() {
         copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         val state = listOfNotNull(
             "♥ Aimée".takeIf { library.isChannelLiked(channel.id) },
-            "Suivie".takeIf { library.channels().any { it.id == channel.id } },
+            "Suivie".takeIf { library.isFollowed(channel.id) },
             subtitle
         ).joinToString(" · ")
         if (state.isNotBlank()) copy.addView(label(state, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
@@ -4191,7 +4249,7 @@ class MainActivity : Activity() {
      * (assoupli seulement s’il en manque), en privilégiant les vidéos récentes.
      */
     private fun upNextPicks(video: Video, count: Int = 10): List<Video> {
-        val watched = library.watched().mapTo(HashSet()) { it.video.id }
+        val watched = library.watchedIds()
         val disliked = library.dislikedIds()
         val recentCutoff = System.currentTimeMillis() - 14L * 24 * 3600 * 1000
         val related = RelatedFeed.cached(video.id).orEmpty()
@@ -4442,7 +4500,7 @@ class MainActivity : Activity() {
             followBadge(id, current.channel, glyphSize = 13, ring = white) { paintChannel() }?.let { badge ->
                 channelHolder.addView(badge, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             }
-            val followed = library.channels().any { it.id == id }
+            val followed = library.isFollowed(id)
             follow.visibility = if (valid) View.VISIBLE else View.GONE
             follow.text = if (followed) "Suivi ✓" else "Suivre"
             follow.setTextColor(if (followed) white else Color.BLACK)
@@ -6186,6 +6244,11 @@ class MainActivity : Activity() {
         box.addView(label("Coupe les mouvements de DigTube : transitions entre écrans, capsule de la barre du bas, " +
             "feuilles qui montent et cartes qui se tassent au toucher. Sans « Forcer les animations », DigTube suit aussi " +
             "le réglage d’animations du téléphone.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
+        toggle("Mesurer l’affichage des écrans", library.showTimings) { library.showTimings = it; tuning }
+        box.addView(label("Après chaque changement d’écran, une bulle indique le temps de construction de la page et le " +
+            "temps jusqu’à son affichage. Pratique pour comparer avant et après une mise à jour.", 12, muted).apply {
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
         // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
         fun shortLabel(seconds: Int) = when {
             seconds == 0 -> "Désactivé"
@@ -7252,20 +7315,14 @@ class MainActivity : Activity() {
         }
     }
 
-    private var watchedIdsAt = 0L
-    private var watchedIdsSnapshot: Set<String> = emptySet()
 
     /** Nouveauté : publiée il y a moins de 48 h et jamais regardée. */
     private fun isNew(video: Video): Boolean {
         val published = video.publishedInstant?.toEpochMilli() ?: return false
         val now = System.currentTimeMillis()
         if (now - published !in 0L until 48L * 3600 * 1000) return false
-        // L’historique est relu au plus toutes les 2 s (une page affiche des dizaines de cartes d’un coup).
-        if (now - watchedIdsAt > 2000) {
-            watchedIdsSnapshot = library.watched().mapTo(HashSet()) { it.video.id }
-            watchedIdsAt = now
-        }
-        return video.id !in watchedIdsSnapshot
+        // Historique gardé en mémoire par la bibliothèque : relu seulement après un changement.
+        return video.id !in library.watchedIds()
     }
 
     /** Petite étiquette « Nouveau » en haut à gauche de la miniature. */
@@ -7589,7 +7646,7 @@ class MainActivity : Activity() {
                 library.follow(Channel(video.channelId, video.channel.ifBlank { video.channelId }))
                 notice("Tu suis maintenant ${video.channel.ifBlank { "cette chaîne" }}.", short = true)
             }.takeIf {
-                YouTubeLinks.isChannelId(video.channelId) && library.channels().none { it.id == video.channelId } &&
+                YouTubeLinks.isChannelId(video.channelId) && !library.isFollowed(video.channelId) &&
                     !library.isChannelLiked(video.channelId)
             }) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.CLOSE, "Masquer la chaîne ${video.channel.ifBlank { "" }}".trim()) {
                 askHideChannel(Channel(video.channelId, video.channel.ifBlank { video.channelId }))
@@ -7605,7 +7662,7 @@ class MainActivity : Activity() {
     private fun askHideChannel(channel: Channel, after: () -> Unit = {}) {
         fun hide() {
             library.hideChannel(channel)
-            if (library.channels().any { it.id == channel.id }) library.unfollow(channel.id)
+            if (library.isFollowed(channel.id)) library.unfollow(channel.id)
             hiddenIds += channel.id
             // Pas de rechargement : les vidéos, Shorts et posts de la chaîne disparaissent sur place.
             removeChannelViews(channel.id)
@@ -7658,17 +7715,21 @@ class MainActivity : Activity() {
         val published = video.publishedInstant?.toEpochMilli()
         val relative = published?.let(::relativeDate).orEmpty()
         val views = video.views?.let {
-            val formatter = android.icu.text.CompactDecimalFormat.getInstance(Locale.FRENCH,
-                android.icu.text.CompactDecimalFormat.CompactStyle.SHORT)
-            if (it == 1L) "1 vue" else "${formatter.format(it)} vues"
+            if (it == 1L) "1 vue" else "${viewsFormat.get()!!.format(it)} vues"
         }.orEmpty()
         val channel = if (withChannel) video.channel.ifBlank { "YouTube" } else ""
         return listOf(channel, views, relative).filter(String::isNotBlank).joinToString(" · ")
     }
 
+    // Formateurs « 12 k vues » et « il y a 2 jours » créés une fois (par fil d’exécution) au lieu d’une fois par carte.
+    private val viewsFormat = ThreadLocal.withInitial {
+        android.icu.text.CompactDecimalFormat.getInstance(Locale.FRENCH, android.icu.text.CompactDecimalFormat.CompactStyle.SHORT)
+    }
+    private val dateFormat = ThreadLocal.withInitial { RelativeDateTimeFormatter.getInstance(Locale.FRENCH) }
+
     private fun relativeDate(publishedAt: Long): String {
         val elapsed = (System.currentTimeMillis() - publishedAt).coerceAtLeast(0) / 60_000
-        val formatter = RelativeDateTimeFormatter.getInstance(Locale.FRENCH)
+        val formatter = dateFormat.get()!!
         val (amount, unit) = when {
             elapsed >= 525_600 -> elapsed / 525_600 to RelativeDateTimeFormatter.RelativeDateTimeUnit.YEAR
             elapsed >= 43_200 -> elapsed / 43_200 to RelativeDateTimeFormatter.RelativeDateTimeUnit.MONTH
@@ -7894,7 +7955,7 @@ class MainActivity : Activity() {
      */
     private fun followBadge(channelId: String, name: String, glyphSize: Int = 12, ring: Int = if (night) 0xFF0B0C12.toInt() else Color.WHITE,
                             onFollowed: () -> Unit = {}): FrameLayout? {
-        if (!YouTubeLinks.isChannelId(channelId) || library.channels().any { it.id == channelId }) return null
+        if (!YouTubeLinks.isChannelId(channelId) || library.isFollowed(channelId)) return null
         val badge = FrameLayout(this).apply {
             tag = "follow-badge:$channelId"
             background = GradientDrawable().apply {
@@ -7909,7 +7970,7 @@ class MainActivity : Activity() {
         val glyph = ImageView(this).apply { setImageDrawable(GlyphDrawable(Glyph.PLUS, Color.WHITE, dp(glyphSize))) }
         badge.addView(glyph, FrameLayout.LayoutParams(dp(glyphSize), dp(glyphSize), Gravity.CENTER))
         badge.setOnClickListener {
-            if (library.channels().any { it.id == channelId }) return@setOnClickListener
+            if (library.isFollowed(channelId)) return@setOnClickListener
             library.follow(Channel(channelId, name.ifBlank { channelId }))
             badge.isClickable = false
             followBurst(badge, true)
@@ -8039,7 +8100,7 @@ class MainActivity : Activity() {
 
     /** Bouton Suivre (dégradé) / Suivie (discret avec coche). */
     internal fun followToggle(channel: Channel, wide: Boolean = false, changed: () -> Unit): View {
-        val followed = library.channels().any { it.id == channel.id }
+        val followed = library.isFollowed(channel.id)
         return button(if (followed) "Suivie" else "Suivre", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
             if (followed) library.unfollow(channel.id) else library.follow(channel)
             followBurst(tapped, !followed)

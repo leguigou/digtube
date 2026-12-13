@@ -138,6 +138,11 @@ object YouTubeLinks {
 }
 
 class Library(context: Context) {
+    private companion object {
+        /** Données dont dépend le moteur de recommandation. */
+        val RECOMMENDER_KEYS = listOf("liked", "liked_channels", "channels", "tuning", "disliked", "watched", "hidden_channels")
+    }
+
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
 
     /** Apparence choisie : 0 = comme le téléphone, 1 = clair, 2 = sombre. */
@@ -164,22 +169,27 @@ class Library(context: Context) {
         get() = prefs.getString("youtube_key", "").orEmpty()
         set(value) { prefs.edit().putString("youtube_key", value.trim()).apply() }
 
-    fun channels(): List<Channel> = objects("channels").map { Channel(it.getString("id"), it.getString("name")) }
-    fun liked(): List<Video> = objects("liked").map(::decode)
-    fun shorts(): List<Video> = objects("shorts").map(::decode)
-    fun isLiked(id: String) = objects("liked").any { it.optString("id") == id }
+    // Lectures gardées en mémoire (voir [memo]) : relues seulement quand la liste enregistrée a changé.
+    fun channels(): List<Channel> = memo("channels", "channels") { parse(it).map { o -> Channel(o.getString("id"), o.getString("name")) } }
+    fun isFollowed(id: String) = id in memo("channels", "channelIds") { parse(it).mapTo(HashSet()) { o -> o.optString("id") } }
+    fun liked(): List<Video> = memo("liked", "liked") { parse(it).map(::decode) }
+    fun shorts(): List<Video> = memo("shorts", "shorts") { parse(it).map(::decode) }
+    fun isLiked(id: String) = id in memo("liked", "likedIds") { parse(it).mapTo(HashSet()) { o -> o.optString("id") } }
 
     /** Date du J’aime (millisecondes), 0 pour les J’aime enregistrés avant l’historique. */
-    fun likedAt(): Map<String, Long> = objects("liked").associate { it.optString("id") to it.optLong("at") }
+    fun likedAt(): Map<String, Long> = memo("liked", "likedAt") { parse(it).associate { o -> o.optString("id") to o.optLong("at") } }
 
-    fun likedChannels(): List<LikedChannel> = objects("liked_channels").map {
-        LikedChannel(it.getString("id"), it.optString("name"), it.optString("avatar"), it.optLong("at"))
+    fun likedChannels(): List<LikedChannel> = memo("liked_channels", "likedChannels") {
+        parse(it).map { o -> LikedChannel(o.getString("id"), o.optString("name"), o.optString("avatar"), o.optLong("at")) }
     }
 
-    fun isChannelLiked(id: String) = objects("liked_channels").any { it.optString("id") == id }
+    fun isChannelLiked(id: String) = id in memo("liked_channels", "likedChannelIds") {
+        parse(it).mapTo(HashSet()) { o -> o.optString("id") }
+    }
 
-    fun dismissedChannels(): List<Channel> = objects("dismissed_channels")
-        .map { Channel(it.getString("id"), it.optString("name")) }
+    fun dismissedChannels(): List<Channel> = memo("dismissed_channels", "dismissed") {
+        parse(it).map { o -> Channel(o.getString("id"), o.optString("name")) }
+    }
 
     fun dismissChannelSuggestion(channel: Channel) {
         val entries = dismissedChannels()
@@ -202,12 +212,17 @@ class Library(context: Context) {
     }
 
     /** Historique de visionnage, le plus récent d’abord. Les anciens compteurs restent lisibles. */
-    fun watched(): List<Watched> = objects("watched").map {
-        val playback = it.optJSONObject("playback")
-        Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")),
-            it.optInt("count", 1), playback?.optDouble("engagement", 0.0) ?: 0.0,
-            playback?.optDouble("quickSkips", 0.0) ?: 0.0)
+    fun watched(): List<Watched> = memo("watched", "watched") { raw ->
+        parse(raw).map {
+            val playback = it.optJSONObject("playback")
+            Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")),
+                it.optInt("count", 1), playback?.optDouble("engagement", 0.0) ?: 0.0,
+                playback?.optDouble("quickSkips", 0.0) ?: 0.0)
+        }
     }
+
+    /** Identifiants de l’historique (pour « déjà vue », « Nouveau »…), gardés en mémoire comme [watched]. */
+    fun watchedIds(): Set<String> = memo("watched", "watchedIds") { _ -> watched().mapTo(HashSet()) { it.video.id } }
 
     fun recordWatch(video: Video, short: Boolean): Int? {
         if (!YouTubeLinks.isVideoId(video.id)) return null
@@ -276,11 +291,11 @@ class Library(context: Context) {
     internal fun resumeVideos(): List<Pair<Video, Int>> {
         val entries = objects("resume_local")
         if (entries.isEmpty()) return emptyList()
-        val videos = objects("watched").associateBy { it.optString("id") }
+        val videos = memo("watched", "watchedById") { _ -> watched().associateBy { it.video.id } }
         return entries.mapNotNull { entry ->
             val seconds = entry.optInt("seconds")
-            videos[entry.optString("id")]?.takeUnless { it.optBoolean("short") }
-                ?.takeIf { seconds >= 5 }?.let { decode(it) to seconds }
+            videos[entry.optString("id")]?.takeUnless { it.short }
+                ?.takeIf { seconds >= 5 }?.let { it.video to seconds }
         }
     }
 
@@ -367,7 +382,7 @@ class Library(context: Context) {
     }
 
     var tuning: Tuning
-        get() = Tuning.decode(prefs.getString("tuning", null))
+        get() = memo("tuning", "tuning") { Tuning.decode(it) }
         set(value) { prefs.edit().putString("tuning", value.encode().toString()).apply() }
 
     /** Export lisible des données locales. La clé API n’est jamais exportée. */
@@ -450,7 +465,7 @@ class Library(context: Context) {
     }
 
     fun follow(channel: Channel) {
-        if (channels().none { it.id == channel.id }) note("follow", channel.name, channel.id)
+        if (!isFollowed(channel.id)) note("follow", channel.name, channel.id)
         saveChannels((channels() + channel).distinctBy(Channel::id))
         if (dismissedChannels().any { it.id == channel.id }) restoreChannelSuggestion(channel.id)
     }
@@ -489,11 +504,33 @@ class Library(context: Context) {
         save("shorts", (listOf(video) + shorts()).distinctBy(Video::id).map(::encode))
     }
 
-    fun recommender() = Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning,
-        disliked(), watched(), hidden = hiddenChannels().mapTo(HashSet(), Channel::id))
+    private var recommenderKey: List<String?>? = null
+    private var recommenderAt = 0L
+    private var recommenderCache: Recommender? = null
+
+    /**
+     * Moteur de recommandation : reconstruit seulement si J’aime, chaînes, réglages, « Pas pour moi », historique ou
+     * chaînes masquées ont changé, ou au bout d’une minute (le poids des J’aime et des vues dépend de leur âge).
+     */
+    @Synchronized fun recommender(): Recommender {
+        val key = RECOMMENDER_KEYS.map { prefs.getString(it, null) }
+        val now = System.currentTimeMillis()
+        val cached = recommenderCache
+        val previous = recommenderKey
+        if (cached != null && previous != null && now - recommenderAt < 60_000 &&
+            key.indices.all { key[it] === previous[it] }) return cached
+        return Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning,
+            disliked(), watched(), hidden = hiddenChannels().mapTo(HashSet(), Channel::id)).also {
+            recommenderCache = it
+            recommenderKey = key
+            recommenderAt = now
+        }
+    }
 
     /** Chaînes masquées depuis le menu d’une vidéo : plus jamais proposées dans le fil ni les suggestions. */
-    fun hiddenChannels(): List<Channel> = objects("hidden_channels").map { Channel(it.getString("id"), it.optString("name")) }
+    fun hiddenChannels(): List<Channel> = memo("hidden_channels", "hidden") {
+        parse(it).map { o -> Channel(o.getString("id"), o.optString("name")) }
+    }
 
     fun hideChannel(channel: Channel) {
         val entries = hiddenChannels()
@@ -544,6 +581,10 @@ class Library(context: Context) {
     var reduceMotion: Boolean
         get() = prefs.getBoolean("reduce_motion", false)
         set(value) { prefs.edit().putBoolean("reduce_motion", value).apply() }
+    /** Bulle « construit en … ms, affiché en … ms » après chaque changement d’écran. */
+    var showTimings: Boolean
+        get() = prefs.getBoolean("show_timings", false)
+        set(value) { prefs.edit().putBoolean("show_timings", value).apply() }
     var wideVideos: Boolean
         get() = prefs.getBoolean("wide_videos", false)
         set(value) { prefs.edit().putBoolean("wide_videos", value).apply() }
@@ -574,9 +615,9 @@ class Library(context: Context) {
         set(value) { prefs.edit().putBoolean("picture_in_picture", value).apply() }
 
     /** Vidéos marquées « Pas pour moi », avec leur date : masquées et utilisées comme signal négatif. */
-    fun disliked(): List<Pair<Video, Long>> = objects("disliked").map { decode(it) to it.optLong("at") }
-    fun dislikedIds(): Set<String> = objects("disliked").mapTo(HashSet()) { it.optString("id") }
-    fun isDisliked(id: String) = objects("disliked").any { it.optString("id") == id }
+    fun disliked(): List<Pair<Video, Long>> = memo("disliked", "disliked") { parse(it).map { o -> decode(o) to o.optLong("at") } }
+    fun dislikedIds(): Set<String> = memo("disliked", "dislikedIds") { parse(it).mapTo(HashSet()) { o -> o.optString("id") } }
+    fun isDisliked(id: String) = id in dislikedIds()
 
     fun toggleDislike(video: Video): Boolean {
         val entries = objects("disliked")
@@ -591,9 +632,30 @@ class Library(context: Context) {
 
     fun rank(videos: List<Video>): List<Video> = recommender().rank(videos)
 
-    private fun objects(key: String): List<JSONObject> {
-        val array = JSONArray(prefs.getString(key, "[]"))
+    private fun objects(key: String): List<JSONObject> = parse(prefs.getString(key, null))
+
+    private fun parse(raw: String?): List<JSONObject> {
+        val array = JSONArray(raw ?: "[]")
         return List(array.length()) { array.getJSONObject(it) }
+    }
+
+    /** Valeurs lues gardées en mémoire, avec le texte enregistré dont elles viennent. */
+    private val memos = HashMap<String, Pair<String?, Any?>>()
+
+    /**
+     * Lecture gardée en mémoire : [build] ne relit le texte enregistré sous [key] que s’il a changé depuis la dernière
+     * fois (Android rend le même objet texte tant que rien n’est réenregistré). Avant, chaque « vidéo aimée ? » ou
+     * « chaîne suivie ? » relisait toute la liste, plusieurs fois par carte. Les valeurs rendues ne doivent pas être
+     * modifiées : les écritures passent par [objects] et [save].
+     */
+    @Suppress("UNCHECKED_CAST")
+    @Synchronized private fun <T> memo(key: String, name: String, build: (String?) -> T): T {
+        val raw = prefs.getString(key, null)
+        val known = memos[name]
+        if (known != null && known.first === raw) return known.second as T
+        val value = build(raw)
+        memos[name] = raw to value
+        return value
     }
 
     private fun save(key: String, entries: List<JSONObject>) {

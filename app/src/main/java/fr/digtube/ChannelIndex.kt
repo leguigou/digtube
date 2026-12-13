@@ -113,12 +113,31 @@ internal class ChannelIndex(context: Context) {
 
     @Synchronized fun isEmpty(): Boolean { ensure(); return entries.values.none { it.complete } }
 
-    @Synchronized fun save() {
-        if (!dirty) return
-        dirty = false
+    /** Un seul enregistrement à la fois ; distinct du verrou des lectures. */
+    private val saving = Any()
+    /** Augmenté par [clear] : une copie prise avant l’effacement n’est plus écrite. */
+    @Volatile private var clears = 0
+
+    /**
+     * Enregistre l’index. Seule la copie des listes se fait sous le verrou ; la mise en texte et l’écriture du fichier
+     * (le plus long) se font ensuite, sans bloquer l’affichage qui lit l’index pendant ce temps (ordre des chaînes,
+     * Shorts des abonnements, groupes).
+     */
+    fun save() {
+        var round = 0
+        val snapshot = synchronized(this) {
+            if (!dirty) return
+            dirty = false
+            round = clears
+            entries.values.map { Entry(it.id, it.name, it.complete, it.checkedAt, LinkedHashMap(it.videos), HashSet(it.pending)) }
+        }
+        synchronized(saving) { if (round == clears) write(snapshot) }
+    }
+
+    private fun write(snapshot: List<Entry>) {
         runCatching {
             val channels = JSONArray()
-            entries.values.forEach { entry ->
+            snapshot.forEach { entry ->
                 channels.put(JSONObject().put("id", entry.id).put("name", entry.name).put("complete", entry.complete)
                     .put("checkedAt", entry.checkedAt).put("pending", JSONArray(entry.pending.toList()))
                     .put("videos", JSONArray(entry.videos.values.map(::encode))))
@@ -133,7 +152,8 @@ internal class ChannelIndex(context: Context) {
         entries.clear()
         loaded = true
         dirty = false
-        file.delete()
+        clears++
+        synchronized(saving) { file.delete() }
     }
 
     /** 30 vidéos au plus par chaîne, les plus récentes. */
