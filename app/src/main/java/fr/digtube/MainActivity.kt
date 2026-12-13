@@ -93,6 +93,8 @@ class MainActivity : Activity() {
             ?.substringBefore(' ')?.takeIf { it.length in 2..20 } else null
 
     private val worker = Executors.newSingleThreadExecutor()
+    /** Appels réseau ponctuels (suite d’une chaîne, SponsorBlock, description) : séparés des miniatures. */
+    private val netPool = Executors.newFixedThreadPool(2)
     private val shortWorker = Executors.newSingleThreadExecutor()
     private val postReads = Executors.newSingleThreadExecutor()
     private val postWorker = Executors.newFixedThreadPool(2)
@@ -3837,7 +3839,7 @@ class MainActivity : Activity() {
         paintAttribution()
         attribution.setOnClickListener { showDescription(current) }
         // Lecteur direct : les infos arrivent avec la vidéo (même requête) ; on attend qu’elles soient là.
-        if (direct != null) images.execute {
+        if (direct != null) netPool.execute {
             Extraction.loadAbout(video.id)
             runOnUiThread { if (!isDestroyed && attribution.isAttachedToWindow) paintAttribution() }
         }
@@ -4860,8 +4862,10 @@ class MainActivity : Activity() {
                 val layout = body.layout ?: return@post
                 if (layout.lineCount == 0 || layout.getEllipsisCount(layout.lineCount - 1) == 0) return@post
                 more.visibility = View.VISIBLE
-                // Toucher le texte replié (hors lien) le déplie aussi.
-                box.setOnClickListener { if (body.maxLines != Int.MAX_VALUE) expand(true) }
+                // Toucher le texte replié le déplie aussi.
+                val unfold = View.OnClickListener { if (body.maxLines != Int.MAX_VALUE) expand(true) }
+                box.setOnClickListener(unfold)
+                body.setOnClickListener(unfold)
             }
             // Bloc chaîne sous la description : avatar, nom, puis Vidéos / Voir la chaîne.
             if (YouTubeLinks.isChannelId(video.channelId)) {
@@ -4882,7 +4886,7 @@ class MainActivity : Activity() {
         if (known != null) fill(known) else {
             fill(null)
             box.removeAllViews(); box.addView(status)
-            images.execute {
+            netPool.execute {
                 val about = Extraction.loadAbout(video.id)
                 runOnUiThread { if (dialog.isShowing && !isDestroyed) fill(about) }
             }
@@ -4946,7 +4950,12 @@ class MainActivity : Activity() {
             val player = direct
             if (player != null && screen == Screen.WATCH) { close(); player.seekTo(seconds); player.play(); return }
         }
-        if (target != null) { close(); watch(target, screen); return }
+        if (target != null) {
+            close()
+            // Depuis le lecteur, le retour garde l’écran d’origine (pas un lecteur vide).
+            watch(target, if (screen == Screen.WATCH || screen == Screen.SHORT_PLAYER) watchBack else screen)
+            return
+        }
         openExternal(uri)
     }
 
@@ -6069,20 +6078,27 @@ class MainActivity : Activity() {
         var segments: List<SkipSegment>? = null
         var requested = false
         var previous = -10.0
+        var startedAt = 0.0
+        var waits = 0
         val ignored = HashSet<SkipSegment>()
         val check = object : Runnable {
             override fun run() {
                 if (direct !== player) return
                 val duration = player.duration
+                // Direct (durée inconnue) : on abandonne au bout d’une minute au lieu de tourner toute la lecture.
+                if (!requested && duration <= 0 && ++waits > 240) return
                 if (!requested && duration > 0) {
                     requested = true
+                    startedAt = player.position
                     if (duration < library.sponsorMinMinutes * 60.0) return
-                    images.execute {
+                    netPool.execute {
                         val found = runCatching { SponsorBlock.fetch(video.id) }.getOrDefault(emptyList())
                         runOnUiThread {
                             if (isDestroyed || direct !== player) return@runOnUiThread
                             val usable = SponsorBlock.usable(found, duration)
                             segments = usable
+                            // Réponse lente : un passage commencé depuis le début de la lecture reste à sauter.
+                            previous = minOf(previous, startedAt)
                             directControls?.skipSegments = usable
                         }
                     }
@@ -6992,10 +7008,12 @@ class MainActivity : Activity() {
         val showProgress = { position: Double, duration: Double ->
             if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
+        var paidShown = false
         feedPreview.register(cover, video, renderProgress = showProgress) { state ->
             // Promotion rémunérée déclarée : bandeau en haut de la vignette dès que l’aperçu démarre, le temps indiqué par YouTube.
-            if (state == null) cover.findViewWithTag<View>(PAID_BADGE)?.let(cover::removeView)
-            else if (cover.findViewWithTag<View>(PAID_BADGE) == null) PaidPromotions.get(video.id)?.let { paidBadge(cover, it, small = true) }
+            // Une fois par lecture de l’aperçu (couper le son ou les sous-titres ne la refait pas apparaître).
+            if (state == null) { paidShown = false; cover.findViewWithTag<View>(PAID_BADGE)?.let(cover::removeView) }
+            else if (!paidShown) PaidPromotions.get(video.id)?.let { paidShown = true; paidBadge(cover, it, small = true) }
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
             if (state == null) fraction = 0f
@@ -7779,6 +7797,14 @@ class MainActivity : Activity() {
     internal fun rerenderChannel() = show(Screen.CHANNEL, readingOrigin?.scrollY ?: 0)
     internal fun remember(videos: List<Video>) = videos.forEach { knownVideos.put(it.id, it) }
     internal fun <T> load(block: () -> T, done: (T) -> Unit) = task(block, done = done)
+    /** Comme [loadQuietly], mais la réponse est toujours livrée (même après un changement d’écran). */
+    internal fun <T> loadDetached(block: () -> T, failed: (Throwable) -> Unit, done: (T) -> Unit) {
+        netPool.execute {
+            val result = runCatching(block)
+            runOnUiThread { if (!isDestroyed) result.onSuccess(done).onFailure(failed) }
+        }
+    }
+
     internal fun <T> loadQuietly(block: () -> T, failed: (Throwable) -> Unit, done: (T) -> Unit) {
         val expected = generation
         worker.execute {
