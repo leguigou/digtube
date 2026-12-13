@@ -85,6 +85,13 @@ class MainActivity : Activity() {
     internal val card get() = getColor(R.color.card)
     internal val heart get() = getColor(R.color.heart)
     internal val onAccent get() = getColor(R.color.on_accent)
+    /**
+     * Dégradé des fonds pleins qui portent un texte ou une icône blanche (capsule, boutons, pastilles, tuiles) :
+     * plus soutenu que [accent] → [accentEnd], pour un contraste d’au moins 4,5:1 avec le blanc, en clair comme en sombre.
+     * Les textes colorés, liserés et dégradés de texte gardent [accent] → [accentEnd].
+     */
+    internal val fillStart get() = getColor(R.color.fill_start)
+    internal val fillEnd get() = getColor(R.color.fill_end)
     internal val accentSurface get() = getColor(R.color.accent_surface)
     internal val line get() = getColor(R.color.line)
     /** Prénom du compte Google connecté (nom de sa chaîne), pour saluer dans l’assistant. */
@@ -462,7 +469,7 @@ class MainActivity : Activity() {
                 // Bouton rond de l’assistant IA, en dégradé.
                 header.addView(FrameLayout(this).apply {
                     background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
-                        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }, null)
+                        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }, null)
                     elevation = dp(3).toFloat()
                     contentDescription = "Assistant IA"
                     tooltipText = "Assistant IA"
@@ -1165,7 +1172,7 @@ class MainActivity : Activity() {
         capsuleTabs.forEach { part ->
             val active = part.destination == selected
             part.tab.isSelected = active
-            part.tab.background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
+            part.tab.background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
                 .apply { cornerRadius = dp(PILL).toFloat() } else ripple(Color.TRANSPARENT, PILL)
             part.icon?.setImageDrawable(GlyphDrawable(part.glyph, if (active) Color.WHITE else muted, dp(24)))
             part.ring?.let(::refreshCapsuleAvatar)
@@ -1419,7 +1426,7 @@ class MainActivity : Activity() {
         val caption = if (added == 0) "Afficher le fil actualisé"
             else "↑  $added nouvelle${if (added > 1) "s" else ""} vidéo${if (added > 1) "s" else ""}"
         val pill = label(caption, 14, onAccent, true).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd)).apply {
                 cornerRadius = dp(18).toFloat()
             }
             setPadding(dp(18), dp(10), dp(18), dp(10))
@@ -2291,7 +2298,7 @@ class MainActivity : Activity() {
         bar.addView(clear, LinearLayout.LayoutParams(dp(40), dp(40)))
         val go = FrameLayout(this).apply {
             background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL },
+                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL },
                 null)
             elevation = dp(3).toFloat()
             contentDescription = "Chercher"
@@ -4985,19 +4992,10 @@ class MainActivity : Activity() {
         head.addView(label(video.label, 20, textColor, true).apply { setPadding(0, dp(6), dp(8), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(iconButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() })
         content.addView(head)
-        if (YouTubeLinks.isChannelId(video.channelId) || video.channel.isNotBlank()) {
-            val owner = row().apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(4))
-                background = ripple(Color.TRANSPARENT, 12)
-                isFocusable = true
-                setOnClickListener {
-                    if (YouTubeLinks.isChannelId(video.channelId)) { dialog.dismiss(); openChannel(Channel(video.channelId, video.channel)) }
-                }
-            }
-            owner.addView(avatar(video.channelId, video.channel, 34, clickable = false), LinearLayout.LayoutParams(dp(34), dp(34)))
-            owner.addView(label(video.channel.ifBlank { "YouTube" }, 16, textColor).apply { setPadding(dp(12), 0, 0, 0) })
-            content.addView(owner)
+        // La chaîne n’apparaît qu’une fois, dans le bloc sous la description (avatar, nom, Vidéos / Voir la chaîne).
+        // Sans identifiant de chaîne (pas de page à ouvrir), seul son nom est rappelé sous le titre.
+        if (!YouTubeLinks.isChannelId(video.channelId) && video.channel.isNotBlank()) {
+            content.addView(label(video.channel, 16, muted).apply { setPadding(0, dp(8), 0, 0) })
         }
         val stats = row().apply { setPadding(0, dp(14), 0, dp(14)) }
         content.addView(stats)
@@ -5016,8 +5014,30 @@ class MainActivity : Activity() {
             addView(label(value, 20, textColor, true))
             addView(label(caption, 13, muted))
         }
+        // Bloc chaîne sous la description : avatar, nom, puis Vidéos / Voir la chaîne.
+        fun channelBlock() {
+            extra.removeAllViews()
+            if (!YouTubeLinks.isChannelId(video.channelId)) return
+            val channel = Channel(video.channelId, video.channel.ifBlank { "YouTube" })
+            val owner = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(18), 0, dp(10))
+                background = ripple(Color.TRANSPARENT, 12)
+                isFocusable = true
+                setOnClickListener { dialog.dismiss(); openChannel(channel) }
+            }
+            owner.addView(avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
+            owner.addView(label(channel.name, 18, textColor, true).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            extra.addView(owner)
+            val links = row()
+            links.addView(button("Vidéos", glyph = Glyph.PLAY) { dialog.dismiss(); openChannel(channel, tab = 1) })
+            links.addView(button("Voir la chaîne", glyph = Glyph.CHANNELS) { dialog.dismiss(); openChannel(channel) },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            extra.addView(links)
+        }
         fun fill(about: VideoAbout?) {
             stats.removeAllViews()
+            channelBlock()
             val likes = about?.likes?.takeIf { it >= 0 }
             val views = about?.views?.takeIf { it >= 0 } ?: video.views
             val published = about?.uploadedAt ?: video.publishedInstant?.toEpochMilli()
@@ -5077,20 +5097,6 @@ class MainActivity : Activity() {
                 val unfold = View.OnClickListener { if (body.maxLines != Int.MAX_VALUE) expand(true) }
                 box.setOnClickListener(unfold)
                 body.setOnClickListener(unfold)
-            }
-            // Bloc chaîne sous la description : avatar, nom, puis Vidéos / Voir la chaîne.
-            if (YouTubeLinks.isChannelId(video.channelId)) {
-                val channel = Channel(video.channelId, video.channel.ifBlank { "YouTube" })
-                val owner = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(18), 0, dp(10)) }
-                owner.addView(avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
-                owner.addView(label(channel.name, 18, textColor, true).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-                extra.removeAllViews()
-                extra.addView(owner)
-                val links = row()
-                links.addView(button("Vidéos", glyph = Glyph.PLAY) { dialog.dismiss(); openChannel(channel, tab = 1) })
-                links.addView(button("Voir la chaîne", glyph = Glyph.CHANNELS) { dialog.dismiss(); openChannel(channel) },
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-                extra.addView(links)
             }
         }
         val known = Extraction.about(video.id)
@@ -6393,7 +6399,7 @@ class MainActivity : Activity() {
         val seconds = (segment.end - segment.start).toLong()
         val pill = label("Sponsor passé (${durationLabel(seconds)}) · Revenir", 13, Color.WHITE, true).apply {
             tag = SPONSOR_PILL
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply {
                 cornerRadius = dp(18).toFloat()
             }
             setPadding(dp(14), dp(8), dp(14), dp(8))
@@ -6558,7 +6564,7 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
                 minHeight = dp(minTouchHeight)
                 setPadding(dp(6), 0, dp(6), 0)
-                background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
+                background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
                     .apply { cornerRadius = dp(PILL).toFloat() } else ripple(Color.TRANSPARENT, PILL)
                 isFocusable = true
                 isSelected = active
@@ -7398,7 +7404,7 @@ class MainActivity : Activity() {
             // Au toucher, une pastille au dégradé de la marque (violet → rose) s’allume derrière l’icône.
             background = null
             val glow = View(context).apply {
-                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply {
                     shape = GradientDrawable.OVAL
                 }
                 alpha = 0f
@@ -7979,7 +7985,7 @@ class MainActivity : Activity() {
                         if (!swapped) {
                             swapped = true
                             glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, Color.WHITE, dp(glyphSize)))
-                            badge.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply {
+                            badge.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply {
                                 shape = GradientDrawable.OVAL
                                 setStroke(dp(2), ring)
                             }
@@ -8231,7 +8237,7 @@ class MainActivity : Activity() {
         pressable(this)
         cascade(this)
         addView(FrameLayout(context).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { cornerRadius = dp(12).toFloat() }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { cornerRadius = dp(12).toFloat() }
             addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(42), dp(42)))
         addView(label(name, 13, textColor, true).apply {
@@ -8303,7 +8309,7 @@ class MainActivity : Activity() {
         val head = row()
         head.addView(FrameLayout(this).apply {
             background = if (danger) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(heart) }
-                else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }
+                else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }
             addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
         head.addView(label(title, 18, textColor, true).apply {
@@ -8513,7 +8519,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(12) })
         val head = row()
         head.addView(FrameLayout(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }
             addView(icon(Glyph.SPARK, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(40), dp(40)))
         val titles = column().apply { setPadding(dp(12), 0, 0, 0) }
@@ -8538,7 +8544,7 @@ class MainActivity : Activity() {
                     val initial = item.substringAfterLast('/').firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '•'
                     addView(label(initial.toString(), 16, if (active) Color.WHITE else accent, true).apply {
                         gravity = Gravity.CENTER
-                        background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd))
+                        background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd))
                             .apply { shape = GradientDrawable.OVAL } else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
                     }, LinearLayout.LayoutParams(dp(36), dp(36)))
                     val names = column().apply { setPadding(dp(12), 0, dp(8), 0) }
@@ -8614,7 +8620,7 @@ class MainActivity : Activity() {
             setPadding(dp(if (glyph != null) 16 else 20), 0, dp(20), 0)
             val ink = if (primary) onAccent else textColor
             setTextColor(ink)
-            val base = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
+            val base = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
                 .apply { cornerRadius = dp(PILL).toFloat() } else rounded(surface, PILL)
             background = android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x33ffffff), base, rounded(-1, PILL))

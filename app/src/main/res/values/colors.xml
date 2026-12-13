@@ -7,6 +7,9 @@
     <color name="muted">#5D6173</color>
     <color name="accent">#5B3FE6</color>
     <color name="accent_end">#E8457F</color>
+    <!-- Fonds pleins portant du blanc : contraste d’au moins 4,5:1. -->
+    <color name="fill_start">#5B3FE6</color>
+    <color name="fill_end">#D23370</color>
     <color name="on_accent">#FFFFFF</color>
     <color name="accent_surface">#ECE8FF</color>
     <color name="heart">#F0306B</color>
