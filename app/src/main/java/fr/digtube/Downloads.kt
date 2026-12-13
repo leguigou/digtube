@@ -70,7 +70,7 @@ internal class Downloads(private val a: MainActivity) {
             addView(a.thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         }, LinearLayout.LayoutParams(a.dp(112), a.dp(63)))
         val copy = a.column().apply { setPadding(a.dp(12), 0, a.dp(4), 0) }
-        copy.addView(a.label(video.label, 15, a.textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(a.label(video.label, 16, a.textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
         val meta = a.label(listOfNotNull(video.channel.ifBlank { null }, video.seconds?.takeIf { it > 0 }?.let(::clock)).joinToString(" · "), 12, a.muted)
         copy.addView(meta)
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
@@ -93,7 +93,7 @@ internal class Downloads(private val a: MainActivity) {
         val actions = a.row().apply { gravity = Gravity.END; setPadding(0, a.dp(12), 0, 0) }
         sheet.addView(actions)
         sheet.addView(a.label("Pour un usage personnel uniquement. Le téléchargement est contraire aux conditions de YouTube " +
-            "(hors YouTube Premium) et les vidéos restent protégées par le droit d’auteur.", 11, a.muted).apply { setPadding(0, a.dp(12), 0, 0) })
+            "(hors YouTube Premium) et les vidéos restent protégées par le droit d’auteur.", 12, a.muted).apply { setPadding(0, a.dp(12), 0, 0) })
 
         dialog.setContentView(shell)
         dialog.window?.apply {
@@ -119,7 +119,7 @@ internal class Downloads(private val a: MainActivity) {
                     var selected = choices.first()
                     val rows = ArrayList<Pair<Choice, View>>()
                     fun paint() = rows.forEach { (choice, row) ->
-                        row.background = a.rounded(if (choice === selected) a.accentSurface else a.surface, 14)
+                        row.background = a.rounded(if (choice === selected) a.accentSurface else a.surface, 12)
                     }
                     choices.forEach { choice ->
                         val row = a.row().apply {
@@ -128,7 +128,7 @@ internal class Downloads(private val a: MainActivity) {
                             setOnClickListener { selected = choice; paint() }
                         }
                         row.addView(a.icon(if (choice.audioOnly) Glyph.SOUND else Glyph.PLAY, a.accent), LinearLayout.LayoutParams(a.dp(20), a.dp(20)))
-                        row.addView(a.label(choice.label, 15, a.textColor, true).apply { setPadding(a.dp(12), 0, 0, 0) },
+                        row.addView(a.label(choice.label, 16, a.textColor, true).apply { setPadding(a.dp(12), 0, 0, 0) },
                             LinearLayout.LayoutParams(0, -2, 1f))
                         row.addView(a.label(choice.detail, 13, a.muted))
                         options.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(6) })

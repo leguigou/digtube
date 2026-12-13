@@ -75,7 +75,7 @@ internal class AiPanel(private val a: MainActivity) {
         head.addView(a.iconButton(Glyph.CLOSE, "Fermer") { dialog?.dismiss() })
         val titles = a.column().apply {
             setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4))
-            background = a.ripple(Color.TRANSPARENT, 14)
+            background = a.ripple(Color.TRANSPARENT, 12)
             isFocusable = true
             contentDescription = "Réglages de l’assistant"
             setOnClickListener { dialog?.dismiss(); a.openSettings(MainActivity.SettingsPage.AI) }
@@ -115,7 +115,7 @@ internal class AiPanel(private val a: MainActivity) {
         box.addView(attachRow)
         val pill = a.row().apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = a.rounded(if (a.night) blend(a.card, Color.WHITE, .06f) else a.card, 32)
+            background = a.rounded(if (a.night) blend(a.card, Color.WHITE, .06f) else a.card, 24)
             elevation = a.dp(if (a.night) 0 else 3).toFloat()
             setPadding(a.dp(6), a.dp(6), a.dp(6), a.dp(6))
             minimumHeight = a.dp(64)
@@ -127,7 +127,7 @@ internal class AiPanel(private val a: MainActivity) {
             setText(request)
             setTextColor(a.textColor)
             setHintTextColor(a.muted)
-            textSize = 17f
+            textSize = 16f
             background = null
             maxLines = 5
             setPadding(a.dp(6), a.dp(10), a.dp(6), a.dp(10))
@@ -151,7 +151,7 @@ internal class AiPanel(private val a: MainActivity) {
         pill.addView(send, LinearLayout.LayoutParams(a.dp(52), a.dp(52)))
         box.addView(pill, LinearLayout.LayoutParams(-1, -2))
         // Transparence : ce qui part chez le fournisseur, et rappel qu’une IA se trompe.
-        box.addView(a.label("Une IA peut se tromper · Voir les données envoyées", 11, a.muted).apply {
+        box.addView(a.label("Une IA peut se tromper · Voir les données envoyées", 12, a.muted).apply {
             gravity = Gravity.CENTER
             setPadding(0, a.dp(8), 0, 0)
             isFocusable = true
@@ -249,9 +249,9 @@ internal class AiPanel(private val a: MainActivity) {
             head.addView(a.label("Données envoyées à ${config.providerName}", 13, a.accent, true), LinearLayout.LayoutParams(0, -2, 1f))
             head.addView(a.iconButton(Glyph.CLOSE, "Masquer", a.muted) { showSent = false; render() })
             page.addView(head)
-            page.addView(a.label(dataPreview(config), 11, a.textColor).apply {
+            page.addView(a.label(dataPreview(config), 12, a.textColor).apply {
                 typeface = Typeface.MONOSPACE
-                background = a.rounded(a.surface, 16)
+                background = a.rounded(a.surface, 18)
                 setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10))
                 setTextIsSelectable(true)
             })
@@ -261,8 +261,8 @@ internal class AiPanel(private val a: MainActivity) {
         if (sent != null && (busy || result != null || error != null)) {
             // La demande envoyée, en bulle à droite.
             val text = sent?.ifBlank { null } ?: "Recommande-moi des chaînes et des vidéos d’après mes goûts."
-            page.addView(a.label(text, 15, a.textColor).apply {
-                background = a.rounded(a.surface, 22)
+            page.addView(a.label(text, 16, a.textColor).apply {
+                background = a.rounded(a.surface, 24)
                 setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10))
             }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END; marginStart = a.dp(48); bottomMargin = a.dp(12) })
         }
@@ -285,7 +285,7 @@ internal class AiPanel(private val a: MainActivity) {
                 page.addView(a.label(idea, 14, a.textColor).apply {
                     gravity = Gravity.CENTER
                     background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
-                        GradientDrawable().apply { cornerRadius = a.dp(20).toFloat(); setStroke(a.dp(1), a.line) }, null)
+                        GradientDrawable().apply { cornerRadius = a.dp(18).toFloat(); setStroke(a.dp(1), a.line) }, null)
                     setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10))
                     isFocusable = true
                     setOnClickListener { submit(idea) }
@@ -309,7 +309,7 @@ internal class AiPanel(private val a: MainActivity) {
             setImageDrawable(GlyphDrawable(Glyph.SPARK, a.accent, gradient = intArrayOf(a.accent, a.accentEnd)))
         }, LinearLayout.LayoutParams(a.dp(26), a.dp(26)).apply { topMargin = a.dp(2) })
         val text = a.column().apply { setPadding(a.dp(12), 0, 0, 0) }
-        if (result.profile.isNotBlank()) text.addView(a.label(result.profile, 15, a.textColor))
+        if (result.profile.isNotBlank()) text.addView(a.label(result.profile, 16, a.textColor))
         if (result.image.isNotBlank()) text.addView(a.label("Image : ${result.image}", 13, a.muted).apply { setPadding(0, a.dp(6), 0, 0) })
         if (busy) text.addView(a.label(step, 13, a.muted).apply { setPadding(0, a.dp(6), 0, 0) })
         answer.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
@@ -347,7 +347,7 @@ internal class AiPanel(private val a: MainActivity) {
         if (name == null && busy) return
         val greeting = if (name == "Configure ton assistant") name
             else if (name != null) "Bonjour $name,\nque veux-tu découvrir ?" else "Que veux-tu\ndécouvrir ?"
-        page.addView(a.label(greeting, 30, a.textColor).apply {
+        page.addView(a.label(greeting, 28, a.textColor).apply {
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             setLineSpacing(0f, 1.1f)
@@ -366,7 +366,7 @@ internal class AiPanel(private val a: MainActivity) {
         }
         box.addView(a.avatar(profile.id, profile.name, 48, clickable = false), LinearLayout.LayoutParams(a.dp(48), a.dp(48)))
         val copy = a.column().apply { setPadding(a.dp(12), 0, a.dp(8), 0) }
-        copy.addView(a.label(profile.name, 15, a.textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(a.label(profile.name, 16, a.textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         val details = listOfNotNull(profile.handle.ifBlank { null }, profile.subscribers?.let { a.countLabel(it, "abonné", "abonnés") }).joinToString(" · ")
         if (details.isNotBlank()) copy.addView(a.label(details, 12, a.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         if (reason.isNotBlank()) copy.addView(a.label("✨ $reason", 13, a.textColor).apply { setPadding(0, a.dp(4), 0, 0) })
@@ -387,7 +387,7 @@ internal class AiPanel(private val a: MainActivity) {
         val box = a.column().apply { background = a.rounded(a.surface, 18); setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(12)) }
         val head = a.row()
         val copy = a.column()
-        copy.addView(a.label(idea.query, 15, a.textColor, true))
+        copy.addView(a.label(idea.query, 16, a.textColor, true))
         if (idea.reason.isNotBlank()) copy.addView(a.label(idea.reason, 12, a.muted))
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(a.iconButton(Glyph.SEARCH, "Rechercher ${idea.query}", a.accent) { search(idea.query) })

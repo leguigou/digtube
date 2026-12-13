@@ -82,7 +82,7 @@ internal class Studio(private val activity: MainActivity) {
         still = picture
         preview = player
         player.setVideoURI(current.uri)
-        position = activity.label("", 15, activity.muted)
+        position = activity.label("", 16, activity.muted)
         container.addView(position)
         val seek = SeekBar(activity).apply {
             max = current.frames - 1

@@ -94,13 +94,13 @@ internal class UpdatePanel(private val activity: MainActivity) {
         val card = activity.column().apply {
             background = android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(activity.accent, activity.accentEnd)
-            ).apply { cornerRadius = activity.dp(22).toFloat() }
+            ).apply { cornerRadius = activity.dp(24).toFloat() }
             elevation = activity.dp(2).toFloat()
             setPadding(activity.dp(16), activity.dp(14), activity.dp(8), activity.dp(12))
         }
         val head = activity.row().apply { gravity = android.view.Gravity.TOP }
         head.addView(android.widget.FrameLayout(activity).apply {
-            background = activity.rounded(0x33ffffff, 14)
+            background = activity.rounded(0x33ffffff, 12)
             addView(activity.icon(Glyph.DOWNLOAD, white), android.widget.FrameLayout.LayoutParams(activity.dp(22), activity.dp(22), android.view.Gravity.CENTER))
         }, LinearLayout.LayoutParams(activity.dp(42), activity.dp(42)))
         val copy = activity.column().apply { setPadding(activity.dp(12), 0, activity.dp(4), 0) }
@@ -131,11 +131,11 @@ internal class UpdatePanel(private val activity: MainActivity) {
             })
         } else if (!busy) {
             val verified = apk
-            val action = activity.label(if (verified != null) "Installer maintenant" else "Mettre à jour", 15, activity.accent, true).apply {
+            val action = activity.label(if (verified != null) "Installer maintenant" else "Mettre à jour", 16, activity.accent, true).apply {
                 gravity = android.view.Gravity.CENTER
                 minHeight = activity.dp(42)
                 setPadding(activity.dp(20), 0, activity.dp(20), 0)
-                background = activity.ripple(white, 21)
+                background = activity.ripple(white, PILL)
                 isFocusable = true
                 setOnClickListener {
                     if (verified != null) install(verified) else { installAfterDownload = true; download(candidate) }
@@ -151,7 +151,7 @@ internal class UpdatePanel(private val activity: MainActivity) {
         val section = parent ?: return
         section.removeAllViews()
         activity.section(section, "Mises à jour", "Version installée · ${updates.versionName}")
-        statusText = activity.label(message.orEmpty(), 15, activity.muted).apply {
+        statusText = activity.label(message.orEmpty(), 16, activity.muted).apply {
             if (message != null) section.addView(this)
         }
         progressBar = null
