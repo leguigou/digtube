@@ -43,6 +43,12 @@ internal class ChannelPage(private val a: MainActivity) {
 
     val title get() = profile?.name?.ifBlank { null } ?: channel.name.ifBlank { "Chaîne" }
 
+    /** Onglet affiché à la prochaine ouverture (1 = Vidéos). */
+    fun startOn(index: Int) {
+        tab = index.coerceIn(0, TABS.lastIndex)
+        playlist = null
+    }
+
     fun open(next: Channel) {
         if (next.id == channel.id) return
         channel = next
@@ -82,6 +88,23 @@ internal class ChannelPage(private val a: MainActivity) {
     val cachedPages get() = pages.size + (posts?.size ?: 0) + (playlists?.items?.size ?: 0)
 
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
+
+    /** Loupe de l’en-tête : ouvre l’onglet Recherche de la chaîne, champ prêt à écrire. */
+    fun openSearch() {
+        select(TABS.lastIndex)
+        content?.post {
+            val field = findInput(content) ?: return@post
+            field.requestFocus()
+            (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun findInput(view: View?): android.widget.EditText? = when (view) {
+        is android.widget.EditText -> view
+        is android.view.ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findInput(view.getChildAt(it)) }
+        else -> null
+    }
 
     fun render(body: LinearLayout) {
         // Un nouvel affichage abandonne les chargements en cours : ils seront relancés.
