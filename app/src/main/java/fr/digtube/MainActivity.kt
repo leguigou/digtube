@@ -4934,19 +4934,10 @@ class MainActivity : Activity() {
         head.addView(label(video.label, 20, textColor, true).apply { setPadding(0, dp(6), dp(8), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(iconButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() })
         content.addView(head)
-        if (YouTubeLinks.isChannelId(video.channelId) || video.channel.isNotBlank()) {
-            val owner = row().apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(4))
-                background = ripple(Color.TRANSPARENT, 12)
-                isFocusable = true
-                setOnClickListener {
-                    if (YouTubeLinks.isChannelId(video.channelId)) { dialog.dismiss(); openChannel(Channel(video.channelId, video.channel)) }
-                }
-            }
-            owner.addView(avatar(video.channelId, video.channel, 34, clickable = false), LinearLayout.LayoutParams(dp(34), dp(34)))
-            owner.addView(label(video.channel.ifBlank { "YouTube" }, 16, textColor).apply { setPadding(dp(12), 0, 0, 0) })
-            content.addView(owner)
+        // La chaîne n’apparaît qu’une fois, dans le bloc sous la description (avatar, nom, Vidéos / Voir la chaîne).
+        // Sans identifiant de chaîne (pas de page à ouvrir), seul son nom est rappelé sous le titre.
+        if (!YouTubeLinks.isChannelId(video.channelId) && video.channel.isNotBlank()) {
+            content.addView(label(video.channel, 16, muted).apply { setPadding(0, dp(8), 0, 0) })
         }
         val stats = row().apply { setPadding(0, dp(14), 0, dp(14)) }
         content.addView(stats)
@@ -4965,8 +4956,30 @@ class MainActivity : Activity() {
             addView(label(value, 20, textColor, true))
             addView(label(caption, 13, muted))
         }
+        // Bloc chaîne sous la description : avatar, nom, puis Vidéos / Voir la chaîne.
+        fun channelBlock() {
+            extra.removeAllViews()
+            if (!YouTubeLinks.isChannelId(video.channelId)) return
+            val channel = Channel(video.channelId, video.channel.ifBlank { "YouTube" })
+            val owner = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(18), 0, dp(10))
+                background = ripple(Color.TRANSPARENT, 12)
+                isFocusable = true
+                setOnClickListener { dialog.dismiss(); openChannel(channel) }
+            }
+            owner.addView(avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
+            owner.addView(label(channel.name, 18, textColor, true).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            extra.addView(owner)
+            val links = row()
+            links.addView(button("Vidéos", glyph = Glyph.PLAY) { dialog.dismiss(); openChannel(channel, tab = 1) })
+            links.addView(button("Voir la chaîne", glyph = Glyph.CHANNELS) { dialog.dismiss(); openChannel(channel) },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            extra.addView(links)
+        }
         fun fill(about: VideoAbout?) {
             stats.removeAllViews()
+            channelBlock()
             val likes = about?.likes?.takeIf { it >= 0 }
             val views = about?.views?.takeIf { it >= 0 } ?: video.views
             val published = about?.uploadedAt ?: video.publishedInstant?.toEpochMilli()
@@ -5026,20 +5039,6 @@ class MainActivity : Activity() {
                 val unfold = View.OnClickListener { if (body.maxLines != Int.MAX_VALUE) expand(true) }
                 box.setOnClickListener(unfold)
                 body.setOnClickListener(unfold)
-            }
-            // Bloc chaîne sous la description : avatar, nom, puis Vidéos / Voir la chaîne.
-            if (YouTubeLinks.isChannelId(video.channelId)) {
-                val channel = Channel(video.channelId, video.channel.ifBlank { "YouTube" })
-                val owner = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(18), 0, dp(10)) }
-                owner.addView(avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
-                owner.addView(label(channel.name, 18, textColor, true).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-                extra.removeAllViews()
-                extra.addView(owner)
-                val links = row()
-                links.addView(button("Vidéos", glyph = Glyph.PLAY) { dialog.dismiss(); openChannel(channel, tab = 1) })
-                links.addView(button("Voir la chaîne", glyph = Glyph.CHANNELS) { dialog.dismiss(); openChannel(channel) },
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-                extra.addView(links)
             }
         }
         val known = Extraction.about(video.id)
