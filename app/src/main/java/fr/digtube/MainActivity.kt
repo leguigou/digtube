@@ -412,7 +412,10 @@ class MainActivity : Activity() {
             pendingShortAdvance = null
         }
         restoreScrollY = scrollY
+        val previous = screen
         screen = next
+        cascadeShownAt = android.os.SystemClock.uptimeMillis()
+        cascadeIndex = 0
         leavePlayer()
         updatePanel.detach()
         if (next != Screen.STUDIO) studio.detach()
@@ -537,6 +540,131 @@ class MainActivity : Activity() {
             Screen.WATCH, Screen.SHORT_PLAYER -> Unit
         }
         restorePosition()
+        enterPage(page, previous, next)
+    }
+
+    private var cascadeShownAt = 0L
+    private var cascadeIndex = 0
+    private var cascadeResetPending = false
+
+    /**
+     * Arrivée en cascade des cartes au premier affichage d’un écran : fondu et petit glissement vers le haut,
+     * décalés de 30 ms d’une carte à l’autre. Seulement dans les 2,5 s qui suivent l’ouverture de l’écran
+     * (pas pendant le défilement, ni quand le fil se met à jour plus tard) et pour les 10 premières cartes d’un lot.
+     */
+    internal fun cascade(view: View) {
+        if (motionOff() || android.os.SystemClock.uptimeMillis() - cascadeShownAt > 2500) return
+        if (!cascadeResetPending) {
+            cascadeResetPending = true
+            frame.post { cascadeIndex = 0; cascadeResetPending = false }
+        }
+        val index = cascadeIndex++
+        if (index >= 10) return
+        view.alpha = 0f
+        view.translationY = dp(14).toFloat()
+        // ObjectAnimator plutôt que view.animate() : son délai ne resterait pas collé aux animations suivantes.
+        android.animation.ObjectAnimator.ofPropertyValuesHolder(view,
+            android.animation.PropertyValuesHolder.ofFloat(View.ALPHA, 0f, 1f),
+            android.animation.PropertyValuesHolder.ofFloat(View.TRANSLATION_Y, dp(14).toFloat(), 0f)).apply {
+            startDelay = index * 30L
+            duration = 260
+            interpolator = android.view.animation.DecelerateInterpolator(2f)
+            start()
+        }
+    }
+
+    /** Forme d’une carte d’attente : un reflet lumineux la traverse en diagonale (rien si les animations sont réduites). */
+    internal fun <T : View> shimmer(view: T): T {
+        if (motionOff()) return view
+        view.clipToOutline = true
+        view.foreground = Shimmer(view, if (night) 0x24FFFFFF else 0x8CFFFFFF.toInt())
+        return view
+    }
+
+    /** Vrai pendant un retour arrière : la page suivante arrive alors par la gauche. */
+    private var navigatingBack = false
+
+    /**
+     * Animations réduites : réglage « Réduire les animations », ou animations coupées par Android
+     * quand « Forcer les animations » est désactivé.
+     */
+    internal fun motionOff(): Boolean = library.reduceMotion ||
+        (!library.forceAnimations && !android.animation.ValueAnimator.areAnimatorsEnabled())
+
+    /**
+     * Arrivée d’un écran : fondu avec léger glissement (vers la gauche en avançant, vers la droite en revenant),
+     * simple fondu montant d’un onglet à l’autre. Pas sur le lecteur : sa vidéo (SurfaceView) ne suit pas l’opacité.
+     */
+    private fun enterPage(page: View, previous: Screen, next: Screen) {
+        if (motionOff() || previous == next || next == Screen.WATCH || previous == Screen.SHORT_PLAYER && next == Screen.SHORTS) return
+        val tabs = setOf(Screen.HOME, Screen.SHORTS, Screen.CHANNELS, Screen.LIBRARY)
+        page.alpha = 0f
+        if (previous in tabs && next in tabs) page.translationY = dp(12).toFloat()
+        else page.translationX = (if (navigatingBack) -dp(28) else dp(28)).toFloat()
+        page.animate().alpha(1f).translationX(0f).translationY(0f).setDuration(250)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).withLayer().start()
+    }
+
+    /**
+     * Feuille du bas : monte avec un léger rebond, fond assombri, et se ferme en la tirant vers le bas
+     * (depuis une zone sans bouton : poignée, en-tête, marges).
+     */
+    @Suppress("ClickableViewAccessibility")
+    internal fun sheetMotion(dialog: android.app.Dialog, root: View) {
+        dialog.window?.apply {
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(.55f)
+            attributes = attributes.apply { windowAnimations = if (motionOff()) 0 else R.style.SheetMotion }
+        }
+        var startY = 0f
+        var dragging = false
+        root.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { startY = event.rawY; dragging = true; view.animate().cancel(); true }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragging) view.translationY = (event.rawY - startY).coerceAtLeast(0f)
+                    dragging
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!dragging) return@setOnTouchListener false
+                    dragging = false
+                    val pulled = view.translationY
+                    if (event.actionMasked == MotionEvent.ACTION_UP && pulled > view.height * .25f) {
+                        view.animate().translationY(view.height.toFloat()).setDuration(160)
+                            .setInterpolator(android.view.animation.AccelerateInterpolator())
+                            .withEndAction { runCatching { dialog.dismiss() } }.start()
+                    } else if (pulled > 0f) {
+                        view.animate().translationY(0f).setDuration(260)
+                            .setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /**
+     * Carte ou tuile touchée : elle se tasse légèrement (96 %) puis rebondit au relâchement. Ne consomme pas le
+     * toucher (le clic suit son cours) ; ignorée si un aperçu vidéo joue dedans (la SurfaceView ne suivrait pas).
+     */
+    @Suppress("ClickableViewAccessibility")
+    internal fun pressable(view: View, scale: Float = .96f) {
+        fun playing(target: View): Boolean = target is androidx.media3.ui.PlayerView ||
+            (target is android.view.ViewGroup && (0 until target.childCount).any { playing(target.getChildAt(it)) })
+        view.setOnTouchListener { target, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> if (!motionOff() && !playing(target)) {
+                    target.animate().scaleX(scale).scaleY(scale).setDuration(110)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (target.scaleX != 1f) {
+                    target.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
+                }
+            }
+            false
+        }
     }
 
     /** Recharge les données de l’écran et renouvelle les recommandations. */
@@ -932,6 +1060,7 @@ class MainActivity : Activity() {
         }
         capsuleBar = holder
         capsuleTabs = parts
+        capsulePainted = null
         updateCapsule()
         return holder
     }
@@ -952,9 +1081,33 @@ class MainActivity : Activity() {
         avatarUrl(id) { url -> loadImage(url, picture, ImageKind.AVATARS) }
     }
 
-    /** Met l’onglet actif en capsule dégradée (intitulé, icône blanche, anneau blanc de l’avatar). */
+    /** Onglet actuellement peint en capsule dégradée (null : barre pas encore peinte). */
+    private var capsulePainted: Screen? = null
+
+    /**
+     * Met l’onglet actif en capsule dégradée. Changement d’onglet : la capsule s’étire vers le nouvel onglet,
+     * l’intitulé apparaît en fondu et l’icône fait un petit rebond.
+     */
     private fun updateCapsule() {
         val selected = navSelection()
+        val bar = (capsuleBar as? android.view.ViewGroup)?.getChildAt(0) as? android.view.ViewGroup
+        val before = capsulePainted
+        if (bar == null || before == null || before == selected || motionOff()) { paintCapsule(selected); return }
+        capsulePainted = selected
+        bar.post {
+            val now = navSelection()
+            if (bar.isAttachedToWindow) android.transition.TransitionManager.beginDelayedTransition(bar,
+                android.transition.TransitionSet().addTransition(android.transition.ChangeBounds())
+                    .addTransition(android.transition.Fade()).setDuration(280)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1f)))
+            paintCapsule(now)
+            capsuleTabs.firstOrNull { it.destination == now }?.let { part -> pop(part.icon ?: part.ring ?: return@let) }
+        }
+    }
+
+    /** Peint la barre capsule : onglet actif en dégradé (intitulé, icône blanche, anneau blanc de l’avatar). */
+    private fun paintCapsule(selected: Screen) {
+        capsulePainted = selected
         capsuleTabs.forEach { part ->
             val active = part.destination == selected
             part.tab.isSelected = active
@@ -1276,10 +1429,10 @@ class MainActivity : Activity() {
             strip.addView(column().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(4), 0, dp(4), 0)
-                addView(View(context).apply {
+                addView(shimmer(View(context).apply {
                     background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
-                }, LinearLayout.LayoutParams(dp(50), dp(50)))
-                addView(View(context).apply { background = rounded(surface, 4) },
+                }), LinearLayout.LayoutParams(dp(50), dp(50)))
+                addView(shimmer(View(context).apply { background = rounded(surface, 4) }),
                     LinearLayout.LayoutParams(dp(40), dp(9)).apply { topMargin = dp(6); bottomMargin = dp(2) })
             }, LinearLayout.LayoutParams(dp(66), -2))
         }
@@ -2300,7 +2453,7 @@ class MainActivity : Activity() {
         val columns = if (resources.configuration.screenWidthDp >= 720) 4 else 2
         repeat(4 / columns) {
             addShortRow(placeholders, columns) {
-                MediaFrame(9f / 16f).apply { background = rounded(surface, 18) }
+                shimmer(MediaFrame(9f / 16f).apply { background = rounded(surface, 18) })
             }
         }
         // Grille au fur et à mesure : 24 Shorts d’abord (plus ce qui a déjà été regardé), 24 de plus en approchant du bas.
@@ -4897,6 +5050,7 @@ class MainActivity : Activity() {
             setLayout(-1, -2)
             setGravity(Gravity.BOTTOM)
         }
+        sheetMotion(dialog, sheet)
         // La feuille ne dépasse pas 80 % de l’écran ; le texte défile à l’intérieur.
         scroll.layoutParams = LinearLayout.LayoutParams(-1, -2)
         scroll.viewTreeObserver.addOnGlobalLayoutListener {
@@ -5052,6 +5206,7 @@ class MainActivity : Activity() {
             setLayout(-1, -2)
             setGravity(Gravity.BOTTOM)
         }
+        sheetMotion(dialog, sheet)
         dialog.show()
     }
 
@@ -6021,6 +6176,10 @@ class MainActivity : Activity() {
         box.addView(label("Joue les animations de l’appli (J’aime, chargement, transitions) même si Android les a réduites " +
             "ou coupées, par exemple avec « Supprimer les animations » ou l’économie d’énergie. Le réglage du téléphone " +
             "reste inchangé pour les autres applis.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
+        toggle("Réduire les animations", library.reduceMotion) { library.reduceMotion = it; tuning }
+        box.addView(label("Coupe les mouvements de DigTube : transitions entre écrans, capsule de la barre du bas, " +
+            "feuilles qui montent et cartes qui se tassent au toucher. Sans « Forcer les animations », DigTube suit aussi " +
+            "le réglage d’animations du téléphone.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
         fun shortLabel(seconds: Int) = when {
             seconds == 0 -> "Désactivé"
@@ -6813,6 +6972,7 @@ class MainActivity : Activity() {
             contentDescription = video.label
             foreground = ripple(Color.TRANSPARENT, 20)
             setOnClickListener { openVideo() }
+            pressable(this)
         }
         // Accueil : une miniature verticale (bandes noires sur les côtés) d’une vidéo de 3 min au plus ou de durée
         // inconnue trahit un Short que YouTube n’a pas signalé. La carte s’efface et la vidéo rejoindra les Shorts.
@@ -6871,6 +7031,7 @@ class MainActivity : Activity() {
         info.addView(videoHeart(video))
         info.addView(videoMenu(video, item))
         item.addView(info)
+        cascade(item)
         list.addView(item, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18); topMargin = dp(8) })
         if (from == Screen.HOME) homeCards[video.id] = signature to item
     }
@@ -7042,6 +7203,7 @@ class MainActivity : Activity() {
             isFocusable = true
             contentDescription = listOfNotNull(video.label, note).joinToString(" · ")
             setOnClickListener { onPlay() }
+            pressable(this, .98f)
         }
         trackChannel(line, video.channelId)
         val cover = MediaFrame(16f / 9f).apply {
@@ -7063,6 +7225,7 @@ class MainActivity : Activity() {
         side.addView(if (onOptions == null) videoMenu(video, line)
             else iconButton(Glyph.MORE, "Options pour ${video.label}") { onOptions() })
         line.addView(side)
+        cascade(line)
         list.addView(line, LinearLayout.LayoutParams(-1, -2))
         if (video.title.isBlank()) {
             // Les anciens J’aime ne gardaient que l’identifiant : on complète le titre en arrière-plan.
@@ -7312,7 +7475,9 @@ class MainActivity : Activity() {
             isFocusable = true
             contentDescription = video.label
             setOnClickListener { play() }
+            pressable(this)
         }
+        cascade(tile)
         if ((screen == Screen.HOME || screen == Screen.SHORTS) && video.id !in shortExposedThisLaunch) {
             tile.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) {
@@ -8000,6 +8165,8 @@ class MainActivity : Activity() {
         isFocusable = true
         contentDescription = if (name == "Lien") "Ouvrir un lien YouTube" else name
         setOnClickListener { action() }
+        pressable(this)
+        cascade(this)
         addView(FrameLayout(context).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { cornerRadius = dp(14).toFloat() }
             addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
@@ -8106,6 +8273,7 @@ class MainActivity : Activity() {
             if (extra != null) setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         }
+        sheetMotion(dialog, shell)
         extra?.requestFocus()
     }
 
@@ -8155,6 +8323,7 @@ class MainActivity : Activity() {
             setLayout(-1, -2)
             setGravity(Gravity.BOTTOM)
         }
+        sheetMotion(dialog, shell)
     }
 
     internal fun popup(anchor: View, options: List<Pair<String, () -> Unit>>) {
@@ -8211,7 +8380,7 @@ class MainActivity : Activity() {
     internal fun gap(parent: LinearLayout) { parent.addView(View(this), LinearLayout.LayoutParams(1, dp(14))) }
     /**
      * Bloc de chargement animé : le badge DigTube rebondit avec sa ronde de cœurs et d’étincelles, une phrase
-     * change toutes les deux secondes, et des cartes fantômes pulsent dessous pour annoncer le contenu.
+     * change toutes les deux secondes, et des cartes fantômes traversées d’un reflet annoncent le contenu dessous.
      */
     internal fun funLoader(messages: List<String>, skeletons: Int = 0, compact: Boolean = false): LinearLayout {
         val box = column().apply {
@@ -8245,27 +8414,18 @@ class MainActivity : Activity() {
             val card = column().apply { setPadding(0, dp(if (index == 0) 18 else 14), 0, 0) }
             val tone = if (night) surface else line
             // Même gabarit qu’une vraie carte : image 16:9, puis avatar rond et deux lignes de texte.
-            card.addView(MediaFrame(16f / 9f).apply { background = rounded(tone, 20) }, LinearLayout.LayoutParams(-1, -2))
+            // Un reflet lumineux balaie toutes les formes ensemble, en diagonale.
+            card.addView(shimmer(MediaFrame(16f / 9f).apply { background = rounded(tone, 20) }), LinearLayout.LayoutParams(-1, -2))
             val meta = row().apply { gravity = Gravity.TOP; setPadding(0, dp(12), 0, 0) }
-            meta.addView(View(this).apply {
+            meta.addView(shimmer(View(this).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(tone) }
-            }, LinearLayout.LayoutParams(dp(36), dp(36)))
+            }), LinearLayout.LayoutParams(dp(36), dp(36)))
             val lines = column().apply { setPadding(dp(12), dp(2), dp(40), 0) }
-            lines.addView(View(this).apply { background = rounded(tone, 7) }, LinearLayout.LayoutParams(-1, dp(14)))
-            lines.addView(View(this).apply { background = rounded(tone, 7) },
+            lines.addView(shimmer(View(this).apply { background = rounded(tone, 7) }), LinearLayout.LayoutParams(-1, dp(14)))
+            lines.addView(shimmer(View(this).apply { background = rounded(tone, 7) }),
                 LinearLayout.LayoutParams(dp(150), dp(12)).apply { topMargin = dp(8) })
             meta.addView(lines, LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(meta)
-            val pulse = android.animation.ObjectAnimator.ofFloat(card, View.ALPHA, 1f, .45f).apply {
-                duration = 850
-                startDelay = index * 280L
-                repeatCount = android.animation.ValueAnimator.INFINITE
-                repeatMode = android.animation.ValueAnimator.REVERSE
-            }
-            card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(view: View) { pulse.start() }
-                override fun onViewDetachedFromWindow(view: View) { pulse.cancel() }
-            })
             box.addView(card, LinearLayout.LayoutParams(-1, -2))
         }
         return box
@@ -8353,8 +8513,8 @@ class MainActivity : Activity() {
             setLayout(resources.displayMetrics.widthPixels, -2)
             setGravity(Gravity.BOTTOM)
             setDimAmount(.5f)
-            attributes = attributes.apply { windowAnimations = android.R.style.Animation_InputMethod }
         }
+        sheetMotion(dialog, sheet)
         dialog.show()
     }
 
@@ -8467,6 +8627,11 @@ class MainActivity : Activity() {
         Toast.makeText(this, message, if (short) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
 
     override fun onBackPressed() {
+        navigatingBack = true
+        try { goBack() } finally { navigatingBack = false }
+    }
+
+    private fun goBack() {
         when {
             directFullscreen -> setDirectFullscreen(false)
             fullscreen != null -> exitFullscreen()

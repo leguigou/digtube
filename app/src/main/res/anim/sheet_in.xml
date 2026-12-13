@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Feuille du bas : monte avec un léger rebond. -->
+<set xmlns:android="http://schemas.android.com/apk/res/android">
+    <translate android:fromYDelta="100%" android:toYDelta="0" android:duration="340"
+        android:interpolator="@anim/sheet_overshoot" />
+    <alpha android:fromAlpha="0.4" android:toAlpha="1" android:duration="200"
+        android:interpolator="@android:anim/decelerate_interpolator" />
+</set>

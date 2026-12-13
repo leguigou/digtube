@@ -8,4 +8,9 @@
         <item name="android:windowLightNavigationBar">@bool/light_bars</item>
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
+    <!-- Animation des feuilles du bas (menus, description, commentaires…). -->
+    <style name="SheetMotion">
+        <item name="android:windowEnterAnimation">@anim/sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/sheet_out</item>
+    </style>
 </resources>

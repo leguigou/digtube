@@ -540,6 +540,10 @@ class Library(context: Context) {
         get() = prefs.getInt("short_max_seconds", 60)
         set(value) { prefs.edit().putInt("short_max_seconds", value).apply() }
     /** Vidéos de l’accueil et de la recherche sur toute la largeur de l’écran, sans coins arrondis. */
+    /** Animations réduites : transitions d’écran, barre du bas et feuilles sans mouvement. */
+    var reduceMotion: Boolean
+        get() = prefs.getBoolean("reduce_motion", false)
+        set(value) { prefs.edit().putBoolean("reduce_motion", value).apply() }
     var wideVideos: Boolean
         get() = prefs.getBoolean("wide_videos", false)
         set(value) { prefs.edit().putBoolean("wide_videos", value).apply() }
