@@ -23,8 +23,31 @@ import java.util.concurrent.FutureTask
  * Ce n’est pas une API officielle : YouTube peut la bloquer ou la casser à tout moment. L’appli retombe alors
  * sur le lecteur YouTube intégré.
  */
+/** Ce que YouTube affiche sous une vidéo : description, J’aime, vues, date et mots-clés. */
+internal data class VideoAbout(val description: String, val html: Boolean, val likes: Long, val views: Long,
+                               val uploadedAt: Long?, val tags: List<String>)
+
 internal object Extraction {
     @Volatile private var ready = false
+    /** Infos des dernières vidéos chargées (lecteur, aperçu, Short) : la description s’affiche sans requête de plus. */
+    private val abouts = android.util.LruCache<String, VideoAbout>(40)
+
+    fun about(id: String): VideoAbout? = abouts.get(id)
+
+    /** Infos d’une vidéo : déjà connues, sinon lues sur YouTube (appel réseau : hors fil principal). */
+    fun loadAbout(id: String): VideoAbout? = about(id) ?: runCatching { stream(id) }.getOrNull()?.let { about(id) }
+
+    private fun remember(id: String, info: StreamInfo) {
+        val description = info.description
+        abouts.put(id, VideoAbout(
+            description = description?.content.orEmpty(),
+            // YouTube renvoie une description HTML (liens, retours à la ligne) ; texte brut sinon.
+            html = description?.content.orEmpty().let { it.contains("<br") || it.contains("<a ") },
+            likes = info.likeCount,
+            views = info.viewCount,
+            uploadedAt = runCatching { info.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() }.getOrNull(),
+            tags = info.tags.orEmpty()))
+    }
     private val streamsInFlight = ConcurrentHashMap<String, FutureTask<StreamInfo>>()
 
     private fun init() {
@@ -45,6 +68,7 @@ internal object Extraction {
         val request = FutureTask {
             runCatching { StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) }
                 .onFailure { YouTubeGuard.report(it) }.getOrThrow()
+                .also { remember(id, it) }
         }
         val active = streamsInFlight.putIfAbsent(id, request) ?: request
         try {

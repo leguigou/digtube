@@ -93,6 +93,8 @@ class MainActivity : Activity() {
             ?.substringBefore(' ')?.takeIf { it.length in 2..20 } else null
 
     private val worker = Executors.newSingleThreadExecutor()
+    /** Appels réseau ponctuels (suite d’une chaîne, SponsorBlock, description) : séparés des miniatures. */
+    private val netPool = Executors.newFixedThreadPool(2)
     private val shortWorker = Executors.newSingleThreadExecutor()
     private val postReads = Executors.newSingleThreadExecutor()
     private val postWorker = Executors.newFixedThreadPool(2)
@@ -483,6 +485,7 @@ class MainActivity : Activity() {
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 if (next == Screen.CHANNEL) {
+                    header.addView(iconButton(Glyph.SEARCH, "Rechercher dans la chaîne") { channelPage.openSearch() })
                     header.addView(iconButton(Glyph.SHARE, "Partager la chaîne") { channelPage.share() })
                 }
             }
@@ -3810,9 +3813,36 @@ class MainActivity : Activity() {
         body.addView(panel)
         val heading = label(video.label, 21, textColor, true).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) }
         panel.addView(heading)
-        val attribution = label(metadata(video, withChannel = false), 13, muted).apply { setPadding(0, dp(4), 0, dp(12)) }
+        // Comme sur YouTube : vues · date · hashtags puis « plus », qui ouvre la description complète.
+        val attribution = label("", 13, muted).apply {
+            setPadding(0, dp(4), 0, dp(12))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            isFocusable = true
+            background = ripple(Color.TRANSPARENT, 8)
+        }
         panel.addView(attribution)
         var current = video
+        fun paintAttribution() {
+            val about = Extraction.about(current.id)
+            val tags = about?.let { hashtags(it) }.orEmpty().take(2).joinToString("  ")
+            val likes = about?.likes?.takeIf { it >= 0 }?.let { compactCount(it) + " J’aime" }.orEmpty()
+            val text = android.text.SpannableStringBuilder(listOf(likes, metadata(current, withChannel = false), tags)
+                .filter(String::isNotBlank).joinToString("  "))
+            val start = text.length
+            text.append(if (text.isEmpty()) "Description" else "  plus")
+            text.setSpan(android.text.style.StyleSpan(Typeface.BOLD), start, text.length, 0)
+            text.setSpan(android.text.style.ForegroundColorSpan(textColor), start, text.length, 0)
+            attribution.text = text
+            attribution.contentDescription = "Afficher la description"
+        }
+        paintAttribution()
+        attribution.setOnClickListener { showDescription(current) }
+        // Lecteur direct : les infos arrivent avec la vidéo (même requête) ; on attend qu’elles soient là.
+        if (direct != null) netPool.execute {
+            Extraction.loadAbout(video.id)
+            runOnUiThread { if (!isDestroyed && attribution.isAttachedToWindow) paintAttribution() }
+        }
         val creator = row()
         val creatorSlot = FrameLayout(this)
         fun creatorAvatar() {
@@ -3866,7 +3896,7 @@ class MainActivity : Activity() {
             current = details
             heading.text = current.label
             name.text = current.channel.ifBlank { "YouTube" }
-            attribution.text = metadata(current, withChannel = false)
+            paintAttribution()
             creatorAvatar()
             followButton()
         }
@@ -4289,10 +4319,7 @@ class MainActivity : Activity() {
                         }
                     })
                 })
-                add(Triple(Glyph.LIST, "Description") {
-                    confirmSheet(Glyph.LIST, current.label,
-                        current.description.ifBlank { current.channel.ifBlank { "Description indisponible." } }, null, cancel = "Fermer")
-                })
+                add(Triple(Glyph.LIST, "Description") { showDescription(current) })
                 if (YouTubeLinks.isChannelId(current.channelId)) add(Triple(Glyph.CLOSE,
                     "Masquer la chaîne ${current.channel.ifBlank { "" }}".trim()) { hideShortChannel(current) })
                 add(Triple(Glyph.LIBRARY, "Garder dans mes Shorts") {
@@ -4719,6 +4746,218 @@ class MainActivity : Activity() {
         }
     }
 
+
+    /** Hashtags de la description (#visual7…), dans leur ordre d’apparition. */
+    private fun hashtags(about: VideoAbout): List<String> {
+        val plain = if (about.html) android.text.Html.fromHtml(about.description, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+            else about.description
+        return Regex("(?<![\\p{L}\\p{N}_&/])#[\\p{L}\\p{N}_]+").findAll(plain).map { it.value }.distinct().toList()
+    }
+
+    /**
+     * Description complète, comme la feuille de YouTube : titre, chaîne, J’aime / vues / ancienneté, puis le texte
+     * replié sur quelques lignes avec « Voir plus ». Liens actifs : horodatages (saut dans la vidéo en lecture directe),
+     * hashtags (recherche dans DigTube), vidéos YouTube (ouvertes dans DigTube), autres sites (navigateur).
+     */
+    private fun showDescription(video: Video) {
+        val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
+        val sheet = column().apply {
+            background = rounded(card, 22)
+            setPadding(dp(18), dp(8), dp(18), dp(16))
+        }
+        sheet.addView(View(this).apply { background = rounded(muted, 3); alpha = .5f },
+            LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(8) })
+        val content = column()
+        val scroll = ScrollView(this).apply { addView(content); isVerticalScrollBarEnabled = false }
+        sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        val head = row().apply { gravity = Gravity.TOP }
+        head.addView(label(video.label, 20, textColor, true).apply { setPadding(0, dp(6), dp(8), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(iconButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() })
+        content.addView(head)
+        if (YouTubeLinks.isChannelId(video.channelId) || video.channel.isNotBlank()) {
+            val owner = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(12), 0, dp(4))
+                background = ripple(Color.TRANSPARENT, 12)
+                isFocusable = true
+                setOnClickListener {
+                    if (YouTubeLinks.isChannelId(video.channelId)) { dialog.dismiss(); openChannel(Channel(video.channelId, video.channel)) }
+                }
+            }
+            owner.addView(avatar(video.channelId, video.channel, 34, clickable = false), LinearLayout.LayoutParams(dp(34), dp(34)))
+            owner.addView(label(video.channel.ifBlank { "YouTube" }, 16, textColor).apply { setPadding(dp(12), 0, 0, 0) })
+            content.addView(owner)
+        }
+        val stats = row().apply { setPadding(0, dp(14), 0, dp(14)) }
+        content.addView(stats)
+        val box = column().apply {
+            background = rounded(surface, 18)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        content.addView(box, LinearLayout.LayoutParams(-1, -2))
+        val extra = column()
+        content.addView(extra)
+        val status = label("Chargement de la description…", 14, muted)
+        box.addView(status)
+
+        fun stat(value: String, caption: String) = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(label(value, 22, textColor, true))
+            addView(label(caption, 13, muted))
+        }
+        fun fill(about: VideoAbout?) {
+            stats.removeAllViews()
+            val likes = about?.likes?.takeIf { it >= 0 }
+            val views = about?.views?.takeIf { it >= 0 } ?: video.views
+            val published = about?.uploadedAt ?: video.publishedInstant?.toEpochMilli()
+            val items = buildList {
+                likes?.let { add(stat(compactCount(it), "J’aime")) }
+                views?.let { add(stat(compactCount(it), "Vues")) }
+                published?.let { at ->
+                    val hours = (System.currentTimeMillis() - at).coerceAtLeast(0) / 3_600_000
+                    val date = java.util.Date(at)
+                    // Moins d’un jour : « 4 h depuis la publication » ; sinon la date, l’année en dessous (« 13 déc. » / « 2026 »).
+                    add(if (hours < 24) stat("${maxOf(hours, 1)} h", "depuis la publication")
+                        else stat(java.text.SimpleDateFormat("d MMM", Locale.FRENCH).format(date),
+                            java.text.SimpleDateFormat("yyyy", Locale.FRENCH).format(date)))
+                }
+            }
+            items.forEach { stats.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+            stats.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+            box.removeAllViews()
+            val raw = about?.description?.takeIf { it.isNotBlank() } ?: video.description
+            if (raw.isBlank()) {
+                box.addView(label(if (about == null) "Description indisponible pour le moment." else "Aucune description.", 14, muted))
+                return
+            }
+            val text = descriptionText(raw, about?.html == true, video) { dialog.dismiss() }
+            val body = label("", 15, textColor).apply {
+                setText(text)
+                setLineSpacing(0f, 1.15f)
+                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+                setLinkTextColor(accent)
+                maxLines = 6
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            // « …afficher plus » posé sur la fin du texte replié (comme YouTube) ; « Réduire » une fois déplié.
+            val holder = FrameLayout(this)
+            holder.addView(body, FrameLayout.LayoutParams(-1, -2))
+            val more = label("…afficher plus", 15, textColor, true).apply {
+                setPadding(dp(18), 0, 0, 0)
+                background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(surface and 0x00FFFFFF, surface, surface))
+                visibility = View.GONE
+            }
+            holder.addView(more, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
+            box.addView(holder)
+            val less = label("Réduire", 15, textColor, true).apply { setPadding(0, dp(10), 0, 0); visibility = View.GONE }
+            box.addView(less)
+            fun expand(open: Boolean) {
+                body.maxLines = if (open) Int.MAX_VALUE else 6
+                more.visibility = if (open) View.GONE else View.VISIBLE
+                less.visibility = if (open) View.VISIBLE else View.GONE
+            }
+            more.setOnClickListener { expand(true) }
+            less.setOnClickListener { expand(false) }
+            body.post {
+                val layout = body.layout ?: return@post
+                if (layout.lineCount == 0 || layout.getEllipsisCount(layout.lineCount - 1) == 0) return@post
+                more.visibility = View.VISIBLE
+                // Toucher le texte replié le déplie aussi.
+                val unfold = View.OnClickListener { if (body.maxLines != Int.MAX_VALUE) expand(true) }
+                box.setOnClickListener(unfold)
+                body.setOnClickListener(unfold)
+            }
+            // Bloc chaîne sous la description : avatar, nom, puis Vidéos / Voir la chaîne.
+            if (YouTubeLinks.isChannelId(video.channelId)) {
+                val channel = Channel(video.channelId, video.channel.ifBlank { "YouTube" })
+                val owner = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(18), 0, dp(10)) }
+                owner.addView(avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
+                owner.addView(label(channel.name, 18, textColor, true).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+                extra.removeAllViews()
+                extra.addView(owner)
+                val links = row()
+                links.addView(button("Vidéos", glyph = Glyph.PLAY) { dialog.dismiss(); openChannel(channel, tab = 1) })
+                links.addView(button("Voir la chaîne", glyph = Glyph.CHANNELS) { dialog.dismiss(); openChannel(channel) },
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+                extra.addView(links)
+            }
+        }
+        val known = Extraction.about(video.id)
+        if (known != null) fill(known) else {
+            fill(null)
+            box.removeAllViews(); box.addView(status)
+            netPool.execute {
+                val about = Extraction.loadAbout(video.id)
+                runOnUiThread { if (dialog.isShowing && !isDestroyed) fill(about) }
+            }
+        }
+        dialog.setContentView(sheet)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM)
+        }
+        // La feuille ne dépasse pas 80 % de l’écran ; le texte défile à l’intérieur.
+        scroll.layoutParams = LinearLayout.LayoutParams(-1, -2)
+        scroll.viewTreeObserver.addOnGlobalLayoutListener {
+            val limit = (resources.displayMetrics.heightPixels * .8f).toInt()
+            if (scroll.height > limit) scroll.layoutParams = LinearLayout.LayoutParams(-1, limit)
+        }
+        dialog.show()
+    }
+
+    /** Texte de la description avec des liens qui restent dans DigTube quand c’est possible. */
+    private fun descriptionText(raw: String, html: Boolean, video: Video, close: () -> Unit): CharSequence {
+        val text = android.text.SpannableStringBuilder(
+            if (html) android.text.Html.fromHtml(raw, android.text.Html.FROM_HTML_MODE_LEGACY).trimEnd() else raw.trim())
+        if (!html) android.text.util.Linkify.addLinks(text, android.text.util.Linkify.WEB_URLS)
+        // Hashtags en texte simple : liens vers la recherche.
+        Regex("(?<![\\p{L}\\p{N}_&/])#[\\p{L}\\p{N}_]+").findAll(text).forEach { match ->
+            if (text.getSpans(match.range.first, match.range.last + 1, android.text.style.URLSpan::class.java).isEmpty()) {
+                text.setSpan(android.text.style.URLSpan("digtube-tag:" + match.value), match.range.first, match.range.last + 1, 0)
+            }
+        }
+        text.getSpans(0, text.length, android.text.style.URLSpan::class.java).forEach { span ->
+            val url = span.url
+            val start = text.getSpanStart(span)
+            val end = text.getSpanEnd(span)
+            val flags = text.getSpanFlags(span)
+            text.removeSpan(span)
+            text.setSpan(object : android.text.style.ClickableSpan() {
+                override fun onClick(widget: View) = openDescriptionLink(url, text.substring(start, end), video, close)
+                override fun updateDrawState(ds: android.text.TextPaint) {
+                    ds.color = accent
+                    ds.isUnderlineText = false
+                }
+            }, start, end, flags)
+        }
+        return text
+    }
+
+    private fun openDescriptionLink(url: String, shown: String, video: Video, close: () -> Unit) {
+        val uri = Uri.parse(url)
+        val tag = when {
+            url.startsWith("digtube-tag:") -> url.removePrefix("digtube-tag:")
+            uri.path?.startsWith("/hashtag/") == true -> "#" + uri.lastPathSegment.orEmpty()
+            shown.startsWith("#") -> shown
+            else -> null
+        }
+        if (tag != null) { close(); find(tag, false, false); return }
+        val target = YouTubeLinks.video(url, bare = false)
+        val seconds = uri.getQueryParameter("t")?.removeSuffix("s")?.toDoubleOrNull()
+        if (target != null && target.id == video.id && seconds != null) {
+            // Horodatage de la description : saut dans la vidéo en cours (lecture directe).
+            val player = direct
+            if (player != null && screen == Screen.WATCH) { close(); player.seekTo(seconds); player.play(); return }
+        }
+        if (target != null) {
+            close()
+            // Depuis le lecteur, le retour garde l’écran d’origine (pas un lecteur vide).
+            watch(target, if (screen == Screen.WATCH || screen == Screen.SHORT_PLAYER) watchBack else screen)
+            return
+        }
+        openExternal(uri)
+    }
 
     /**
      * Feuille des commentaires (Shorts et vidéos). Avec une clé : API officielle YouTube Data. Sans clé (ou si l’API
@@ -5839,20 +6078,27 @@ class MainActivity : Activity() {
         var segments: List<SkipSegment>? = null
         var requested = false
         var previous = -10.0
+        var startedAt = 0.0
+        var waits = 0
         val ignored = HashSet<SkipSegment>()
         val check = object : Runnable {
             override fun run() {
                 if (direct !== player) return
                 val duration = player.duration
+                // Direct (durée inconnue) : on abandonne au bout d’une minute au lieu de tourner toute la lecture.
+                if (!requested && duration <= 0 && ++waits > 240) return
                 if (!requested && duration > 0) {
                     requested = true
+                    startedAt = player.position
                     if (duration < library.sponsorMinMinutes * 60.0) return
-                    images.execute {
+                    netPool.execute {
                         val found = runCatching { SponsorBlock.fetch(video.id) }.getOrDefault(emptyList())
                         runOnUiThread {
                             if (isDestroyed || direct !== player) return@runOnUiThread
                             val usable = SponsorBlock.usable(found, duration)
                             segments = usable
+                            // Réponse lente : un passage commencé depuis le début de la lecture reste à sauter.
+                            previous = minOf(previous, startedAt)
                             directControls?.skipSegments = usable
                         }
                     }
@@ -6762,10 +7008,12 @@ class MainActivity : Activity() {
         val showProgress = { position: Double, duration: Double ->
             if (!dragging) { fraction = (position / duration).toFloat().coerceIn(0f, 1f); timeline.invalidate() }
         }
+        var paidShown = false
         feedPreview.register(cover, video, renderProgress = showProgress) { state ->
             // Promotion rémunérée déclarée : bandeau en haut de la vignette dès que l’aperçu démarre, le temps indiqué par YouTube.
-            if (state == null) cover.findViewWithTag<View>(PAID_BADGE)?.let(cover::removeView)
-            else if (cover.findViewWithTag<View>(PAID_BADGE) == null) PaidPromotions.get(video.id)?.let { paidBadge(cover, it, small = true) }
+            // Une fois par lecture de l’aperçu (couper le son ou les sous-titres ne la refait pas apparaître).
+            if (state == null) { paidShown = false; cover.findViewWithTag<View>(PAID_BADGE)?.let(cover::removeView) }
+            else if (!paidShown) PaidPromotions.get(video.id)?.let { paidShown = true; paidBadge(cover, it, small = true) }
             controls.visibility = if (state == null) View.GONE else View.VISIBLE
             timeline.visibility = if (state == null) View.GONE else View.VISIBLE
             if (state == null) fraction = 0f
@@ -7532,7 +7780,7 @@ class MainActivity : Activity() {
 
     // ---------- Navigation vers une chaîne
 
-    internal fun openChannel(channel: Channel) {
+    internal fun openChannel(channel: Channel, tab: Int? = null) {
         if (!YouTubeLinks.isChannelId(channel.id)) return
         if (screen != Screen.CHANNEL) {
             channelBack = if (screen == Screen.WATCH || screen == Screen.SHORT_PLAYER) watchBack else screen
@@ -7540,6 +7788,7 @@ class MainActivity : Activity() {
             if (channelBack == Screen.CHANNEL) { channelBack = Screen.CHANNELS; channelBackY = 0 }
         }
         channelPage.open(channel)
+        tab?.let(channelPage::startOn)
         show(Screen.CHANNEL)
     }
 
@@ -7548,6 +7797,14 @@ class MainActivity : Activity() {
     internal fun rerenderChannel() = show(Screen.CHANNEL, readingOrigin?.scrollY ?: 0)
     internal fun remember(videos: List<Video>) = videos.forEach { knownVideos.put(it.id, it) }
     internal fun <T> load(block: () -> T, done: (T) -> Unit) = task(block, done = done)
+    /** Comme [loadQuietly], mais la réponse est toujours livrée (même après un changement d’écran). */
+    internal fun <T> loadDetached(block: () -> T, failed: (Throwable) -> Unit, done: (T) -> Unit) {
+        netPool.execute {
+            val result = runCatching(block)
+            runOnUiThread { if (!isDestroyed) result.onSuccess(done).onFailure(failed) }
+        }
+    }
+
     internal fun <T> loadQuietly(block: () -> T, failed: (Throwable) -> Unit, done: (T) -> Unit) {
         val expected = generation
         worker.execute {

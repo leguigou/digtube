@@ -43,6 +43,12 @@ internal class ChannelPage(private val a: MainActivity) {
 
     val title get() = profile?.name?.ifBlank { null } ?: channel.name.ifBlank { "Chaîne" }
 
+    /** Onglet affiché à la prochaine ouverture (1 = Vidéos). */
+    fun startOn(index: Int) {
+        tab = index.coerceIn(0, TABS.lastIndex)
+        playlist = null
+    }
+
     fun open(next: Channel) {
         if (next.id == channel.id) return
         channel = next
@@ -82,6 +88,23 @@ internal class ChannelPage(private val a: MainActivity) {
     val cachedPages get() = pages.size + (posts?.size ?: 0) + (playlists?.items?.size ?: 0)
 
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
+
+    /** Loupe de l’en-tête : ouvre l’onglet Recherche de la chaîne, champ prêt à écrire. */
+    fun openSearch() {
+        select(TABS.lastIndex)
+        content?.post {
+            val field = findInput(content) ?: return@post
+            field.requestFocus()
+            (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun findInput(view: View?): android.widget.EditText? = when (view) {
+        is android.widget.EditText -> view
+        is android.view.ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findInput(view.getChildAt(it)) }
+        else -> null
+    }
 
     fun render(body: LinearLayout) {
         // Un nouvel affichage abandonne les chargements en cours : ils seront relancés.
@@ -191,6 +214,7 @@ internal class ChannelPage(private val a: MainActivity) {
         val box = content ?: return
         box.removeAllViews()
         a.setNearBottom(null)
+        shownMoreKey = null
         when (tab) {
             0 -> home(box)
             1 -> videos(box)
@@ -745,8 +769,12 @@ internal class ChannelPage(private val a: MainActivity) {
             return
         }
         loadingLabel(box, "Chargement de la suite…")
+        shownMoreKey = key
         a.setNearBottom { loadMore(key, fetch) }
     }
+
+    /** Liste dont la suite est affichée en bas de l’onglet courant (redessiner seulement si c’est encore elle). */
+    private var shownMoreKey: String? = null
 
     private val moreWaiters = HashMap<String, MutableList<(List<Video>) -> Unit>>()
 
@@ -755,19 +783,24 @@ internal class ChannelPage(private val a: MainActivity) {
         val current = pages[key]
         val cursor = current?.next
         if (cursor == null || "$key+more" in errors) return done(emptyList())
-        val waiters = moreWaiters.getOrPut(key) { mutableListOf() }
+        val id = channel.id
+        // Clé propre à la chaîne : la suite d’une chaîne n’est jamais livrée à une autre.
+        val slot = "$id|$key"
+        val waiters = moreWaiters.getOrPut(slot) { mutableListOf() }
         waiters += done
         if (waiters.size > 1) return
         val catalog = Catalog(a.library.apiKey)
-        val id = channel.id
-        fun finish(found: List<Video>) = moreWaiters.remove(key)?.forEach { it(found) }
-        a.loadQuietly({ catalog.fetch(cursor) }, failed = { failure ->
+        fun finish(found: List<Video>) = moreWaiters.remove(slot)?.forEach { it(found) }
+        fun redraw() { if (id == channel.id && shownMoreKey == key) renderContent() }
+        // Chargement non lié à la navigation : la réponse arrive même si on a changé d’écran entre-temps
+        // (sinon les demandes en attente restaient bloquées pour toujours).
+        a.loadDetached({ catalog.fetch(cursor) }, failed = { failure ->
             if (id == channel.id) {
                 errors["$key+more"] = failure.message?.takeIf { failure is IllegalStateException }
                     ?: "La suite n’a pas pu être chargée. Vérifie ta connexion."
             }
             finish(emptyList())
-            if (id == channel.id) renderContent()
+            redraw()
         }) { found ->
             val fresh = found.items.filter { video -> current.items.none { it.id == video.id } }
             a.remember(found.items)
@@ -775,7 +808,7 @@ internal class ChannelPage(private val a: MainActivity) {
                 pages[key] = Page(current.items + fresh, found.next)
             }
             finish(fresh)
-            if (id == channel.id) renderContent()
+            redraw()
         }
     }
 
