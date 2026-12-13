@@ -142,7 +142,7 @@ internal class AiPanel(private val a: MainActivity) {
         pill.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
         send = FrameLayout(a).apply {
             background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a.accent, a.accentEnd)).apply { shape = GradientDrawable.OVAL }, null)
+                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a.fillStart, a.fillEnd)).apply { shape = GradientDrawable.OVAL }, null)
             contentDescription = "Envoyer à l’IA"
             isFocusable = true
             addView(a.icon(Glyph.SEND, Color.WHITE), FrameLayout.LayoutParams(a.dp(22), a.dp(22), Gravity.CENTER))
