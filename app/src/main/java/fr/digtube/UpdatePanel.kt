@@ -93,7 +93,7 @@ internal class UpdatePanel(private val activity: MainActivity) {
         val white = android.graphics.Color.WHITE
         val card = activity.column().apply {
             background = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(activity.accent, activity.accentEnd)
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(activity.fillStart, activity.fillEnd)
             ).apply { cornerRadius = activity.dp(24).toFloat() }
             elevation = activity.dp(2).toFloat()
             setPadding(activity.dp(16), activity.dp(14), activity.dp(8), activity.dp(12))
