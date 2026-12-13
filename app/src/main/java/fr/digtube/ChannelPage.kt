@@ -145,7 +145,7 @@ internal class ChannelPage(private val a: MainActivity) {
         val info = profile ?: ChannelProfile(channel.id, channel.name)
         if (info.banner.isNotBlank()) {
             val banner = a.MediaFrame(6.2f).apply {
-                background = a.rounded(a.surface, 16)
+                background = a.rounded(a.surface, 18)
                 clipToOutline = true
             }
             banner.addView(a.image(info.banner), FrameLayout.LayoutParams(-1, -1))
@@ -154,7 +154,7 @@ internal class ChannelPage(private val a: MainActivity) {
         val identity = a.row().apply { setPadding(0, a.dp(16), 0, a.dp(4)) }
         identity.addView(a.avatar(channel.id, info.name, 84, clickable = false), LinearLayout.LayoutParams(a.dp(84), a.dp(84)))
         val names = a.column().apply { setPadding(a.dp(16), 0, 0, 0) }
-        names.addView(a.label(info.name.ifBlank { channel.name }, 22, a.textColor, true).apply {
+        names.addView(a.label(info.name.ifBlank { channel.name }, 20, a.textColor, true).apply {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -189,11 +189,11 @@ internal class ChannelPage(private val a: MainActivity) {
 
         val actions = a.row().apply { setPadding(0, a.dp(10), 0, a.dp(6)) }
         actions.addView(a.followToggle(info.channel, wide = true) { renderHeader() })
-        val heart = a.channelHeart(info.channel, 46).apply { background = a.ripple(a.surface, 23) }
+        val heart = a.channelHeart(info.channel, 46).apply { background = a.ripple(a.surface, PILL) }
         actions.addView(heart, LinearLayout.LayoutParams(a.dp(46), a.dp(46)).apply { marginEnd = a.dp(6) })
         actions.addView(a.iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube") {
             a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}"))
-        }.apply { background = a.ripple(a.surface, 23); layoutParams = LinearLayout.LayoutParams(a.dp(46), a.dp(46)) })
+        }.apply { background = a.ripple(a.surface, PILL); layoutParams = LinearLayout.LayoutParams(a.dp(46), a.dp(46)) })
         box.addView(actions)
     }
 
@@ -374,18 +374,18 @@ internal class ChannelPage(private val a: MainActivity) {
         val line = a.row().apply {
             gravity = Gravity.TOP
             setPadding(0, a.dp(6), 0, a.dp(6))
-            background = a.ripple(Color.TRANSPARENT, 16)
+            background = a.ripple(Color.TRANSPARENT, 18)
             isFocusable = true
             contentDescription = item.title
             setOnClickListener { playlist = item; renderContent() }
         }
         val cover = a.MediaFrame(16f / 9f).apply {
-            background = a.rounded(a.surface, 14)
+            background = a.rounded(a.surface, 12)
             clipToOutline = true
         }
         cover.addView(a.image(item.thumbnail), FrameLayout.LayoutParams(-1, -1))
         val count = a.row().apply {
-            background = a.rounded(0xcc0b0c12.toInt(), 7)
+            background = a.rounded(0xcc0b0c12.toInt(), 6)
             setPadding(a.dp(6), a.dp(2), a.dp(8), a.dp(2))
         }
         count.addView(a.icon(Glyph.LIST, Color.WHITE), LinearLayout.LayoutParams(a.dp(14), a.dp(14)))
@@ -395,7 +395,7 @@ internal class ChannelPage(private val a: MainActivity) {
         })
         line.addView(cover, LinearLayout.LayoutParams(0, -2, .45f))
         val copy = a.column().apply { setPadding(a.dp(12), 0, 0, 0) }
-        copy.addView(a.label(item.title, 15, a.textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(a.label(item.title, 16, a.textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
         copy.addView(a.label("Voir la playlist", 12, a.accent, true).apply { setPadding(0, a.dp(4), 0, 0) })
         line.addView(copy, LinearLayout.LayoutParams(0, -2, .55f))
         box.addView(line, LinearLayout.LayoutParams(-1, -2))
@@ -460,7 +460,7 @@ internal class ChannelPage(private val a: MainActivity) {
         if (post.authorAvatar.isNotBlank()) a.rememberAvatar(owner.id, post.authorAvatar)
         head.addView(a.avatar(owner.id, post.author.ifBlank { title }, 42, clickable = from != MainActivity.Screen.CHANNEL), LinearLayout.LayoutParams(a.dp(42), a.dp(42)))
         val names = a.column().apply { setPadding(a.dp(12), 0, 0, 0) }
-        names.addView(a.label(post.author.ifBlank { title }, 15, a.textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        names.addView(a.label(post.author.ifBlank { title }, 16, a.textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         if (post.published.isNotBlank()) names.addView(a.label(post.published, 13, a.muted))
         head.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         val menu = a.iconButton(Glyph.MORE, "Options du post")
@@ -472,7 +472,7 @@ internal class ChannelPage(private val a: MainActivity) {
         card.addView(head)
         if (post.text.isNotBlank()) {
             val open = post.id in openedPosts
-            val text = a.label(post.text.trim(), 15, a.textColor).apply {
+            val text = a.label(post.text.trim(), 16, a.textColor).apply {
                 maxLines = if (open) 200 else 3
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, a.dp(10), 0, 0)
@@ -628,7 +628,7 @@ internal class ChannelPage(private val a: MainActivity) {
                     // Plein écran : le numéro et « Enregistrer » sont fixes au-dessus des images (voir viewer).
                     if (images.size > 1 && !fullscreen) {
                         frame.addView(a.label("${index + 1}/${images.size}", 13, Color.WHITE, true).apply {
-                            background = a.rounded(0xb30b0c12.toInt(), 14)
+                            background = a.rounded(0xb30b0c12.toInt(), 12)
                             setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4))
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
@@ -670,7 +670,7 @@ internal class ChannelPage(private val a: MainActivity) {
         // Fixes en haut, au-dessus des images : numéro au centre, « Enregistrer » à droite (enregistre l’image affichée).
         if (images.size > 1) {
             val counter = a.label("${index + 1}/${images.size}", 14, Color.WHITE, true).apply {
-                background = a.rounded(0xb30b0c12.toInt(), 16)
+                background = a.rounded(0xb30b0c12.toInt(), 18)
                 setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6))
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }

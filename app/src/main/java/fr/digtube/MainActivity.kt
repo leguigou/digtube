@@ -482,7 +482,7 @@ class MainActivity : Activity() {
                     next == Screen.CHANNEL_GROUP -> subscriptionGroups.get(channelGroupId)?.name ?: next.title
                     else -> next.title
                 }
-                header.addView(label(title, 21, textColor, true).apply {
+                header.addView(label(title, 20, textColor, true).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -1010,7 +1010,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
                 setColor(card)
-                cornerRadius = dp(34).toFloat()
+                cornerRadius = dp(PILL).toFloat()
                 setStroke(dp(1), line)
             }
             elevation = dp(6).toFloat()
@@ -1112,7 +1112,7 @@ class MainActivity : Activity() {
             val active = part.destination == selected
             part.tab.isSelected = active
             part.tab.background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
-                .apply { cornerRadius = dp(26).toFloat() } else ripple(Color.TRANSPARENT, 26)
+                .apply { cornerRadius = dp(PILL).toFloat() } else ripple(Color.TRANSPARENT, PILL)
             part.icon?.setImageDrawable(GlyphDrawable(part.glyph, if (active) Color.WHITE else muted, dp(24)))
             part.ring?.let(::refreshCapsuleAvatar)
             part.ring?.background = if (active) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) } else null
@@ -1144,7 +1144,7 @@ class MainActivity : Activity() {
                 setOnClickListener { openTab(destination) }
             }
             val pill = FrameLayout(this).apply {
-                if (active) background = rounded(accentSurface, 16)
+                if (active) background = rounded(accentSurface, 18)
                 // Connecté : l’onglet Vous montre l’avatar de la chaîne YouTube à la place de l’icône.
                 val me = if (destination == Screen.LIBRARY) account.profile?.channels?.firstOrNull() else null
                 if (me != null) {
@@ -1160,7 +1160,7 @@ class MainActivity : Activity() {
                 } else addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
             }
             tab.addView(pill, LinearLayout.LayoutParams(dp(55), dp(29)))
-            tab.addView(label(destination.title, 11, ink, active).apply {
+            tab.addView(label(destination.title, 12, ink, active).apply {
                 gravity = Gravity.CENTER
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
@@ -1366,7 +1366,7 @@ class MainActivity : Activity() {
             else "↑  $added nouvelle${if (added > 1) "s" else ""} vidéo${if (added > 1) "s" else ""}"
         val pill = label(caption, 14, onAccent, true).apply {
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
-                cornerRadius = dp(20).toFloat()
+                cornerRadius = dp(18).toFloat()
             }
             setPadding(dp(18), dp(10), dp(18), dp(10))
             elevation = dp(8).toFloat()
@@ -1432,7 +1432,7 @@ class MainActivity : Activity() {
                 addView(shimmer(View(context).apply {
                     background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
                 }), LinearLayout.LayoutParams(dp(50), dp(50)))
-                addView(shimmer(View(context).apply { background = rounded(surface, 4) }),
+                addView(shimmer(View(context).apply { background = rounded(surface, PILL) }),
                     LinearLayout.LayoutParams(dp(40), dp(9)).apply { topMargin = dp(6); bottomMargin = dp(2) })
             }, LinearLayout.LayoutParams(dp(66), -2))
         }
@@ -1498,7 +1498,7 @@ class MainActivity : Activity() {
                 setPadding(dp(4), 0, dp(4), 0)
                 isFocusable = true
                 contentDescription = "Ouvrir la chaîne ${channel.name}"
-                background = ripple(Color.TRANSPARENT, 14)
+                background = ripple(Color.TRANSPARENT, 12)
                 setOnClickListener { openChannel(channel) }
             }
             val ring = FrameLayout(this).apply {
@@ -1509,7 +1509,7 @@ class MainActivity : Activity() {
             }
             ring.addView(avatar(channel.id, channel.name, 46, clickable = false), FrameLayout.LayoutParams(dp(46), dp(46)))
             cell.addView(ring, LinearLayout.LayoutParams(dp(50), dp(50)))
-            cell.addView(label(channel.name, 11, textColor).apply {
+            cell.addView(label(channel.name, 12, textColor).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
@@ -1523,13 +1523,13 @@ class MainActivity : Activity() {
             setPadding(dp(4), 0, dp(4), 0)
             isFocusable = true
             contentDescription = "Voir tous mes abonnements"
-            background = ripple(Color.TRANSPARENT, 14)
+            background = ripple(Color.TRANSPARENT, 12)
             setOnClickListener { channelsTab = ChannelsTab.FOLLOWED; show(Screen.CHANNELS) }
             addView(FrameLayout(context).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
                 addView(icon(Glyph.CHEVRON, accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
             }, LinearLayout.LayoutParams(dp(50), dp(50)))
-            addView(label("Tout voir", 11, accent, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) },
+            addView(label("Tout voir", 12, accent, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) },
                 LinearLayout.LayoutParams(dp(58), -2))
         })
         parent.addView(android.widget.HorizontalScrollView(this).apply {
@@ -1685,7 +1685,7 @@ class MainActivity : Activity() {
                 }
                 homePostBoxesBuilt++
                 // Pas d’en-tête « Post · chaîne » : le nom et l’avatar de la chaîne sont déjà dans la carte.
-                val box = column().apply { background = rounded(card, 20); setPadding(dp(14), dp(4), dp(14), dp(4)); elevation = dp(1).toFloat() }
+                val box = column().apply { background = rounded(card, 18); setPadding(dp(14), dp(4), dp(14), dp(4)); elevation = dp(1).toFloat() }
                 channelPage.postCard(box, post, owner, Screen.HOME, divider = false)
                 trackChannel(box, owner.id)
                 holder.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(10), 0, dp(14)) })
@@ -1789,9 +1789,9 @@ class MainActivity : Activity() {
             }
             footer.addView(column().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = rounded(surface, 20)
+                background = rounded(surface, 18)
                 setPadding(dp(16), dp(18), dp(16), dp(16))
-                addView(label("Tu as fait le tour 🎉", 17, textColor, true))
+                addView(label("Tu as fait le tour 🎉", 16, textColor, true))
                 addView(label(if (library.apiKey.isBlank())
                     "Toutes les nouveautés de tes chaînes sont passées. Suis d’autres chaînes, ou ajoute une clé YouTube pour remonter " +
                         "plus loin dans leurs vidéos et découvrir de nouveaux sujets."
@@ -1902,7 +1902,7 @@ class MainActivity : Activity() {
         }
         if (currentQuery.isBlank()) return
         section(body, if (short) "Shorts trouvés" else "Résultats", "Source · YouTube")
-        if (currentResults.items.isEmpty()) body.addView(label("Aucun résultat sur cette page.", 15, muted))
+        if (currentResults.items.isEmpty()) body.addView(label("Aucun résultat sur cette page.", 16, muted))
         val ranked = library.recommender().rank(currentResults.items) { false }
         if (short) shortGrid(body, ranked, null, Screen.SHORTS, limit = ranked.size)
         else {
@@ -1931,7 +1931,7 @@ class MainActivity : Activity() {
     /** Encart de la page Recherche : bouton « J’ai de la chance », mots-clés tirés et chaînes trouvées. */
     private fun luckyChannels() {
         val box = column().apply {
-            background = rounded(card, 20)
+            background = rounded(card, 18)
             elevation = dp(1).toFloat()
             setPadding(dp(14), dp(12), dp(14), dp(14))
         }
@@ -2065,12 +2065,12 @@ class MainActivity : Activity() {
             val exact = profile.handle.removePrefix("@").lowercase(Locale.FRENCH) == wanted ||
                 profile.name.lowercase(Locale.FRENCH) == wanted || profile.id == term.trim()
             val box = column().apply {
-                background = rounded(card, 20)
+                background = rounded(card, 18)
                 elevation = dp(1).toFloat()
             }
             val tile = row().apply {
                 setPadding(dp(12), dp(12), dp(4), dp(8))
-                background = ripple(Color.TRANSPARENT, 20)
+                background = ripple(Color.TRANSPARENT, 18)
                 isFocusable = true
                 setOnClickListener { openChannel(channel) }
             }
@@ -2112,7 +2112,7 @@ class MainActivity : Activity() {
         val toggle = row().apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(2), 0, dp(6))
-            background = ripple(Color.TRANSPARENT, 14)
+            background = ripple(Color.TRANSPARENT, 12)
             isFocusable = true
             contentDescription = if (open) "Replier" else "Voir les dernières vidéos et Shorts"
         }
@@ -2147,7 +2147,7 @@ class MainActivity : Activity() {
                     videos.forEach { video ->
                         val shortClip = video.explicitShort
                         val item = column().apply {
-                            background = ripple(Color.TRANSPARENT, 14)
+                            background = ripple(Color.TRANSPARENT, 12)
                             isFocusable = true
                             contentDescription = video.title
                             // Retour vers l’écran d’où l’aperçu a été ouvert (Recherche ou Abonnements).
@@ -2160,7 +2160,7 @@ class MainActivity : Activity() {
                             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
                             clipToOutline = true
                             addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
-                            if (shortClip) addView(label("Short", 10, Color.WHITE, true).apply {
+                            if (shortClip) addView(label("Short", 12, Color.WHITE, true).apply {
                                 background = rounded(0xAA000000.toInt(), 6); setPadding(dp(5), dp(1), dp(5), dp(1))
                             }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(5), 0, 0, dp(5)) })
                         }, LinearLayout.LayoutParams(width, height))
@@ -2220,7 +2220,7 @@ class MainActivity : Activity() {
             setSingleLine(true)
             setTextColor(textColor)
             setHintTextColor(muted)
-            textSize = 17f
+            textSize = 16f
             background = null
             setPadding(dp(12), 0, dp(4), 0)
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
@@ -2244,7 +2244,7 @@ class MainActivity : Activity() {
         parent.addView(bar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(4)) })
 
         val panel = column().apply {
-            background = rounded(card, 20)
+            background = rounded(card, 18)
             elevation = dp(6).toFloat()
             setPadding(dp(4), dp(6), dp(4), dp(6))
             visibility = View.GONE
@@ -2268,7 +2268,7 @@ class MainActivity : Activity() {
                 val line = row().apply {
                     setPadding(dp(12), dp(4), dp(2), dp(4))
                     minimumHeight = dp(48)
-                    background = ripple(Color.TRANSPARENT, 14)
+                    background = ripple(Color.TRANSPARENT, 12)
                     isFocusable = true
                     setOnClickListener { send(text) }
                 }
@@ -2373,7 +2373,7 @@ class MainActivity : Activity() {
                 minHeight = dp(40)
                 setPadding(dp(12), 0, dp(14), 0)
                 background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
-                    GradientDrawable().apply { setColor(surface); cornerRadius = dp(20).toFloat(); setStroke(dp(1), line) }, null)
+                    GradientDrawable().apply { setColor(surface); cornerRadius = dp(18).toFloat(); setStroke(dp(1), line) }, null)
                 setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, if (glyph == Glyph.SPARK) accent else muted, dp(16)), null, null, null)
                 compoundDrawablePadding = dp(6)
                 isFocusable = true
@@ -2731,7 +2731,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(54)
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = ripple(surface, 14)
+            background = ripple(surface, 12)
             contentDescription = listOfNotNull(title, detail).joinToString(" · ")
             isFocusable = true
             setOnClickListener { open() }
@@ -2740,7 +2740,7 @@ class MainActivity : Activity() {
         link.addView(column().apply {
             setPadding(dp(12), 0, dp(8), 0)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(label(title, 15, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+            addView(label(title, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
             detail?.let { addView(label(it, 13, muted)) }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         link.addView(icon(Glyph.CHEVRON, muted), LinearLayout.LayoutParams(dp(18), dp(18)))
@@ -2932,7 +2932,7 @@ class MainActivity : Activity() {
             profile != null -> profile.channels.joinToString(" · ", transform = Channel::name).ifBlank { "Compte YouTube" }
             else -> "Compte YouTube"
         }
-        content.addView(label(name, 21, textColor, true).apply {
+        content.addView(label(name, 20, textColor, true).apply {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -2951,7 +2951,7 @@ class MainActivity : Activity() {
 
         // Chiffres clés, tous stockés sur le téléphone.
         val stats = row().apply {
-            background = rounded(surface, 16)
+            background = rounded(surface, 18)
             setPadding(dp(4), dp(10), dp(4), dp(10))
         }
         listOf(
@@ -3291,7 +3291,7 @@ class MainActivity : Activity() {
             val check = android.widget.CheckBox(this).apply {
                 text = name
                 setTextColor(textColor)
-                textSize = 15f
+                textSize = 16f
                 minimumHeight = dp(48)
                 isChecked = channel.id in selected
                 buttonTintList = android.content.res.ColorStateList(
@@ -3463,20 +3463,20 @@ class MainActivity : Activity() {
             ordered.forEach { channel ->
                 val line = row().apply {
                     setPadding(dp(4), dp(5), 0, dp(5))
-                    background = ripple(Color.TRANSPARENT, 16)
+                    background = ripple(Color.TRANSPARENT, 18)
                     isFocusable = true
                     setOnClickListener { openChannel(channel) }
                 }
                 line.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
                 val copy = column().apply { setPadding(dp(12), 0, dp(6), 0) }
-                copy.addView(label(channel.name, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
                 if (library.isChannelLiked(channel.id)) copy.addView(label("♥ Aimée", 12, heart))
                 line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(label("Abonné ✓", 13, textColor, true).apply {
                     gravity = Gravity.CENTER
                     minHeight = dp(34)
                     setPadding(dp(12), 0, dp(12), 0)
-                    background = ripple(surface, 17)
+                    background = ripple(surface, PILL)
                     isFocusable = true
                     contentDescription = "Se désabonner de ${channel.name}"
                     setOnClickListener {
@@ -3505,13 +3505,13 @@ class MainActivity : Activity() {
     internal fun channelRow(parent: LinearLayout, channel: Channel, subtitle: String? = null) {
         val line = row().apply {
             setPadding(dp(4), dp(6), 0, dp(6))
-            background = ripple(Color.TRANSPARENT, 16)
+            background = ripple(Color.TRANSPARENT, 18)
             isFocusable = true
             setOnClickListener { openChannel(channel) }
         }
         line.addView(avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
-        copy.addView(label(channel.name, 15, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         val state = listOfNotNull(
             "♥ Aimée".takeIf { library.isChannelLiked(channel.id) },
             "Suivie".takeIf { library.channels().any { it.id == channel.id } },
@@ -3964,7 +3964,7 @@ class MainActivity : Activity() {
 
         val panel = column().apply { setPadding(dp(16), dp(14), dp(16), dp(20)) }
         body.addView(panel)
-        val heading = label(video.label, 21, textColor, true).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) }
+        val heading = label(video.label, 20, textColor, true).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) }
         panel.addView(heading)
         // Comme sur YouTube : vues · date · hashtags puis « plus », qui ouvre la description complète.
         val attribution = label("", 13, muted).apply {
@@ -3972,7 +3972,7 @@ class MainActivity : Activity() {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             isFocusable = true
-            background = ripple(Color.TRANSPARENT, 8)
+            background = ripple(Color.TRANSPARENT, 6)
         }
         panel.addView(attribution)
         var current = video
@@ -4114,7 +4114,7 @@ class MainActivity : Activity() {
         }
         val box = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            background = rounded(card, 26)
+            background = rounded(card, 24)
             setPadding(dp(24), dp(26), dp(24), dp(20))
             elevation = dp(12).toFloat()
         }
@@ -4302,7 +4302,7 @@ class MainActivity : Activity() {
         fun railAction(glyph: Glyph, text: String, ink: Int = white, action: (FrameLayout, TextView) -> Unit): Pair<FrameLayout, TextView> {
             val button = FrameLayout(this).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40000000) }
-                foreground = ripple(Color.TRANSPARENT, 26)
+                foreground = ripple(Color.TRANSPARENT, PILL)
                 isFocusable = true
                 contentDescription = text
                 addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
@@ -4371,7 +4371,7 @@ class MainActivity : Activity() {
         rail.addView(channelHolder, LinearLayout.LayoutParams(dp(48), dp(60)).apply { topMargin = dp(18) })
         val info = column().apply { setPadding(dp(16), dp(4), dp(8), dp(8)) }
         val creator = row()
-        val handle = label("", 15, white, true).apply {
+        val handle = label("", 16, white, true).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(10), 0, dp(10), 0)
@@ -4389,7 +4389,7 @@ class MainActivity : Activity() {
         }
         creator.addView(follow)
         info.addView(creator)
-        val title = label(video.label, 15, white).apply {
+        val title = label(video.label, 16, white).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(10), 0, 0)
@@ -4747,7 +4747,7 @@ class MainActivity : Activity() {
         banner.addView(ImageView(this).apply {
             setImageBitmap(preview)
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = rounded(surface, 10)
+            background = rounded(surface, 12)
             clipToOutline = true
             contentDescription = "Aperçu de la capture"
         }, LinearLayout.LayoutParams(minOf(preview.width, dp(100)), dp(56)))
@@ -4915,10 +4915,10 @@ class MainActivity : Activity() {
     private fun showDescription(video: Video) {
         val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
         val sheet = column().apply {
-            background = rounded(card, 22)
+            background = rounded(card, 24)
             setPadding(dp(18), dp(8), dp(18), dp(16))
         }
-        sheet.addView(View(this).apply { background = rounded(muted, 3); alpha = .5f },
+        sheet.addView(View(this).apply { background = rounded(muted, PILL); alpha = .5f },
             LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(8) })
         val content = column()
         val scroll = ScrollView(this).apply { addView(content); isVerticalScrollBarEnabled = false }
@@ -4955,7 +4955,7 @@ class MainActivity : Activity() {
 
         fun stat(value: String, caption: String) = column().apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            addView(label(value, 22, textColor, true))
+            addView(label(value, 20, textColor, true))
             addView(label(caption, 13, muted))
         }
         fun fill(about: VideoAbout?) {
@@ -4984,7 +4984,7 @@ class MainActivity : Activity() {
                 return
             }
             val text = descriptionText(raw, about?.html == true, video) { dialog.dismiss() }
-            val body = label("", 15, textColor).apply {
+            val body = label("", 16, textColor).apply {
                 setText(text)
                 setLineSpacing(0f, 1.15f)
                 movementMethod = android.text.method.LinkMovementMethod.getInstance()
@@ -4995,14 +4995,14 @@ class MainActivity : Activity() {
             // « …afficher plus » posé sur la fin du texte replié (comme YouTube) ; « Réduire » une fois déplié.
             val holder = FrameLayout(this)
             holder.addView(body, FrameLayout.LayoutParams(-1, -2))
-            val more = label("…afficher plus", 15, textColor, true).apply {
+            val more = label("…afficher plus", 16, textColor, true).apply {
                 setPadding(dp(18), 0, 0, 0)
                 background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(surface and 0x00FFFFFF, surface, surface))
                 visibility = View.GONE
             }
             holder.addView(more, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
             box.addView(holder)
-            val less = label("Réduire", 15, textColor, true).apply { setPadding(0, dp(10), 0, 0); visibility = View.GONE }
+            val less = label("Réduire", 16, textColor, true).apply { setPadding(0, dp(10), 0, 0); visibility = View.GONE }
             box.addView(less)
             fun expand(open: Boolean) {
                 body.maxLines = if (open) Int.MAX_VALUE else 6
@@ -5120,7 +5120,7 @@ class MainActivity : Activity() {
     private fun showComments(video: Video) {
         val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
         val sheet = column().apply {
-            background = rounded(card, 22)
+            background = rounded(card, 24)
             setPadding(dp(18), dp(10), dp(18), dp(14))
         }
         val head = row()
@@ -5169,7 +5169,7 @@ class MainActivity : Activity() {
                             }, LinearLayout.LayoutParams(0, -2, 1f))
                             if (comment.date.isNotBlank()) top.addView(label(comment.date, 12, muted).apply { setPadding(dp(8), 0, 0, 0) })
                             entry.addView(top)
-                            entry.addView(label(comment.text, 15, textColor).apply { setPadding(0, dp(3), 0, 0) })
+                            entry.addView(label(comment.text, 16, textColor).apply { setPadding(0, dp(3), 0, 0) })
                             val extras = listOfNotNull(comment.likes?.let { "♥ ${compactCount(it)}" },
                                 comment.replies.takeIf { it > 0 }?.let { countLabel(it.toLong(), "réponse", "réponses") })
                             if (extras.isNotEmpty()) entry.addView(label(extras.joinToString("   "), 12, muted).apply { setPadding(0, dp(4), 0, 0) })
@@ -5212,7 +5212,7 @@ class MainActivity : Activity() {
 
     private fun comments(parent: LinearLayout, video: Video) {
         val box = column().apply {
-            background = ripple(surface, 14)
+            background = ripple(surface, 12)
             isFocusable = true
             setPadding(dp(14), dp(12), dp(14), dp(12))
             setOnClickListener { showComments(video) }
@@ -5582,7 +5582,7 @@ class MainActivity : Activity() {
         val ink = if (verdict.ok) 0xff1e9e5a.toInt() else heart
         val box = row().apply {
             gravity = Gravity.TOP
-            background = rounded(if (verdict.ok) 0x1f1e9e5a else 0x1ff0306b, 16)
+            background = rounded(if (verdict.ok) 0x1f1e9e5a else 0x1ff0306b, 18)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
         box.addView(icon(if (verdict.ok) Glyph.CHECK else Glyph.CLOSE, ink), LinearLayout.LayoutParams(dp(22), dp(22)))
@@ -5625,7 +5625,7 @@ class MainActivity : Activity() {
             SettingsPage.ERASE to "Supprimer l’historique de ce téléphone"
         )
         val box = column().apply {
-            background = rounded(card, 22)
+            background = rounded(card, 24)
             elevation = dp(1).toFloat()
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
@@ -5634,7 +5634,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(64), 0, dp(12), 0) })
             val line = row().apply {
                 setPadding(dp(10), dp(12), dp(4), dp(12))
-                background = ripple(Color.TRANSPARENT, 16)
+                background = ripple(Color.TRANSPARENT, 18)
                 isFocusable = true
                 contentDescription = page.title
                 setOnClickListener { openSettings(page) }
@@ -5656,7 +5656,7 @@ class MainActivity : Activity() {
 
     private fun settingsCard(glyph: Glyph, title: String, detail: String?, content: (LinearLayout) -> Unit) {
         val box = column().apply {
-            background = rounded(card, 22)
+            background = rounded(card, 24)
             elevation = dp(1).toFloat()
             setPadding(dp(18), dp(16), dp(18), dp(14))
         }
@@ -5747,7 +5747,7 @@ class MainActivity : Activity() {
                         channelResults = emptyList(); channelPreviews.clear(); expandedChannels.clear()
                         suggestedChannels = emptyList(); knownVideos.evictAll(); channelPage.refresh()
                     },
-                    CacheRow(Glyph.SPARK, getColor(R.color.slider), "Images en mémoire vive", "Images prêtes à l’affichage, " +
+                    CacheRow(Glyph.SPARK, getColor(R.color.sparkle), "Images en mémoire vive", "Images prêtes à l’affichage, " +
                         "libérées automatiquement si le téléphone manque de mémoire.", 0, "${Space.label(ram)} sur 28 Mo") { thumbnails.evictAll() }
                 )
                 renderStorage(content, rows, personal)
@@ -5762,9 +5762,9 @@ class MainActivity : Activity() {
         val total = rows.sumOf { it.bytes }
         // En-tête : total en grand et barre segmentée aux couleurs de chaque catégorie.
         content.addView(label("Espace occupé par les caches", 13, muted, true).apply { setPadding(dp(2), dp(12), 0, 0) })
-        content.addView(gradientText(label(Space.label(total), 32, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
+        content.addView(gradientText(label(Space.label(total), 28, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
         val bar = row().apply {
-            background = rounded(surface, 7)
+            background = rounded(surface, PILL)
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             clipToOutline = true
         }
@@ -5777,7 +5777,7 @@ class MainActivity : Activity() {
         rows.forEach { item ->
             val line = row().apply {
                 gravity = Gravity.CENTER_VERTICAL
-                background = rounded(surface, 16)
+                background = rounded(surface, 18)
                 setPadding(dp(12), dp(10), dp(8), dp(10))
             }
             line.addView(FrameLayout(this).apply {
@@ -5786,7 +5786,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(38), dp(38)))
             val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
             val titleRow = row()
-            titleRow.addView(label(item.title, 15, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
+            titleRow.addView(label(item.title, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(0, -2, 1f))
             titleRow.addView(label(if (item.bytes > 0) Space.label(item.bytes) else "—", 14, item.color, true).apply { setPadding(dp(6), 0, 0, 0) })
             copy.addView(titleRow)
@@ -5824,7 +5824,7 @@ class MainActivity : Activity() {
 
         // Rappel : les données personnelles ne sont pas un cache.
         val mine = row().apply {
-            background = rounded(accentSurface, 16)
+            background = rounded(accentSurface, 18)
             setPadding(dp(12), dp(10), dp(6), dp(10))
             isFocusable = true
             setOnClickListener { openSettings(SettingsPage.DATA) }
@@ -5842,7 +5842,7 @@ class MainActivity : Activity() {
         var config = library.ai
         fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
             text = title
-            textSize = 15f
+            textSize = 16f
             setTextColor(textColor)
             isChecked = value
             minHeight = dp(48)
@@ -6067,10 +6067,10 @@ class MainActivity : Activity() {
                         FrameLayout.LayoutParams(dp(44), dp(14), Gravity.CENTER).apply { topMargin = -dp(8) })
                     addView(View(context).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                         intArrayOf(if (mode == 1) 0xFF5B3FE6.toInt() else 0xFFB77CFF.toInt(), if (mode == 1) 0xFFE8457F.toInt()
-                        else 0xFFF160B5.toInt())).apply { cornerRadius = dp(5).toFloat() } },
+                        else 0xFFF160B5.toInt())).apply { cornerRadius = dp(PILL).toFloat() } },
                         FrameLayout.LayoutParams(dp(28), dp(10), Gravity.CENTER).apply { topMargin = dp(10) })
                 }, LinearLayout.LayoutParams(dp(64), dp(48)))
-                tile.addView(label(name, 15, if (selected) accent else textColor, true).apply { setPadding(0, dp(8), 0, 0) })
+                tile.addView(label(name, 16, if (selected) accent else textColor, true).apply { setPadding(0, dp(8), 0, 0) })
                 tile.addView(label(hint, 12, muted).apply { gravity = Gravity.CENTER })
                 choices.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
             }
@@ -6095,7 +6095,7 @@ class MainActivity : Activity() {
         fun save(next: Tuning) { tuning = next; library.tuning = next }
         fun slider(title: String, help: String, value: Int, apply: (Int) -> Tuning) {
             val head = row().apply { setPadding(0, dp(12), 0, 0) }
-            head.addView(label(title, 15, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(label(title, 16, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
             val amount = label(level(value), 13, accent, true)
             head.addView(amount)
             box.addView(head)
@@ -6139,7 +6139,7 @@ class MainActivity : Activity() {
             discoveryCache = null
             tuning.copy(discovery = it)
         }
-        box.addView(label("Mémoire des J’aime", 15, textColor, true).apply { setPadding(0, dp(14), 0, 0) })
+        box.addView(label("Mémoire des J’aime", 16, textColor, true).apply { setPadding(0, dp(14), 0, 0) })
         box.addView(label("Au-delà de cette durée, un J’aime compte deux fois moins.", 12, muted))
         val memory = row().apply { setPadding(0, dp(6), 0, 0) }
         fun renderMemory() {
@@ -6154,7 +6154,7 @@ class MainActivity : Activity() {
         fun toggle(title: String, value: Boolean, apply: (Boolean) -> Tuning) {
             box.addView(android.widget.Switch(this).apply {
                 text = title
-                textSize = 15f
+                textSize = 16f
                 setTextColor(textColor)
                 isChecked = value
                 minHeight = dp(48)
@@ -6188,7 +6188,7 @@ class MainActivity : Activity() {
             else -> "${seconds / 60} min ${seconds % 60}"
         }
         val shortHead = row().apply { setPadding(0, dp(12), 0, 0) }
-        shortHead.addView(label("Durée maximale d’un Short", 15, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
+        shortHead.addView(label("Durée maximale d’un Short", 16, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
         val shortAmount = label(shortLabel(library.shortMaxSeconds), 13, accent, true)
         shortHead.addView(shortAmount)
         box.addView(shortHead)
@@ -6301,14 +6301,14 @@ class MainActivity : Activity() {
         val badge = row().apply {
             tag = PAID_BADGE
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply { setColor(0xCC0B0C12.toInt()); cornerRadius = dp(10).toFloat() }
+            background = GradientDrawable().apply { setColor(0xCC0B0C12.toInt()); cornerRadius = dp(12).toFloat() }
             setPadding(dp(if (small) 8 else 10), dp(if (small) 4 else 6), dp(if (small) 10 else 12), dp(if (small) 4 else 6))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             contentDescription = overlay.text
             // Liseré au dégradé de la marque, à la place du trait bleu de YouTube.
             addView(View(context).apply {
                 background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(accent, accentEnd)).apply {
-                    cornerRadius = dp(2).toFloat()
+                    cornerRadius = dp(PILL).toFloat()
                 }
             }, LinearLayout.LayoutParams(dp(3), dp(if (small) 14 else 18)).apply { marginEnd = dp(8) })
             addView(label(overlay.text, if (small) 12 else 14, Color.WHITE, true).apply { maxLines = 1 })
@@ -6354,7 +6354,7 @@ class MainActivity : Activity() {
     private fun playbackControls(box: LinearLayout) {
         fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
             text = title
-            textSize = 15f
+            textSize = 16f
             setTextColor(textColor)
             isChecked = value
             minHeight = dp(48)
@@ -6420,7 +6420,7 @@ class MainActivity : Activity() {
             "déplaçable. Fonctionne avec les deux lecteurs ; le lecteur direct est le plus fiable.", 12, muted)
             .apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         // Dossier des captures d’image (bouton appareil photo du lecteur et des Shorts).
-        box.addView(label("Dossier des captures", 15, textColor, true).apply { setPadding(0, dp(14), 0, dp(4)) })
+        box.addView(label("Dossier des captures", 16, textColor, true).apply { setPadding(0, dp(14), 0, dp(4)) })
         val folderChips = row()
         val current = label("", 12, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) }
         fun renderFolders() {
@@ -6486,7 +6486,7 @@ class MainActivity : Activity() {
 
     /** Sélecteur en gélules de largeur égale, la gélule active en dégradé. */
     private fun segmented(names: List<String>, selected: Int, minTouchHeight: Int = 40, choose: (Int) -> Unit) {
-        val bar = row().apply { background = rounded(surface, 26); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        val bar = row().apply { background = rounded(surface, PILL); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         names.forEachIndexed { index, name ->
             val active = index == selected
             bar.addView(label(name, 13, if (active) onAccent else textColor, true).apply {
@@ -6496,7 +6496,7 @@ class MainActivity : Activity() {
                 minHeight = dp(minTouchHeight)
                 setPadding(dp(6), 0, dp(6), 0)
                 background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
-                    .apply { cornerRadius = dp(22).toFloat() } else ripple(Color.TRANSPARENT, 22)
+                    .apply { cornerRadius = dp(PILL).toFloat() } else ripple(Color.TRANSPARENT, PILL)
                 isFocusable = true
                 isSelected = active
                 setOnClickListener { if (!active) choose(index) }
@@ -6546,7 +6546,7 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(12), 0, dp(12), 0)
             background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
-                GradientDrawable().apply { setColor(if (set) accentSurface else surface); cornerRadius = dp(21).toFloat()
+                GradientDrawable().apply { setColor(if (set) accentSurface else surface); cornerRadius = dp(PILL).toFloat()
                     setStroke(dp(1), if (set) accent else line) }, null)
             setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.HISTORY, if (set) accent else muted, dp(16)), null, null, null)
             compoundDrawablePadding = dp(6)
@@ -6684,7 +6684,7 @@ class MainActivity : Activity() {
         val channel = YouTubeLinks.isChannelId(entry.target)
         val line = row().apply {
             setPadding(dp(4), dp(8), dp(4), dp(8))
-            background = ripple(Color.TRANSPARENT, 14)
+            background = ripple(Color.TRANSPARENT, 12)
             if (video || channel) {
                 isFocusable = true
                 setOnClickListener {
@@ -6721,10 +6721,10 @@ class MainActivity : Activity() {
             chunk.forEachIndexed { index, (count, caption) ->
                 val cell = column().apply {
                     gravity = Gravity.CENTER_HORIZONTAL
-                    background = rounded(surface, 16)
+                    background = rounded(surface, 18)
                     setPadding(dp(4), dp(10), dp(4), dp(10))
                 }
-                cell.addView(gradientText(label("$count", 21, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
+                cell.addView(gradientText(label("$count", 20, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
                 cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
                 line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) marginStart = dp(8) })
             }
@@ -6767,7 +6767,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val saved = row().apply { setPadding(dp(12), dp(10), dp(12), dp(10)); background = rounded(accentSurface, 14) }
+        val saved = row().apply { setPadding(dp(12), dp(10), dp(12), dp(10)); background = rounded(accentSurface, 12) }
         saved.addView(icon(Glyph.CHECK, accent), LinearLayout.LayoutParams(dp(18), dp(18)))
         saved.addView(label("Sauvegarde automatique : Téléchargements › DigTube › $BACKUP_NAME", 12, textColor).apply {
             setPadding(dp(10), 0, 0, 0)
@@ -6966,11 +6966,11 @@ class MainActivity : Activity() {
         // Option « toute la largeur » : la vignette déborde des marges de 16 dp de la page, angles droits.
         val wide = library.wideVideos && (from == Screen.HOME || from == Screen.SEARCH)
         val cover = MediaFrame(16f / 9f, minHeight = if (previews) dp(200) else 0, maxHeight = dp(if (wide) 420 else 360)).apply {
-            background = if (wide) android.graphics.drawable.ColorDrawable(surface) else rounded(surface, 20)
+            background = if (wide) android.graphics.drawable.ColorDrawable(surface) else rounded(surface, 18)
             clipToOutline = !wide
             isFocusable = true
             contentDescription = video.label
-            foreground = ripple(Color.TRANSPARENT, 20)
+            foreground = ripple(Color.TRANSPARENT, 18)
             setOnClickListener { openVideo() }
             pressable(this)
         }
@@ -7109,7 +7109,7 @@ class MainActivity : Activity() {
         }
         fun overlayButton(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x73000000) }
-            foreground = ripple(Color.TRANSPARENT, 22)
+            foreground = ripple(Color.TRANSPARENT, PILL)
         }
         val sound = overlayButton(Glyph.MUTED, "Activer le son de l’aperçu") { feedPreview.toggleSound(cover) }
         val captions = overlayButton(Glyph.CAPTIONS, "Activer les sous-titres de l’aperçu") {
@@ -7199,7 +7199,7 @@ class MainActivity : Activity() {
         val line = row().apply {
             gravity = Gravity.TOP
             setPadding(0, dp(6), 0, dp(6))
-            background = ripple(Color.TRANSPARENT, 16)
+            background = ripple(Color.TRANSPARENT, 18)
             isFocusable = true
             contentDescription = listOfNotNull(video.label, note).joinToString(" · ")
             setOnClickListener { onPlay() }
@@ -7207,7 +7207,7 @@ class MainActivity : Activity() {
         }
         trackChannel(line, video.channelId)
         val cover = MediaFrame(16f / 9f).apply {
-            background = rounded(surface, 14)
+            background = rounded(surface, 12)
             clipToOutline = true
         }
         cover.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
@@ -7215,7 +7215,7 @@ class MainActivity : Activity() {
         newBadge(cover, video, small = true)
         line.addView(cover, LinearLayout.LayoutParams(0, -2, .45f))
         val copy = column().apply { setPadding(dp(12), 0, 0, 0) }
-        copy.addView(label(video.label, 15, textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(video.label, 16, textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
         val meta = metadata(video, withChannel = showChannel)
         if (meta.isNotBlank()) copy.addView(label(meta, 12, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(3), 0, 0) })
         if (note != null) copy.addView(label(note, 12, accent, true).apply { setPadding(0, dp(3), 0, 0) })
@@ -7265,9 +7265,9 @@ class MainActivity : Activity() {
     /** Petite étiquette « Nouveau » en haut à gauche de la miniature. */
     private fun newBadge(cover: FrameLayout, video: Video, small: Boolean = false) {
         if (!isNew(video)) return
-        cover.addView(label("Nouveau", if (small) 11 else 13, Color.WHITE, true).apply {
+        cover.addView(label("Nouveau", if (small) 12 else 13, Color.WHITE, true).apply {
             tag = NEW_BADGE
-            background = rounded(0xcc0b0c12.toInt(), if (small) 6 else 8)
+            background = rounded(0xcc0b0c12.toInt(), 6)
             setPadding(dp(if (small) 6 else 9), dp(if (small) 1 else 3), dp(if (small) 6 else 9), dp(if (small) 1 else 3))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
@@ -7279,7 +7279,7 @@ class MainActivity : Activity() {
     private fun durationBadge(cover: FrameLayout, video: Video) {
         val seconds = video.seconds?.takeIf { it > 0 } ?: return
         val duration = label(durationLabel(seconds), 12, Color.WHITE, true).apply {
-            background = rounded(0xcc0b0c12.toInt(), 7)
+            background = rounded(0xcc0b0c12.toInt(), 6)
             setPadding(dp(6), dp(2), dp(6), dp(2))
         }
         cover.addView(duration, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
@@ -7323,7 +7323,7 @@ class MainActivity : Activity() {
     private fun frameTools(player: DirectPlayer, video: Video, top: Int, host: FrameLayout = player.view,
                            covered: () -> Boolean = { false }): (Boolean) -> Unit {
         val bar = row().apply {
-            background = rounded(0x99000000.toInt(), 26)
+            background = rounded(0x99000000.toInt(), PILL)
             setPadding(dp(4), dp(2), dp(4), dp(2))
             visibility = View.GONE
         }
@@ -7396,7 +7396,7 @@ class MainActivity : Activity() {
     private fun shortShelfHeader(parent: LinearLayout, title: String, more: (() -> Unit)? = null) {
         val head = row()
         head.addView(icon(Glyph.SHORTS, accent), LinearLayout.LayoutParams(dp(26), dp(26)))
-        head.addView(label(title, 24, textColor, true).apply { setPadding(dp(8), 0, 0, 0) },
+        head.addView(label(title, 20, textColor, true).apply { setPadding(dp(8), 0, 0, 0) },
             LinearLayout.LayoutParams(0, -2, 1f))
         if (more != null) head.addView(button("Voir tout", action = more))
         parent.addView(head)
@@ -7469,7 +7469,9 @@ class MainActivity : Activity() {
 
     internal fun shortTile(video: Video, play: () -> Unit): View {
         val tile = MediaFrame(9f / 16f).apply {
-            background = rounded(0xff30384f.toInt(), 18)
+            // Fond sombre de la palette (celui des vidéos) en clair comme en sombre : le cœur et le titre blancs
+            // restent lisibles avant l’arrivée de la miniature.
+            background = rounded(0xFF1B1B24.toInt(), 18)
             foreground = ripple(Color.TRANSPARENT, 18)
             clipToOutline = true
             isFocusable = true
@@ -7494,12 +7496,12 @@ class MainActivity : Activity() {
         tile.addView(thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         val shade = View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(android.graphics.Color.TRANSPARENT, 0xe9181b26.toInt()))
+                intArrayOf(android.graphics.Color.TRANSPARENT, 0xE90B0C12.toInt()))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         tile.addView(shade, FrameLayout.LayoutParams(-1, dp(102), Gravity.BOTTOM))
         newBadge(tile, video)
-        val title = label(video.label, 15, android.graphics.Color.WHITE, true).apply {
+        val title = label(video.label, 16, android.graphics.Color.WHITE, true).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -8045,7 +8047,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             minHeight = dp(40)
             setPadding(dp(14), 0, dp(16), 0)
-            background = ripple(surface, 20)
+            background = ripple(surface, 18)
             isFocusable = true
             setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, ink, dp(18)), null, null, null)
             compoundDrawablePadding = dp(7)
@@ -8065,11 +8067,11 @@ class MainActivity : Activity() {
     /** Effet de l’abonnement : pastille ✓, onde et confettis ; petit nuage gris au désabonnement. */
     internal fun followBurst(view: View?, followed: Boolean) {
         if (view == null) return
-        FollowEffect.play(view, followed, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)), muted)
+        FollowEffect.play(view, followed, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.sparkle)), muted)
     }
 
     internal fun likeBurst(view: View, liked: Boolean) =
-        LikeEffect.play(view, liked, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)), muted)
+        LikeEffect.play(view, liked, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.sparkle)), muted)
 
     /** Petit hochement « non » du pouce quand on écarte une vidéo, simple rebond quand on la rétablit. */
     private fun dislikeNudge(view: View, disliked: Boolean) {
@@ -8123,14 +8125,14 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
                 isFocusable = true
                 isSelected = active
-                background = ripple(Color.TRANSPARENT, 10)
+                background = ripple(Color.TRANSPARENT, 12)
                 setPadding(dp(14), dp(12), dp(14), 0)
                 setOnClickListener { if (!active) choose(index) }
             }
-            cell.addView(label(name, 15, if (active) textColor else muted, active))
+            cell.addView(label(name, 16, if (active) textColor else muted, active))
             cell.addView(View(this).apply {
                 background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd)).apply {
-                    cornerRadius = dp(2).toFloat()
+                    cornerRadius = dp(PILL).toFloat()
                 } else null
             }, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(10) })
             strip.addView(cell)
@@ -8168,7 +8170,7 @@ class MainActivity : Activity() {
         pressable(this)
         cascade(this)
         addView(FrameLayout(context).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { cornerRadius = dp(14).toFloat() }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { cornerRadius = dp(12).toFloat() }
             addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(42), dp(42)))
         addView(label(name, 13, textColor, true).apply {
@@ -8182,7 +8184,7 @@ class MainActivity : Activity() {
 
     internal fun sectionHeader(parent: LinearLayout, title: String, count: String?, more: (() -> Unit)?) {
         val head = row().apply { setPadding(0, dp(8), 0, dp(4)) }
-        head.addView(label(title, 19, textColor, true).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
+        head.addView(label(title, 18, textColor, true).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
         if (count != null) head.addView(label(count, 13, muted, true).apply { setPadding(dp(8), 0, 0, 0) })
         head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         if (more != null) head.addView(label("Tout voir", 14, accent, true).apply {
@@ -8243,7 +8245,7 @@ class MainActivity : Activity() {
                 else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }
             addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        head.addView(label(title, 19, textColor, true).apply {
+        head.addView(label(title, 18, textColor, true).apply {
             setPadding(dp(14), 0, 0, 0)
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
@@ -8251,7 +8253,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         sheet.addView(head)
         if (message.isNotBlank()) {
-            val text = label(message, 15, muted).apply { setLineSpacing(0f, 1.15f); setPadding(0, dp(12), 0, 0) }
+            val text = label(message, 16, muted).apply { setLineSpacing(0f, 1.15f); setPadding(0, dp(12), 0, 0) }
             // Long texte (ex. description) : zone défilante pour garder les boutons visibles.
             if (message.length > 500) sheet.addView(ScrollView(this).apply { addView(text) },
                 LinearLayout.LayoutParams(-1, (frame.height * .5f).toInt()))
@@ -8304,7 +8306,7 @@ class MainActivity : Activity() {
         options.forEach { (glyph, name, action) ->
             val item = row().apply {
                 minimumHeight = dp(52)
-                background = ripple(Color.TRANSPARENT, 14)
+                background = ripple(Color.TRANSPARENT, 12)
                 setPadding(dp(12), dp(4), dp(12), dp(4))
                 isFocusable = true
                 setOnClickListener { dialog.dismiss(); action() }
@@ -8347,7 +8349,7 @@ class MainActivity : Activity() {
                            action: (() -> Unit)? = null) = FrameLayout(this).apply {
         layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
-        background = ripple(android.graphics.Color.TRANSPARENT, 14)
+        background = ripple(android.graphics.Color.TRANSPARENT, 12)
         contentDescription = name
         isFocusable = true
         action?.let { run -> setOnClickListener { view -> tapped = view; run() } }
@@ -8368,7 +8370,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(6), 0, 0)
         })
         if (detail != null) {
-            val copy = label(detail, 15, muted)
+            val copy = label(detail, 16, muted)
             copy.setPadding(0, dp(4), 0, dp(8))
             parent.addView(copy)
         }
@@ -8389,9 +8391,9 @@ class MainActivity : Activity() {
             contentDescription = messages.first()
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        box.addView(FunLoader(this, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.slider)),
+        box.addView(FunLoader(this, intArrayOf(accent, accentEnd, heart, 0xFFFFC94D.toInt(), getColor(R.color.sparkle)),
             textColor, compact))
-        val caption = label(messages.first(), if (compact) 13 else 15, muted, true).apply { gravity = Gravity.CENTER }
+        val caption = label(messages.first(), if (compact) 13 else 16, muted, true).apply { gravity = Gravity.CENTER }
         box.addView(caption, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
         var step = 0
         val rotate = object : Runnable {
@@ -8415,14 +8417,14 @@ class MainActivity : Activity() {
             val tone = if (night) surface else line
             // Même gabarit qu’une vraie carte : image 16:9, puis avatar rond et deux lignes de texte.
             // Un reflet lumineux balaie toutes les formes ensemble, en diagonale.
-            card.addView(shimmer(MediaFrame(16f / 9f).apply { background = rounded(tone, 20) }), LinearLayout.LayoutParams(-1, -2))
+            card.addView(shimmer(MediaFrame(16f / 9f).apply { background = rounded(tone, 18) }), LinearLayout.LayoutParams(-1, -2))
             val meta = row().apply { gravity = Gravity.TOP; setPadding(0, dp(12), 0, 0) }
             meta.addView(shimmer(View(this).apply {
                 background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(tone) }
             }), LinearLayout.LayoutParams(dp(36), dp(36)))
             val lines = column().apply { setPadding(dp(12), dp(2), dp(40), 0) }
-            lines.addView(shimmer(View(this).apply { background = rounded(tone, 7) }), LinearLayout.LayoutParams(-1, dp(14)))
-            lines.addView(shimmer(View(this).apply { background = rounded(tone, 7) }),
+            lines.addView(shimmer(View(this).apply { background = rounded(tone, PILL) }), LinearLayout.LayoutParams(-1, dp(14)))
+            lines.addView(shimmer(View(this).apply { background = rounded(tone, PILL) }),
                 LinearLayout.LayoutParams(dp(150), dp(12)).apply { topMargin = dp(8) })
             meta.addView(lines, LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(meta)
@@ -8446,7 +8448,7 @@ class MainActivity : Activity() {
             }
             setPadding(dp(18), dp(10), dp(18), dp(16))
         }
-        sheet.addView(View(this).apply { background = rounded(line, 3) },
+        sheet.addView(View(this).apply { background = rounded(line, PILL) },
             LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(12) })
         val head = row()
         head.addView(FrameLayout(this).apply {
@@ -8454,7 +8456,7 @@ class MainActivity : Activity() {
             addView(icon(Glyph.SPARK, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(40), dp(40)))
         val titles = column().apply { setPadding(dp(12), 0, 0, 0) }
-        titles.addView(label(title, 19, textColor, true))
+        titles.addView(label(title, 18, textColor, true))
         subtitle?.let { titles.addView(label(it, 13, muted)) }
         head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(iconButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() })
@@ -8469,17 +8471,17 @@ class MainActivity : Activity() {
                 val active = item == selected
                 list.addView(row().apply {
                     setPadding(dp(10), dp(10), dp(14), dp(10))
-                    background = ripple(if (active) accentSurface else Color.TRANSPARENT, 16)
+                    background = ripple(if (active) accentSurface else Color.TRANSPARENT, 18)
                     isFocusable = true
                     contentDescription = item
                     val initial = item.substringAfterLast('/').firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '•'
-                    addView(label(initial.toString(), 15, if (active) Color.WHITE else accent, true).apply {
+                    addView(label(initial.toString(), 16, if (active) Color.WHITE else accent, true).apply {
                         gravity = Gravity.CENTER
                         background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd))
                             .apply { shape = GradientDrawable.OVAL } else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
                     }, LinearLayout.LayoutParams(dp(36), dp(36)))
                     val names = column().apply { setPadding(dp(12), 0, dp(8), 0) }
-                    names.addView(label(item.substringAfterLast('/'), 15, if (active) accent else textColor, true).apply {
+                    names.addView(label(item.substringAfterLast('/'), 16, if (active) accent else textColor, true).apply {
                         maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
                     if ('/' in item) names.addView(label(item.substringBeforeLast('/'), 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
                     else if (active) names.addView(label("Modèle actuel", 12, accent))
@@ -8536,7 +8538,7 @@ class MainActivity : Activity() {
             }
         }.apply {
             text = value
-            textSize = 14.5f
+            textSize = 14f
             isAllCaps = false
             letterSpacing = 0f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -8552,9 +8554,9 @@ class MainActivity : Activity() {
             val ink = if (primary) onAccent else textColor
             setTextColor(ink)
             val base = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(accent, accentEnd))
-                .apply { cornerRadius = dp(23).toFloat() } else rounded(surface, 23)
+                .apply { cornerRadius = dp(PILL).toFloat() } else rounded(surface, PILL)
             background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x33ffffff), base, rounded(-1, 23))
+                android.content.res.ColorStateList.valueOf(0x33ffffff), base, rounded(-1, PILL))
             if (glyph != null) {
                 setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, ink, dp(18)), null, null, null)
                 compoundDrawablePadding = dp(8)

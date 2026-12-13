@@ -11,7 +11,9 @@
     <color name="accent_surface">#291D45</color>
     <color name="heart">#FF5C9A</color>
     <color name="line">#2A2936</color>
-    <color name="slider">#93C5FD</color>
+    <color name="slider">#B77CFF</color>
+    <!-- Couleur festive des effets (confettis, étincelles), hors interface. -->
+    <color name="sparkle">#93C5FD</color>
     <color name="glow_top">#7A2BD1</color>
     <color name="glow_bottom">#9B1F5E</color>
     <bool name="light_bars">false</bool>
