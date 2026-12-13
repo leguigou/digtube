@@ -371,7 +371,7 @@ internal class AiPanel(private val a: MainActivity) {
         if (details.isNotBlank()) copy.addView(a.label(details, 12, a.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
         if (reason.isNotBlank()) copy.addView(a.label("✨ $reason", 13, a.textColor).apply { setPadding(0, a.dp(4), 0, 0) })
         box.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        val followed = a.library.channels().any { it.id == channel.id }
+        val followed = a.library.isFollowed(channel.id)
         box.addView(a.button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
             if (followed) a.library.unfollow(channel.id) else a.library.follow(channel)
             a.followBurst(a.tapped, !followed)

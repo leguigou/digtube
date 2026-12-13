@@ -64,7 +64,7 @@ internal object RelatedFeed {
         } finally {
             pool.shutdownNow()
         }
-        val watched = library.watched().mapTo(HashSet()) { it.video.id }
+        val watched = library.watchedIds()
         val excluded = watched + library.dislikedIds() + library.liked().map(Video::id) + picked.map { it.video.id }
         val profile = library.recommender()
         val scores = HashMap<String, Double>()
