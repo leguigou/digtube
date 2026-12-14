@@ -497,7 +497,8 @@ class MainActivity : Activity() {
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 if (next == Screen.CHANNEL) {
-                    header.addView(iconButton(Glyph.SEARCH, "Rechercher dans la chaîne") { channelPage.openSearch() })
+                    // Loupe du haut : la page Recherche de l’appli (la recherche dans la chaîne reste dans son onglet).
+                    header.addView(iconButton(Glyph.SEARCH, "Rechercher") { show(Screen.SEARCH) })
                     header.addView(iconButton(Glyph.SHARE, "Partager la chaîne") { channelPage.share() })
                 }
             }
@@ -7030,9 +7031,23 @@ class MainActivity : Activity() {
         }.onFailure { notice(it.message?.takeIf { _ -> it is IllegalArgumentException } ?: "Ce fichier ne peut pas être importé.") }
     }
 
+    /**
+     * Lien qui sort de DigTube : une fenêtre au milieu de l’écran explique où il mène et demande confirmation
+     * avant d’ouvrir l’application YouTube ou le navigateur.
+     */
     private fun openExternal(uri: Uri) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-            .onFailure { notice("Aucune application ne peut ouvrir ce lien.") }
+        val host = uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.").removePrefix("m.")
+        val youtube = host == "youtube.com" || host == "youtu.be" || host.endsWith(".youtube.com")
+        val destination = if (youtube) "l’application YouTube (ou ton navigateur si elle n’est pas installée)" else "ton navigateur"
+        val site = host.ifBlank { uri.scheme.orEmpty() }
+        confirmSheet(Glyph.EXTERNAL, "Quitter DigTube ?",
+            "Ce lien s’ouvre en dehors de DigTube, dans $destination" + (if (site.isNotBlank()) " : $site." else ".") +
+                "\n\nLà-bas, ce que tu regardes ou aimes peut être enregistré par ce site ou ton compte, " +
+                "et plus seulement sur ton téléphone. Pour revenir, utilise le bouton retour du téléphone.",
+            "Ouvrir", cancel = "Rester", centered = true) {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                .onFailure { notice("Aucune application ne peut ouvrir ce lien.") }
+        }
     }
 
     internal fun card(list: LinearLayout, video: Video, from: Screen, reason: String? = null) {
@@ -8342,9 +8357,11 @@ class MainActivity : Activity() {
      * à la place des boîtes de dialogue Android. [confirm] null : simple message avec un bouton [cancel].
      */
     internal fun confirmSheet(glyph: Glyph, title: String, message: String, confirm: String?, cancel: String = "Annuler",
-                              danger: Boolean = false, extra: View? = null, onConfirm: () -> Unit = {}) {
+                              danger: Boolean = false, extra: View? = null, centered: Boolean = false,
+                              onConfirm: () -> Unit = {}) {
         val dialog = android.app.Dialog(this)
-        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
+        // [centered] : fenêtre au milieu de l’écran (confirmation importante) au lieu d’une feuille du bas.
+        val shell = column().apply { if (centered) setPadding(dp(24), dp(24), dp(24), dp(24)) else setPadding(dp(8), 0, dp(8), dp(12)) }
         val sheet = column().apply {
             background = rounded(card, 24)
             setPadding(dp(20), dp(20), dp(20), dp(16))
@@ -8382,11 +8399,24 @@ class MainActivity : Activity() {
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             setLayout(-1, -2)
-            setGravity(Gravity.BOTTOM)
+            setGravity(if (centered) Gravity.CENTER else Gravity.BOTTOM)
             if (extra != null) setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         }
-        sheetMotion(dialog, shell)
+        if (centered) {
+            dialog.window?.apply {
+                addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(.55f)
+            }
+            // Apparition : léger zoom et fondu (pas de glissement depuis le bas).
+            if (!motionOff()) {
+                sheet.alpha = 0f
+                sheet.scaleX = .92f
+                sheet.scaleY = .92f
+                sheet.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.2f)).start()
+            }
+        } else sheetMotion(dialog, shell)
         extra?.requestFocus()
     }
 

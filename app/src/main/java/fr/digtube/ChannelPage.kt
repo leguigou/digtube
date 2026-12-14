@@ -89,23 +89,6 @@ internal class ChannelPage(private val a: MainActivity) {
 
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
 
-    /** Loupe de l’en-tête : ouvre l’onglet Recherche de la chaîne, champ prêt à écrire. */
-    fun openSearch() {
-        select(TABS.lastIndex)
-        content?.post {
-            val field = findInput(content) ?: return@post
-            field.requestFocus()
-            (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
-                ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    private fun findInput(view: View?): android.widget.EditText? = when (view) {
-        is android.widget.EditText -> view
-        is android.view.ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findInput(view.getChildAt(it)) }
-        else -> null
-    }
-
     fun render(body: LinearLayout) {
         // Un nouvel affichage abandonne les chargements en cours : ils seront relancés.
         loading.clear()
