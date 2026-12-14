@@ -213,7 +213,7 @@ class Library(context: Context) {
 
     /** Historique de visionnage, le plus récent d’abord. Les anciens compteurs restent lisibles. */
     fun watched(): List<Watched> = memo("watched", "watched") { raw ->
-        parse(raw).map {
+        timed("history_read") { parse(raw) }.map {
             val playback = it.optJSONObject("playback")
             Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")),
                 it.optInt("count", 1), playback?.optDouble("engagement", 0.0) ?: 0.0,
@@ -224,7 +224,9 @@ class Library(context: Context) {
     /** Identifiants de l’historique (pour « déjà vue », « Nouveau »…), gardés en mémoire comme [watched]. */
     fun watchedIds(): Set<String> = memo("watched", "watchedIds") { _ -> watched().mapTo(HashSet()) { it.video.id } }
 
-    fun recordWatch(video: Video, short: Boolean): Int? {
+    fun recordWatch(video: Video, short: Boolean): Int? = timed("history_add") { recordWatchNow(video, short) }
+
+    private fun recordWatchNow(video: Video, short: Boolean): Int? {
         if (!YouTubeLinks.isVideoId(video.id)) return null
         val now = System.currentTimeMillis()
         val entries = objects("watched")
@@ -246,7 +248,10 @@ class Library(context: Context) {
         return count
     }
 
-    internal fun recordPlayback(id: String, count: Int, result: PlaybackResult) {
+    internal fun recordPlayback(id: String, count: Int, result: PlaybackResult) =
+        timed("history_playback") { recordPlaybackNow(id, count, result) }
+
+    private fun recordPlaybackNow(id: String, count: Int, result: PlaybackResult) {
         if (result.duration <= 0) return
         val entries = objects("watched")
         val entry = entries.firstOrNull { it.optString("id") == id && it.optInt("count") == count } ?: return
@@ -271,7 +276,9 @@ class Library(context: Context) {
     }
 
     /** Complète une entrée de l’historique quand le titre et la chaîne sont connus après coup. */
-    fun enrichWatch(video: Video) {
+    fun enrichWatch(video: Video) = timed("history_enrich") { enrichWatchNow(video) }
+
+    private fun enrichWatchNow(video: Video) {
         if (video.title.isBlank()) return
         val entries = objects("watched")
         val target = entries.firstOrNull { it.optString("id") == video.id } ?: return
@@ -283,7 +290,9 @@ class Library(context: Context) {
         save("watched", entries)
     }
 
-    fun removeWatch(id: String) {
+    fun removeWatch(id: String) = timed("history_remove") { removeWatchNow(id) }
+
+    private fun removeWatchNow(id: String) {
         save("watched", objects("watched").filterNot { it.optString("id") == id })
         saveResume(id, 0)
     }
@@ -299,7 +308,9 @@ class Library(context: Context) {
         }
     }
 
-    internal fun saveResume(id: String, seconds: Int) {
+    internal fun saveResume(id: String, seconds: Int) = timed("resume_save") { saveResumeNow(id, seconds) }
+
+    private fun saveResumeNow(id: String, seconds: Int) {
         val entries = objects("resume_local")
         val old = entries.firstOrNull { it.optString("id") == id }
         if (old?.optInt("seconds") == seconds || (old == null && seconds == 0)) return
@@ -589,6 +600,47 @@ class Library(context: Context) {
     var showTimings: Boolean
         get() = prefs.getBoolean("show_timings", false)
         set(value) { prefs.edit().putBoolean("show_timings", value).apply() }
+
+    // ---------- Mesure des lectures et écritures de l’historique (réglage « Mesurer… »)
+
+    private val timings = context.getSharedPreferences("storage_timings", Context.MODE_PRIVATE)
+
+    /** Chronomètre [block] quand la mesure est activée : nombre, durée totale et maximale, part sur le fil principal. */
+    private inline fun <T> timed(operation: String, block: () -> T): T {
+        if (!showTimings) return block()
+        val started = System.nanoTime()
+        try {
+            return block()
+        } finally {
+            recordTiming(operation, (System.nanoTime() - started) / 1000)
+        }
+    }
+
+    @Synchronized private fun recordTiming(operation: String, micros: Long) {
+        val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        val max = maxOf(micros, timings.getLong("$operation.max", 0))
+        timings.edit()
+            .putInt("$operation.count", timings.getInt("$operation.count", 0) + 1)
+            .putLong("$operation.total", timings.getLong("$operation.total", 0) + micros)
+            .putLong("$operation.max", max)
+            .putInt("$operation.main", timings.getInt("$operation.main", 0) + if (main) 1 else 0)
+            .apply()
+        if (micros >= 1000) android.util.Log.d("DigTubeTiming", "$operation : ${micros / 1000.0} ms${if (main) " (fil principal)" else ""}")
+    }
+
+    /** Mesures enregistrées, par opération (dans l’ordre de [StorageTiming.OPERATIONS]). */
+    internal fun storageTimings(): List<StorageTiming> = StorageTiming.OPERATIONS.mapNotNull { (key, name) ->
+        val count = timings.getInt("$key.count", 0).takeIf { it > 0 } ?: return@mapNotNull null
+        StorageTiming(name, count, timings.getLong("$key.total", 0), timings.getLong("$key.max", 0), timings.getInt("$key.main", 0))
+    }
+
+    fun clearStorageTimings() = timings.edit().clear().apply()
+
+    /** Historique enregistré : nombre de vidéos et taille du texte (octets). */
+    fun historySize(): Pair<Int, Int> {
+        val raw = prefs.getString("watched", null).orEmpty()
+        return watched().size to raw.toByteArray(Charsets.UTF_8).size
+    }
     var wideVideos: Boolean
         get() = prefs.getBoolean("wide_videos", false)
         set(value) { prefs.edit().putBoolean("wide_videos", value).apply() }
@@ -1337,5 +1389,21 @@ fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
         return connection.inputStream.use(read)
     } finally {
         connection.disconnect()
+    }
+}
+
+/** Mesure d’une opération de stockage : [count] fois, durée totale et maximale en microsecondes. */
+internal data class StorageTiming(val name: String, val count: Int, val totalMicros: Long, val maxMicros: Long, val onMain: Int) {
+    val averageMs get() = totalMicros / 1000.0 / count
+    val maxMs get() = maxMicros / 1000.0
+
+    companion object {
+        val OPERATIONS = listOf(
+            "history_read" to "Relecture de l’historique",
+            "history_add" to "Ajout à l’historique",
+            "history_playback" to "Suivi de lecture",
+            "history_enrich" to "Complément d’une entrée",
+            "history_remove" to "Suppression d’une entrée",
+            "resume_save" to "Position de reprise")
     }
 }

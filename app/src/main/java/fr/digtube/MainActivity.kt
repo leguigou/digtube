@@ -3282,6 +3282,50 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
+    /** Résultats de la mesure du stockage : taille de l’historique puis, par opération, nombre, moyenne et maximum. */
+    private fun storageTimingsBox(parent: LinearLayout) {
+        val box = column().apply {
+            background = rounded(surface, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(label("Mesures de l’historique", 16, textColor, true))
+        val status = label("Calcul…", 13, muted).apply { setPadding(0, dp(4), 0, 0) }
+        box.addView(status)
+        val lines = column()
+        box.addView(lines)
+        fun format(ms: Double) = if (ms < 10) String.format(Locale.FRENCH, "%.1f ms", ms) else "${ms.roundToInt()} ms"
+        var show: (Pair<Int, Int>, List<StorageTiming>) -> Unit = { _, _ -> }
+        fun fill() {
+            worker.execute {
+                val size = library.historySize()
+                val stats = library.storageTimings()
+                runOnUiThread { if (!isDestroyed && box.isAttachedToWindow) show(size, stats) }
+            }
+        }
+        show = { size, stats ->
+            lines.removeAllViews()
+            status.text = "${size.first} vidéos dans l’historique · ${(size.second + 512) / 1024} Ko"
+            if (stats.isEmpty()) {
+                lines.addView(label("Aucune mesure pour l’instant : regarde quelques vidéos puis reviens ici.", 13, muted)
+                    .apply { setPadding(0, dp(8), 0, 0) })
+            } else {
+                stats.forEach { stat ->
+                    lines.addView(label(stat.name, 14, textColor, true).apply { setPadding(0, dp(10), 0, 0) })
+                    val onScreen = if (stat.onMain > 0) " · ${stat.onMain} pendant l’affichage" else ""
+                    lines.addView(label("${stat.count} fois · moyenne ${format(stat.averageMs)} · max ${format(stat.maxMs)}$onScreen",
+                        13, muted))
+                }
+                lines.addView(label("« Pendant l’affichage » : opérations faites par la partie de l’appli qui dessine l’écran ; " +
+                    "longues, elles peuvent le figer un instant. Chaque opération de plus de 1 ms est aussi notée dans " +
+                    "adb logcat -s DigTubeTiming.", 12, muted).apply { setPadding(0, dp(10), 0, 0) })
+                lines.addView(button("Remettre à zéro", glyph = Glyph.REFRESH) { library.clearStorageTimings(); fill() },
+                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+            }
+        }
+        box.post { fill() }
+        parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(6) })
+    }
+
     /** Saut à [seconds] dans la vidéo de l’écran Lecture (lecteur direct ou lecteur YouTube), lecture relancée. */
     private fun seekWatch(seconds: Double) {
         if (screen != Screen.WATCH) return
@@ -6277,9 +6321,11 @@ class MainActivity : Activity() {
             "le réglage d’animations du téléphone.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         toggle("Mesurer l’affichage des écrans", library.showTimings) { library.showTimings = it; tuning }
         box.addView(label("Après chaque changement d’écran, une bulle indique le temps de construction de la page et le " +
-            "temps jusqu’à son affichage. Pratique pour comparer avant et après une mise à jour.", 12, muted).apply {
+            "temps jusqu’à son affichage. Mesure aussi les lectures et écritures de l’historique (résultats ci-dessous). " +
+            "Pratique pour comparer avant et après une mise à jour.", 12, muted).apply {
             setPadding(dp(4), 0, dp(4), dp(4))
         })
+        if (library.showTimings) storageTimingsBox(box)
         // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
         fun shortLabel(seconds: Int) = when {
             seconds == 0 -> "Désactivé"
