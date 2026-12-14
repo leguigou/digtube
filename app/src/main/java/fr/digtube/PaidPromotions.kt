@@ -36,9 +36,9 @@ internal object PaidPromotions {
         if (start < 0) return null
         val json = balanced(body, start) ?: return null
         val overlay = runCatching { JSONObject(json) }.getOrNull() ?: return null
-        val text = text(overlay)?.trim().orEmpty().ifBlank { DEFAULT_TEXT }
+        // Toujours en français : YouTube peut renvoyer « Includes paid promotion » selon la langue de sa réponse.
         val duration = long(overlay, "durationMs") ?: 10_000L
-        return id to PaidOverlay(text, duration.coerceIn(3_000L, 30_000L))
+        return id to PaidOverlay(DEFAULT_TEXT, duration.coerceIn(3_000L, 30_000L))
     }
 
     /** Objet JSON complet qui commence à [start] (accolades équilibrées, chaînes et échappements respectés). */
@@ -63,24 +63,6 @@ internal object PaidPromotions {
             }
         }
         return null
-    }
-
-    /** Premier texte affichable : `text` sous forme `runs`, `simpleText` ou `content`. */
-    private fun text(node: Any?): String? = when (node) {
-        is JSONObject -> {
-            node.opt("text")?.let(::readable)?.takeIf { it.isNotBlank() }
-                ?: node.keys().asSequence().filter { it != "text" }.firstNotNullOfOrNull { text(node.opt(it)) }
-        }
-        is JSONArray -> (0 until node.length()).firstNotNullOfOrNull { text(node.opt(it)) }
-        else -> null
-    }
-
-    private fun readable(value: Any): String? = when (value) {
-        is String -> value
-        is JSONObject -> value.optString("simpleText").ifBlank { value.optString("content") }.ifBlank {
-            value.optJSONArray("runs")?.let { runs -> (0 until runs.length()).joinToString("") { runs.optJSONObject(it)?.optString("text").orEmpty() } }.orEmpty()
-        }
-        else -> null
     }
 
     private fun long(node: Any?, name: String): Long? = when (node) {

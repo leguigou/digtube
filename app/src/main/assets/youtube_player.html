@@ -116,6 +116,12 @@
       lastSeek = now;
       player.seekTo(requestedTime, true);
     };
+    window.digtubeSeekTo = function (seconds) {
+      if (preview || !player || typeof player.seekTo !== "function") return false;
+      player.seekTo(Math.max(0, seconds), true);
+      if (typeof player.playVideo === "function") player.playVideo();
+      return true;
+    };
     window.digtubePause = function () {
       if (player && typeof player.getPlayerState === "function" && player.getPlayerState() === YT.PlayerState.PLAYING) {
         player.pauseVideo();

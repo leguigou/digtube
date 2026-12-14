@@ -89,23 +89,6 @@ internal class ChannelPage(private val a: MainActivity) {
 
     fun share() = a.shareText("https://www.youtube.com/channel/${channel.id}")
 
-    /** Loupe de l’en-tête : ouvre l’onglet Recherche de la chaîne, champ prêt à écrire. */
-    fun openSearch() {
-        select(TABS.lastIndex)
-        content?.post {
-            val field = findInput(content) ?: return@post
-            field.requestFocus()
-            (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
-                ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    private fun findInput(view: View?): android.widget.EditText? = when (view) {
-        is android.widget.EditText -> view
-        is android.view.ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findInput(view.getChildAt(it)) }
-        else -> null
-    }
-
     fun render(body: LinearLayout) {
         // Un nouvel affichage abandonne les chargements en cours : ils seront relancés.
         loading.clear()
@@ -191,8 +174,13 @@ internal class ChannelPage(private val a: MainActivity) {
         actions.addView(a.followToggle(info.channel, wide = true) { renderHeader() })
         val heart = a.channelHeart(info.channel, 46).apply { background = a.ripple(a.surface, PILL) }
         actions.addView(heart, LinearLayout.LayoutParams(a.dp(46), a.dp(46)).apply { marginEnd = a.dp(6) })
-        actions.addView(a.iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube") {
-            a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}"))
+        // Menu ⋮ : ouvrir sur YouTube, masquer la chaîne partout (ou la rétablir si elle l’est déjà).
+        actions.addView(a.iconButton(Glyph.MORE, "Options de la chaîne") {
+            val hidden = a.library.hiddenChannels().any { it.id == info.channel.id }
+            a.optionSheet(info.channel.name.ifBlank { "Chaîne" }, listOf(
+                Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}")) },
+                if (hidden) Triple(Glyph.REFRESH, "Ne plus masquer la chaîne") { a.unhideChannel(info.channel); renderHeader() }
+                else Triple(Glyph.CLOSE, "Masquer la chaîne") { a.hideChannelFromPage(info.channel) }))
         }.apply { background = a.ripple(a.surface, PILL); layoutParams = LinearLayout.LayoutParams(a.dp(46), a.dp(46)) })
         box.addView(actions)
     }
