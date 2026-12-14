@@ -553,6 +553,10 @@ class Library(context: Context) {
             prefs.getBoolean("shorts_discovery_mode", false))
         set(value) { prefs.edit().putString("shorts_feed_mode", value.name).remove("shorts_discovery_mode").apply() }
 
+    /** Shorts : remplir l’écran en hauteur même pour une vidéo carrée (rognée sur les côtés). Désactivé : largeur entière. */
+    var shortsFillHeight: Boolean
+        get() = prefs.getBoolean("shorts_fill_height", false)
+        set(value) { prefs.edit().putBoolean("shorts_fill_height", value).apply() }
     /** SponsorBlock : sauter les passages sponsorisés signalés par la communauté (lecteur direct, formats longs). */
     var sponsorBlock: Boolean
         get() = prefs.getBoolean("sponsor_block", true)

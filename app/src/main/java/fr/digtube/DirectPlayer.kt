@@ -176,9 +176,13 @@ internal class DirectPlayer(
             }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !released) onEnded() }
             override fun onVideoSizeChanged(size: VideoSize) {
-                // Short vertical : plein écran rogné comme sur YouTube ; vidéo horizontale : image entière.
-                if (mode == Mode.SHORT) view.resizeMode = if (size.height >= size.width) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                if (mode == Mode.SHORT && size.width > 0 && size.height > 0) {
+                    val width = size.width * size.pixelWidthHeightRatio
+                    val viewWidth = view.width.takeIf { it > 0 } ?: a.resources.displayMetrics.widthPixels
+                    val viewHeight = view.height.takeIf { it > 0 } ?: a.resources.displayMetrics.heightPixels
+                    view.resizeMode = if (shortFillsScreen(width, size.height.toFloat(), viewWidth, viewHeight, a.library.shortsFillHeight))
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
             }
         })
     }
@@ -276,4 +280,18 @@ internal class DirectPlayer(
         onFailure(message)
     }
 
+}
+
+/**
+ * Cadrage d’un Short : plein écran rogné (comme YouTube) seulement si la vidéo est presque aussi haute que l’écran,
+ * c’est-à-dire si au moins 80 % de sa largeur reste visible. Une vidéo carrée ou horizontale occupe toute la largeur,
+ * sans zoom. [forceHeight] (réglage « Remplir l’écran en hauteur ») rogne toute vidéo carrée ou verticale.
+ */
+internal fun shortFillsScreen(videoWidth: Float, videoHeight: Float, viewWidth: Int, viewHeight: Int, forceHeight: Boolean): Boolean {
+    if (videoWidth <= 0f || videoHeight <= 0f) return true
+    if (forceHeight) return videoHeight >= videoWidth
+    if (viewWidth <= 0 || viewHeight <= 0) return videoHeight / videoWidth >= 1.6f
+    val video = videoHeight / videoWidth
+    val screen = viewHeight.toFloat() / viewWidth
+    return video >= screen || video / screen >= 0.8f
 }
