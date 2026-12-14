@@ -3302,7 +3302,7 @@ class MainActivity : Activity() {
         val lines = column()
         box.addView(lines)
         fun format(ms: Double) = if (ms < 10) String.format(Locale.FRENCH, "%.1f ms", ms) else "${ms.roundToInt()} ms"
-        var show: (Pair<Int, Int>, List<StorageTiming>) -> Unit = { _, _ -> }
+        var show: (Pair<Int, Long>, List<StorageTiming>) -> Unit = { _, _ -> }
         fun fill() {
             worker.execute {
                 val size = library.historySize()
