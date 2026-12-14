@@ -47,11 +47,29 @@ internal object Extraction {
             views = info.viewCount,
             uploadedAt = runCatching { info.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() }.getOrNull(),
             tags = info.tags.orEmpty(),
-            // Chapitres fournis par YouTube (avec leur miniature), sinon ceux écrits dans la description.
-            chapters = runCatching {
-                info.streamSegments.orEmpty().map { Chapter(it.startTimeSeconds.toDouble(), it.title.orEmpty(), it.previewUrl) }
-                    .sortedBy { it.start }
-            }.getOrDefault(emptyList()).takeIf { it.size > 1 } ?: Chapters.fromDescription(description?.content.orEmpty())))
+            chapters = chapters(info)))
+    }
+
+    /**
+     * Chapitres fournis par YouTube (avec leur miniature), sinon ceux écrits dans la description. Quand YouTube
+     * donne la même miniature à tous les chapitres, chacun reçoit l’image de son début, prise dans les planches
+     * d’aperçu de la barre de lecture.
+     */
+    fun chapters(info: StreamInfo): List<Chapter> {
+        val chapters = runCatching {
+            info.streamSegments.orEmpty().map { Chapter(it.startTimeSeconds.toDouble(), it.title.orEmpty(), it.previewUrl) }
+                .sortedBy { it.start }
+        }.getOrDefault(emptyList()).takeIf { it.size > 1 } ?: Chapters.fromDescription(info.description?.content.orEmpty())
+        if (chapters.size < 2) return chapters
+        val boards = runCatching {
+            info.previewFrames.orEmpty().map {
+                // Toutes les planches ou aucune : en retirer une décalerait les suivantes.
+                Storyboard(it.urls.orEmpty().takeIf { urls -> urls.all { url -> url.startsWith("https://") } }.orEmpty(),
+                    it.frameWidth, it.frameHeight,
+                    it.totalCount, it.durationPerFrame, it.framesPerPageX, it.framesPerPageY)
+            }
+        }.getOrDefault(emptyList())
+        return Chapters.withFrames(chapters, boards, info.duration.takeIf { it > 0 }?.toDouble())
     }
     private val streamsInFlight = ConcurrentHashMap<String, FutureTask<StreamInfo>>()
 
@@ -59,8 +77,8 @@ internal object Extraction {
         if (ready) return
         synchronized(this) {
             if (!ready) {
-                // « fr » et non « fr-FR » : YouTube ne connaît que « fr » (et « fr-CA ») ; une langue inconnue le fait
-                // répondre en anglais (descriptions traduites, « Includes paid promotion »…).
+                // Pages demandées en français : sans cela, YouTube répond en anglais (descriptions traduites
+                // automatiquement, « Includes paid promotion »…).
                 NewPipe.init(HttpDownloader, Localization("fr"), ContentCountry("FR"))
                 ready = true
             }
