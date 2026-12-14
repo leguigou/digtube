@@ -6314,11 +6314,7 @@ class MainActivity : Activity() {
         if (hidden.isNotEmpty()) box.addView(button("Chaînes masquées · ${hidden.size}", glyph = Glyph.CLOSE) {
             optionSheet("Rétablir une chaîne masquée", hidden.map { channel ->
                 Triple(Glyph.REFRESH, channel.name.ifBlank { channel.id }) {
-                    library.unhideChannel(channel.id)
-                    hiddenIds -= channel.id
-                    feedCache = null
-                    relatedCache = null
-                    notice("${channel.name} est rétablie.", short = true)
+                    unhideChannel(channel)
                     show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
                 }
             })
@@ -7689,6 +7685,24 @@ class MainActivity : Activity() {
      * Masque une chaîne partout (fil, Shorts, suggestions, posts) : ses vues affichées se désintègrent sur place.
      * La première fois, une explication est demandée ; ensuite c’est direct. [after] : suite (Short suivant…).
      */
+    /** Page d’une chaîne, menu ⋮ : masquer la chaîne puis revenir à l’écran précédent. */
+    internal fun hideChannelFromPage(channel: Channel) = askHideChannel(channel) {
+        frame.postDelayed({
+            if (isDestroyed || screen != Screen.CHANNEL) return@postDelayed
+            navigatingBack = true
+            try { goBack() } finally { navigatingBack = false }
+        }, 400)
+    }
+
+    /** Rétablit une chaîne masquée : elle peut de nouveau apparaître dans le fil, les Shorts et les suggestions. */
+    internal fun unhideChannel(channel: Channel) {
+        library.unhideChannel(channel.id)
+        hiddenIds -= channel.id
+        feedCache = null
+        relatedCache = null
+        notice("${channel.name.ifBlank { "La chaîne" }} est rétablie.", short = true)
+    }
+
     private fun askHideChannel(channel: Channel, after: () -> Unit = {}) {
         fun hide() {
             library.hideChannel(channel)

@@ -191,8 +191,13 @@ internal class ChannelPage(private val a: MainActivity) {
         actions.addView(a.followToggle(info.channel, wide = true) { renderHeader() })
         val heart = a.channelHeart(info.channel, 46).apply { background = a.ripple(a.surface, PILL) }
         actions.addView(heart, LinearLayout.LayoutParams(a.dp(46), a.dp(46)).apply { marginEnd = a.dp(6) })
-        actions.addView(a.iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube") {
-            a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}"))
+        // Menu ⋮ : ouvrir sur YouTube, masquer la chaîne partout (ou la rétablir si elle l’est déjà).
+        actions.addView(a.iconButton(Glyph.MORE, "Options de la chaîne") {
+            val hidden = a.library.hiddenChannels().any { it.id == info.channel.id }
+            a.optionSheet(info.channel.name.ifBlank { "Chaîne" }, listOf(
+                Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}")) },
+                if (hidden) Triple(Glyph.REFRESH, "Ne plus masquer la chaîne") { a.unhideChannel(info.channel); renderHeader() }
+                else Triple(Glyph.CLOSE, "Masquer la chaîne") { a.hideChannelFromPage(info.channel) }))
         }.apply { background = a.ripple(a.surface, PILL); layoutParams = LinearLayout.LayoutParams(a.dp(46), a.dp(46)) })
         box.addView(actions)
     }
