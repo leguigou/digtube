@@ -4867,15 +4867,16 @@ class MainActivity : Activity() {
                         resolver.delete(output, null, null)
                         throw failure
                     }
+                    output
                 } finally {
                     connection.disconnect()
                 }
             }
             // Aperçu réduit pour la bannière, relu depuis le fichier enregistré.
             val uri = saved.getOrNull()
-            val preview = uri?.let { saved ->
+            val preview = uri?.let { file ->
                 runCatching {
-                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, saved)) { decoder, info, _ ->
+                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, file)) { decoder, info, _ ->
                         val height = dp(56)
                         decoder.setTargetSize(maxOf(1, info.size.width * height / maxOf(1, info.size.height)), height)
                         decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
