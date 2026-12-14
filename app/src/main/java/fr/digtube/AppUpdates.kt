@@ -136,6 +136,25 @@ internal class AppUpdates(private val context: Context) {
         }
     }
 
+    /**
+     * Ménage du dossier des mises à jour : garde seulement l’APK téléchargé d’une version plus récente que celle
+     * installée. Les APK déjà installés et les téléchargements interrompus (plus d’une heure) sont supprimés.
+     * Rend les octets libérés.
+     */
+    fun cleanUp(): Long {
+        val staged = stagedUpdate()?.takeIf { it.versionCode > installed.longVersionCode }
+        if (staged == null) preferences.edit().remove("staged").apply()
+        val keep = staged?.let(::fileFor)
+        var freed = 0L
+        // Un fichier touché dans l’heure peut être un téléchargement en cours : il est laissé.
+        val recent = System.currentTimeMillis() - 60 * 60_000L
+        cache.listFiles().orEmpty().filter { it.isFile && it != keep && it.lastModified() < recent }.forEach { file ->
+            val length = file.length()
+            if (file.delete()) freed += length
+        }
+        return freed
+    }
+
     private fun stagedUpdate(): AvailableUpdate? = preferences.getString("staged", null)?.let {
         runCatching { parseManifest(it) }.getOrNull()
     }
