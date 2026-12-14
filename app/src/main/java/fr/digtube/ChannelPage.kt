@@ -499,10 +499,14 @@ internal class ChannelPage(private val a: MainActivity) {
         })
         stats.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
         // Enregistrer l’image affichée (celle du carrousel visible à l’écran), à côté de Partager.
-        if (gallery != null) stats.addView(a.iconButton(Glyph.SAVE, "Enregistrer l’image affichée") {
-            val index = currentPage(gallery)
-            a.downloadImage(post.images[index], imageName(index))
-        })
+        if (gallery != null) {
+            lateinit var save: View
+            save = a.iconButton(Glyph.SAVE, "Enregistrer l’image affichée") {
+                val index = currentPage(gallery)
+                a.downloadImage(post.images[index], imageName(index), save, shownImage(gallery, index))
+            }
+            stats.addView(save)
+        }
         stats.addView(a.iconButton(Glyph.SHARE, "Partager le post") { a.shareText(link) })
         card.addView(stats)
         box.addView(card)
@@ -510,6 +514,17 @@ internal class ChannelPage(private val a: MainActivity) {
     }
 
     /** Image la plus centrée dans le carrousel : celle que tu regardes. */
+    /** Image de la page [index] du carrousel (pour l’effet d’enregistrement). */
+    private fun shownImage(gallery: View, index: Int): android.widget.ImageView? {
+        val page = ((gallery as? android.view.ViewGroup)?.getChildAt(0) as? android.view.ViewGroup)?.getChildAt(index) ?: return null
+        fun find(view: View): android.widget.ImageView? = when (view) {
+            is android.widget.ImageView -> view.takeIf { it.drawable != null }
+            is android.view.ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { find(view.getChildAt(it)) }
+            else -> null
+        }
+        return find(page)
+    }
+
     private fun currentPage(gallery: View): Int {
         val strip = (gallery as? android.view.ViewGroup)?.getChildAt(0) as? android.view.ViewGroup ?: return 0
         if (strip.childCount == 0) return 0
@@ -666,9 +681,8 @@ internal class ChannelPage(private val a: MainActivity) {
             gallery.setOnScrollChangeListener { _, _, _, _, _ -> counter.text = "${currentPage(gallery) + 1}/${images.size}" }
         }
         root.addView(roundButton(Glyph.SAVE, "Enregistrer l’image affichée") {
-            a.pop(it)
             val shown = currentPage(gallery)
-            a.downloadImage(images[shown], imageName(shown))
+            a.downloadImage(images[shown], imageName(shown), it, shownImage(gallery, shown), Color.WHITE)
         }, FrameLayout.LayoutParams(a.dp(48), a.dp(48), Gravity.TOP or Gravity.END).apply { setMargins(0, a.dp(8), a.dp(12), 0) })
         // Fermer : bouton rond de la même taille et à la même hauteur que « Enregistrer » (en haut à droite).
         root.addView(roundButton(Glyph.CLOSE, "Fermer") { dialog.dismiss() },

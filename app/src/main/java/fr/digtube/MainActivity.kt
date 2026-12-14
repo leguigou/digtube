@@ -43,6 +43,7 @@ class MainActivity : Activity() {
         const val BLOCK_SHORTS_THEN_POST = 2
         const val SPONSOR_PILL = "digtube_sponsor_pill"
         const val PAID_BADGE = "digtube_paid_badge"
+        const val CAPTURE_BANNER = "digtube_capture_banner"
         private const val FEED_PAGE = 20
         private const val HOME_SHORT_GRID_SIZE = 4
         private const val HOME_SHORT_CAROUSEL_SIZE = 15
@@ -4817,10 +4818,17 @@ class MainActivity : Activity() {
     }
 
     /** Télécharge une image (ex. photo d’un post) dans Images/DigTube, dans son format d’origine. */
-    internal fun downloadImage(url: String, name: String) {
-        notice("Téléchargement…", short = true)
+    /**
+     * Enregistre l’image [url] dans Images/DigTube. [button] (disquette touchée) : effet au toucher, coche à la fin.
+     * [source] : image affichée, qui file vers la bannière de confirmation (miniature, Voir, Partager).
+     * [ink] : couleur de l’icône du bouton (pour la coche).
+     */
+    internal fun downloadImage(url: String, name: String, button: View? = null, source: ImageView? = null, ink: Int = textColor) {
+        val palette = intArrayOf(accent, accentEnd, getColor(R.color.sparkle))
+        if (button != null) SaveEffect.press(button, palette) else notice("Téléchargement…", short = true)
         val resolver = contentResolver
         images.execute {
+            var mimeType = "image/jpeg"
             val saved = runCatching {
                 val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 connection.connectTimeout = 8_000
@@ -4828,6 +4836,7 @@ class MainActivity : Activity() {
                 try {
                     check(connection.responseCode in 200..299)
                     val mime = connection.contentType?.substringBefore(';')?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                    mimeType = mime
                     val extension = when (mime) { "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"; else -> "jpg" }
                     val values = android.content.ContentValues().apply {
                         put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "$name.$extension")
@@ -4858,12 +4867,40 @@ class MainActivity : Activity() {
                         resolver.delete(output, null, null)
                         throw failure
                     }
+                    output
                 } finally {
                     connection.disconnect()
                 }
             }
+            // Aperçu réduit pour la bannière, relu depuis le fichier enregistré.
+            val uri = saved.getOrNull()
+            val preview = uri?.let { file ->
+                runCatching {
+                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, file)) { decoder, info, _ ->
+                        val height = dp(56)
+                        decoder.setTargetSize(maxOf(1, info.size.width * height / maxOf(1, info.size.height)), height)
+                        decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                }.getOrNull()
+            }
             runOnUiThread {
-                if (!isDestroyed) notice(if (saved.isSuccess) "Image enregistrée dans Images/DigTube." else "L’image n’a pas pu être téléchargée.")
+                if (isDestroyed) return@runOnUiThread
+                if (uri == null) {
+                    button?.let(SaveEffect::failed)
+                    notice("L’image n’a pas pu être téléchargée.")
+                    return@runOnUiThread
+                }
+                button?.let { SaveEffect.saved(it, ink, palette) }
+                if (preview == null) { notice("Image enregistrée dans Images/DigTube."); return@runOnUiThread }
+                val root = button?.takeIf { it.isAttachedToWindow }?.rootView?.findViewById<FrameLayout>(android.R.id.content)
+                    ?: findViewById(android.R.id.content) ?: return@runOnUiThread
+                fun banner() = captureBanner(preview, uri, "Image enregistrée", "Images/DigTube", mimeType, root)
+                // L’image affichée file vers l’emplacement de la miniature dans la bannière, puis la bannière monte.
+                if (source != null && root.height > 0) {
+                    val height = dp(56).toFloat()
+                    val width = minOf(preview.width, dp(100)).toFloat()
+                    SaveEffect.fly(source, root, dp(20).toFloat(), root.height - dp(32) - height, width, height) { banner() }
+                } else banner()
             }
         }
     }
@@ -4882,9 +4919,13 @@ class MainActivity : Activity() {
      * Bannière en bas de l’écran après une capture : miniature de l’image, message, boutons Voir et Partager.
      * Elle disparaît seule après 5 s ou d’un glissement.
      */
-    private fun captureBanner(preview: android.graphics.Bitmap, uri: Uri) {
-        val root = findViewById<FrameLayout>(android.R.id.content) ?: return
+    private fun captureBanner(preview: android.graphics.Bitmap, uri: Uri, title: String = "Capture enregistrée",
+                              folder: String = captureFolderName(), mime: String = "image/png",
+                              host: FrameLayout? = null) {
+        val root = host ?: findViewById<FrameLayout>(android.R.id.content) ?: return
+        root.findViewWithTag<View>(CAPTURE_BANNER)?.let(root::removeView)
         val banner = row().apply {
+            tag = CAPTURE_BANNER
             gravity = Gravity.CENTER_VERTICAL
             background = rounded(if (night) 0xF0202028.toInt() else 0xF0FFFFFF.toInt(), 18)
             elevation = dp(10).toFloat()
@@ -4896,16 +4937,16 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = rounded(surface, 12)
             clipToOutline = true
-            contentDescription = "Aperçu de la capture"
+            contentDescription = "Aperçu de l’image enregistrée"
         }, LinearLayout.LayoutParams(minOf(preview.width, dp(100)), dp(56)))
         val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
-        copy.addView(label("Capture enregistrée", 14, textColor, true))
-        copy.addView(label(captureFolderName(), 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
+        copy.addView(label(title, 14, textColor, true))
+        copy.addView(label(folder, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
         banner.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         fun dismiss() {
             banner.animate().translationY(dp(120).toFloat()).alpha(0f).setDuration(200).withEndAction { root.removeView(banner) }.start()
         }
-        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/png").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         // Boutons ronds à icône : Voir (image) et Partager.
         fun round(glyph: Glyph, description: String, action: () -> Unit) = FrameLayout(this).apply {
             background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
@@ -4920,9 +4961,9 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(8) })
         banner.addView(round(Glyph.SHARE, "Partager la capture") {
             dismiss()
-            val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)
+            val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            runCatching { startActivity(Intent.createChooser(send, "Partager la capture")) }
+            runCatching { startActivity(Intent.createChooser(send, "Partager l’image")) }
         }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(4) })
         // Glisser vers le bas pour fermer.
         var downY = 0f
