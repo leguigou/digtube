@@ -6508,6 +6508,12 @@ class MainActivity : Activity() {
                 "permet de les revoir. Seul un fragment anonymisé de l’identifiant de la vidéo est envoyé. Une vidéo que personne " +
                 "n’a encore signalée n’a aucun passage marqué.", 12, muted).apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
         }
+        box.addView(switch("Shorts : remplir l’écran en hauteur", library.shortsFillHeight) {
+            library.shortsFillHeight = it
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        box.addView(label("Désactivé (conseillé) : un Short carré ou horizontal prend toute la largeur, sans zoom ; seuls " +
+            "les Shorts presque aussi hauts que l’écran le remplissent. Activé : tout Short carré ou vertical remplit la hauteur, " +
+            "quitte à couper les côtés.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         box.addView(switch("Picture-in-picture en quittant l’appli", library.pictureInPicture) {
             library.pictureInPicture = it
             updatePictureInPicture()
