@@ -629,7 +629,7 @@ class Library(context: Context) {
     }
 
     /** Mesures enregistrées, par opération (dans l’ordre de [StorageTiming.OPERATIONS]). */
-    fun storageTimings(): List<StorageTiming> = StorageTiming.OPERATIONS.mapNotNull { (key, name) ->
+    internal fun storageTimings(): List<StorageTiming> = StorageTiming.OPERATIONS.mapNotNull { (key, name) ->
         val count = timings.getInt("$key.count", 0).takeIf { it > 0 } ?: return@mapNotNull null
         StorageTiming(name, count, timings.getLong("$key.total", 0), timings.getLong("$key.max", 0), timings.getInt("$key.main", 0))
     }
