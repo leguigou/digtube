@@ -304,6 +304,13 @@ class MainActivity : Activity() {
         installCrashRecorder()
         library = Library(this)
         applyAnimationChoice()
+        // Ménage des caches (une fois par jour au plus), 20 s après le démarrage pour ne pas gêner le premier affichage.
+        android.os.Handler(mainLooper).postDelayed({
+            if (!isDestroyed) worker.execute {
+                runCatching { CacheCleanup.run(applicationContext, runCatching { AppUpdates(applicationContext) }.getOrNull(),
+                    channelPosts, imageStore) }
+            }
+        }, 20_000)
         connection.start()
         startFeedRotation()
         AndroidIdentity.packageName = packageName

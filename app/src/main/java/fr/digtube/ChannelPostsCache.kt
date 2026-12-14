@@ -73,6 +73,19 @@ internal class ChannelPostsCache(
 
     fun size(): Long = Space.size(directory)
 
+    /** Supprime les posts gardés depuis plus de [maxAgeMs] (non relus depuis) : ils seraient de toute façon rechargés. */
+    @Synchronized
+    fun prune(maxAgeMs: Long): Long {
+        val expired = CacheCleanup.expired(directory, now(), maxAgeMs)
+        var freed = 0L
+        expired.forEach { file ->
+            val length = file.length()
+            if (file.delete()) freed += length
+            memory.remove(file.nameWithoutExtension)
+        }
+        return freed
+    }
+
     private fun file(id: String) = AtomicFile(File(directory, "$id.json"))
 
     private fun persist(id: String, entry: Entry) {
