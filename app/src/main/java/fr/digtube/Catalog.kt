@@ -140,10 +140,59 @@ object YouTubeLinks {
 class Library(context: Context) {
     private companion object {
         /** Données dont dépend le moteur de recommandation. */
-        val RECOMMENDER_KEYS = listOf("liked", "liked_channels", "channels", "tuning", "disliked", "watched", "hidden_channels")
+        val RECOMMENDER_KEYS = listOf("liked", "liked_channels", "channels", "tuning", "disliked", "hidden_channels")
+        /** Vidéos de l’historique prises en compte par les recommandations (les plus récentes). */
+        const val RECOMMENDER_HISTORY = 1000
     }
 
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+
+    // ---------- Historique et reprise : base SQLite, gardés en mémoire (voir HistoryMemory)
+
+    private val historyDb = HistoryDatabase(appContext) { operation, block -> timed(operation) { block() } }
+    private val historyMemory = HistoryMemory(historyDb)
+    /** Chargement en arrière-plan, lancé à la fin de la construction (bloc init en bas de la classe). */
+    private val historyLoad: java.util.concurrent.Future<*>
+
+    /** Historique prêt à l’emploi : attend la fin du chargement s’il n’est pas encore terminé (rare). */
+    private val history: HistoryMemory
+        get() {
+            if (!historyLoad.isDone) runCatching { historyLoad.get() }
+            return historyMemory
+        }
+
+    private fun loadHistory() {
+        try {
+            if (!prefs.getBoolean("history_in_db", false)) {
+                // Anciennes données (texte JSON dans les préférences) : copiées une fois dans la base, puis effacées.
+                val entries = parse(prefs.getString("watched", null)).mapNotNull { HistoryEntry.fromJson(it) }
+                val started = System.currentTimeMillis()
+                val positions = parse(prefs.getString("resume_local", null)).mapIndexedNotNull { index, json ->
+                    json.optString("id").takeIf(YouTubeLinks::isVideoId)?.let { it to (json.optInt("seconds") to started - index) }
+                }.toMap()
+                timed("history_migration") { historyDb.replaceAll(entries, positions) }
+                prefs.edit().remove("watched").remove("resume_local").putBoolean("history_in_db", true).commit()
+            }
+            timed("history_load") { historyMemory.load(historyDb.readWatched(), historyDb.readResume()) }
+        } catch (failure: Exception) {
+            // Base indisponible : l’historique reste lisible depuis les anciennes données le temps de la session.
+            android.util.Log.w("DigTubeHistory", "Base de l’historique indisponible", failure)
+            if (!prefs.getBoolean("history_in_db", false)) {
+                historyMemory.load(parse(prefs.getString("watched", null)).mapNotNull { HistoryEntry.fromJson(it) }, emptyMap())
+            }
+        }
+    }
+
+    private val historyMemos = HashMap<String, Pair<Long, Any?>>()
+
+    /** Comme [memo], pour une valeur calculée à partir de l’historique : recalculée après chaque modification. */
+    @Suppress("UNCHECKED_CAST")
+    @Synchronized private fun <T> historyMemo(name: String, build: () -> T): T {
+        val revision = history.revision
+        historyMemos[name]?.takeIf { it.first == revision }?.let { return it.second as T }
+        return build().also { historyMemos[name] = revision to it }
+    }
 
     /** Apparence choisie : 0 = comme le téléphone, 1 = clair, 2 = sombre. */
     var appearance: Int
@@ -212,116 +261,42 @@ class Library(context: Context) {
     }
 
     /** Historique de visionnage, le plus récent d’abord. Les anciens compteurs restent lisibles. */
-    fun watched(): List<Watched> = memo("watched", "watched") { raw ->
-        timed("history_read") { parse(raw) }.map {
-            val playback = it.optJSONObject("playback")
-            Watched(decode(it), it.optBoolean("short"), it.optLong("at"), it.optLong("first", it.optLong("at")),
-                it.optInt("count", 1), playback?.optDouble("engagement", 0.0) ?: 0.0,
-                playback?.optDouble("quickSkips", 0.0) ?: 0.0)
-        }
-    }
+    fun watched(): List<Watched> = historyMemo("watched") { timed("history_read") { history.entries().map { it.watched } } }
 
     /** Identifiants de l’historique (pour « déjà vue », « Nouveau »…), gardés en mémoire comme [watched]. */
-    fun watchedIds(): Set<String> = memo("watched", "watchedIds") { _ -> watched().mapTo(HashSet()) { it.video.id } }
+    fun watchedIds(): Set<String> = historyMemo("watchedIds") { watched().mapTo(HashSet()) { it.video.id } }
 
     fun recordWatch(video: Video, short: Boolean): Int? = timed("history_add") { recordWatchNow(video, short) }
 
     private fun recordWatchNow(video: Video, short: Boolean): Int? {
         if (!YouTubeLinks.isVideoId(video.id)) return null
-        val now = System.currentTimeMillis()
-        val entries = objects("watched")
-        val old = entries.firstOrNull { it.optString("id") == video.id }
-        // On garde les métadonnées déjà connues si la vidéo arrive sans titre (lien collé, par exemple).
-        val known = old?.let(::decode)
-        val best = video.copy(
-            title = video.title.ifBlank { known?.title.orEmpty() },
-            channel = video.channel.ifBlank { known?.channel.orEmpty() },
-            channelId = video.channelId.ifBlank { known?.channelId.orEmpty() },
-            thumbnail = video.thumbnail.ifBlank { known?.thumbnail.orEmpty() },
-            explicitShort = short || video.explicitShort || known?.explicitShort == true)
-        val count = (old?.optInt("count", 1) ?: 0) + 1
-        val entry = encode(best).put("at", now).put("first", old?.optLong("first", now) ?: now).put("count", count)
-        old?.optJSONObject("playback")?.let { entry.put("playback", it) }
-        save("watched", (listOf(entry) + entries.filterNot { it.optString("id") == video.id }).take(1000))
+        val (old, entry) = history.record(video, short)
         // Une relecture dans la même demi-heure n’encombre pas le journal d’activité.
-        if (old == null || now - old.optLong("at") > 30 * 60_000L) note(if (best.explicitShort) "watch_short" else "watch", best.title, best.id)
-        return count
+        if (old == null || entry.at - old.at > 30 * 60_000L) note(if (entry.short) "watch_short" else "watch", entry.title, entry.id)
+        return entry.count
     }
 
     internal fun recordPlayback(id: String, count: Int, result: PlaybackResult) =
-        timed("history_playback") { recordPlaybackNow(id, count, result) }
-
-    private fun recordPlaybackNow(id: String, count: Int, result: PlaybackResult) {
-        if (result.duration <= 0) return
-        val entries = objects("watched")
-        val entry = entries.firstOrNull { it.optString("id") == id && it.optInt("count") == count } ?: return
-        val old = entry.optJSONObject("playback")
-        // Plusieurs sauvegardes de la même lecture remplacent sa contribution.
-        val prior = if (old?.optInt("count") == count) old.optJSONObject("prior")
-            else old?.let { JSONObject().put("engagement", it.optDouble("engagement", 0.0))
-                .put("quickSkips", it.optDouble("quickSkips", 0.0)) }
-        fun blend(key: String, value: Double) = prior?.let { .6 * it.optDouble(key, 0.0) + .4 * value } ?: value
-        val updated = JSONObject()
-            .put("count", count)
-            .put("prior", prior)
-            .put("engagement", blend("engagement", result.interest))
-            .put("quickSkips", blend("quickSkips", if (result.quickSkip) 1.0 else 0.0))
-            .put("seconds", result.seconds)
-            .put("duration", result.duration)
-            .put("coverage", result.coverage)
-            .put("replays", result.replays)
-        if (old?.toString() == updated.toString()) return
-        entry.put("playback", updated)
-        save("watched", entries)
-    }
+        timed("history_playback") { history.playback(id, count, result) }
 
     /** Complète une entrée de l’historique quand le titre et la chaîne sont connus après coup. */
-    fun enrichWatch(video: Video) = timed("history_enrich") { enrichWatchNow(video) }
+    fun enrichWatch(video: Video) = timed("history_enrich") { history.enrich(video) }
 
-    private fun enrichWatchNow(video: Video) {
-        if (video.title.isBlank()) return
-        val entries = objects("watched")
-        val target = entries.firstOrNull { it.optString("id") == video.id } ?: return
-        val fields = mapOf("title" to video.title, "channel" to video.channel, "channelId" to video.channelId,
-            "thumbnail" to video.thumbnail)
-        val missing = fields.filter { (key, value) -> target.optString(key).isBlank() && value.isNotBlank() }
-        if (missing.isEmpty()) return
-        missing.forEach { (key, value) -> target.put(key, value) }
-        save("watched", entries)
-    }
-
-    fun removeWatch(id: String) = timed("history_remove") { removeWatchNow(id) }
-
-    private fun removeWatchNow(id: String) {
-        save("watched", objects("watched").filterNot { it.optString("id") == id })
-        saveResume(id, 0)
-    }
+    fun removeWatch(id: String) = timed("history_remove") { history.remove(id) }
 
     internal fun resumeVideos(): List<Pair<Video, Int>> {
-        val entries = objects("resume_local")
-        if (entries.isEmpty()) return emptyList()
-        val videos = memo("watched", "watchedById") { _ -> watched().associateBy { it.video.id } }
-        return entries.mapNotNull { entry ->
-            val seconds = entry.optInt("seconds")
-            videos[entry.optString("id")]?.takeUnless { it.short }
-                ?.takeIf { seconds >= 5 }?.let { it.video to seconds }
+        val positions = history.positions()
+        if (positions.isEmpty()) return emptyList()
+        val videos = historyMemo("watchedById") { watched().associateBy { it.video.id } }
+        return positions.mapNotNull { (id, seconds) ->
+            videos[id]?.takeUnless { it.short }?.takeIf { seconds >= 5 }?.let { it.video to seconds }
         }
     }
 
-    internal fun saveResume(id: String, seconds: Int) = timed("resume_save") { saveResumeNow(id, seconds) }
-
-    private fun saveResumeNow(id: String, seconds: Int) {
-        val entries = objects("resume_local")
-        val old = entries.firstOrNull { it.optString("id") == id }
-        if (old?.optInt("seconds") == seconds || (old == null && seconds == 0)) return
-        val remaining = entries.filterNot { it.optString("id") == id }
-        val next = if (seconds == 0) remaining
-            else listOf(JSONObject().put("id", id).put("seconds", seconds)) + remaining
-        // Ce stockage est distinct de l’historique exporté et des sauvegardes automatiques.
-        save("resume_local", next.take(20))
-    }
+    internal fun saveResume(id: String, seconds: Int) = timed("resume_save") { history.saveResume(id, seconds) }
 
     fun clearWatched() {
+        history.clear()
         prefs.edit().remove("watched").remove("resume_local").remove("impressions").remove("short_exposures").apply()
         note("clear_watched", "Historique de visionnage", "")
     }
@@ -373,7 +348,7 @@ class Library(context: Context) {
     /** Vrai tant qu’aucune donnée personnelle n’est enregistrée (première installation ou réinstallation). */
     fun isEmpty() = objects("liked").isEmpty() && objects("liked_channels").isEmpty() &&
         objects("channels").isEmpty() && objects("dismissed_channels").isEmpty() &&
-        objects("shorts").isEmpty() && objects("watched").isEmpty() && !prefs.contains("tuning")
+        objects("shorts").isEmpty() && history.size() == 0 && !prefs.contains("tuning")
 
     var restoreOffered: Boolean
         get() = prefs.getBoolean("restore_offered", false)
@@ -384,8 +359,8 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("backup_hash", value).apply() }
 
     /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
-    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "dismissed_channels", "shorts", "tuning", "watched", "disliked")
-        .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode()
+    fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "dismissed_channels", "shorts", "tuning", "disliked")
+        .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode() * 31 + history.signature()
 
     fun clearHistory() {
         prefs.edit().remove("liked").remove("liked_channels").apply()
@@ -411,10 +386,10 @@ class Library(context: Context) {
         .put("dismissedChannels", JSONArray(objects("dismissed_channels")))
         .put("savedShorts", JSONArray(objects("shorts")))
         .put("dislikedVideos", JSONArray(objects("disliked")))
-        .put("watchHistory", JSONArray(objects("watched").map { item ->
-            JSONObject(item.toString()).apply {
+        .put("watchHistory", JSONArray(history.entries().map { item ->
+            item.toJson().apply {
                 remove("playback")
-                put("watchedAt", java.time.Instant.ofEpochMilli(item.optLong("at")).toString())
+                put("watchedAt", java.time.Instant.ofEpochMilli(item.at).toString())
             }
         }))
         .put("recommendationSettings", tuning.encode())
@@ -436,11 +411,10 @@ class Library(context: Context) {
             lines += listOf("chaine", date(it.at), it.name, it.name, "https://www.youtube.com/channel/${it.id}")
                 .joinToString(";", transform = ::cell)
         }
-        objects("watched").forEach {
-            val short = it.optBoolean("short")
-            val link = if (short) "https://www.youtube.com/shorts/${it.optString("id")}" else "https://www.youtube.com/watch?v=${it.optString("id")}"
-            lines += listOf(if (short) "short vu" else "video vue", date(it.optLong("at")), it.optString("title"),
-                it.optString("channel"), link).joinToString(";", transform = ::cell)
+        history.entries().forEach {
+            val link = if (it.short) "https://www.youtube.com/shorts/${it.id}" else "https://www.youtube.com/watch?v=${it.id}"
+            lines += listOf(if (it.short) "short vu" else "video vue", date(it.at), it.title, it.channel, link)
+                .joinToString(";", transform = ::cell)
         }
         return lines.joinToString("\r\n")
     }
@@ -458,17 +432,17 @@ class Library(context: Context) {
                 .map { JSONObject(it.toString()).apply {
                     remove("likedAt")
                     remove("watchedAt")
-                    if (key == "watched") remove("playback")
                 } }
             added += extra.size
-            save(key, if (key == "watched") (current + extra).sortedByDescending { it.optLong("at") }.take(1000) else current + extra)
+            save(key, current + extra)
         }
         merge("liked", list("likedVideos"), YouTubeLinks::isVideoId)
         merge("liked_channels", list("likedChannels"), YouTubeLinks::isChannelId)
         merge("channels", list("followedChannels"), YouTubeLinks::isChannelId)
         merge("dismissed_channels", list("dismissedChannels"), YouTubeLinks::isChannelId)
         merge("shorts", list("savedShorts"), YouTubeLinks::isVideoId)
-        merge("watched", list("watchHistory"), YouTubeLinks::isVideoId)
+        // Historique : fusionné dans la base (sans le suivi de lecture de l’autre appareil).
+        added += history.merge(list("watchHistory").mapNotNull { HistoryEntry.fromJson(it, keepPlayback = false) })
         merge("disliked", list("dislikedVideos"), YouTubeLinks::isVideoId)
         data.optJSONObject("recommendationSettings")?.let { tuning = Tuning.decode(it.toString()) }
         note("import", "$added éléments", "")
@@ -518,6 +492,7 @@ class Library(context: Context) {
     private var recommenderKey: List<String?>? = null
     private var recommenderAt = 0L
     private var recommenderCache: Recommender? = null
+    private var recommenderHistory = -1L
 
     /**
      * Moteur de recommandation : reconstruit seulement si J’aime, chaînes, réglages, « Pas pour moi », historique ou
@@ -525,15 +500,18 @@ class Library(context: Context) {
      */
     @Synchronized fun recommender(): Recommender {
         val key = RECOMMENDER_KEYS.map { prefs.getString(it, null) }
+        val revision = history.revision
         val now = System.currentTimeMillis()
         val cached = recommenderCache
         val previous = recommenderKey
-        if (cached != null && previous != null && now - recommenderAt < 60_000 &&
+        if (cached != null && previous != null && now - recommenderAt < 60_000 && revision == recommenderHistory &&
             key.indices.all { key[it] === previous[it] }) return cached
+        // Les 1 000 vidéos les plus récentes, comme avant : un historique sans limite ne ralentit pas le calcul.
         return Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning,
-            disliked(), watched(), hidden = hiddenChannels().mapTo(HashSet(), Channel::id)).also {
+            disliked(), watched().take(RECOMMENDER_HISTORY), hidden = hiddenChannels().mapTo(HashSet(), Channel::id)).also {
             recommenderCache = it
             recommenderKey = key
+            recommenderHistory = revision
             recommenderAt = now
         }
     }
@@ -603,7 +581,8 @@ class Library(context: Context) {
 
     // ---------- Mesure des lectures et écritures de l’historique (réglage « Mesurer… »)
 
-    private val timings = context.getSharedPreferences("storage_timings", Context.MODE_PRIVATE)
+    // Paresseux : peut servir dès le chargement de l’historique, lancé pendant la construction.
+    private val timings by lazy { appContext.getSharedPreferences("storage_timings", Context.MODE_PRIVATE) }
 
     /** Chronomètre [block] quand la mesure est activée : nombre, durée totale et maximale, part sur le fil principal. */
     private inline fun <T> timed(operation: String, block: () -> T): T {
@@ -616,15 +595,21 @@ class Library(context: Context) {
         }
     }
 
-    @Synchronized private fun recordTiming(operation: String, micros: Long) {
+    private val timingLock = Any()
+
+    // Verrou propre (pas celui de Library) : le chargement de l’historique mesure ses étapes pendant qu’un appel
+    // du fil principal peut attendre ce chargement en tenant le verrou de Library.
+    private fun recordTiming(operation: String, micros: Long) {
         val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-        val max = maxOf(micros, timings.getLong("$operation.max", 0))
-        timings.edit()
-            .putInt("$operation.count", timings.getInt("$operation.count", 0) + 1)
-            .putLong("$operation.total", timings.getLong("$operation.total", 0) + micros)
-            .putLong("$operation.max", max)
-            .putInt("$operation.main", timings.getInt("$operation.main", 0) + if (main) 1 else 0)
-            .apply()
+        synchronized(timingLock) {
+            val max = maxOf(micros, timings.getLong("$operation.max", 0))
+            timings.edit()
+                .putInt("$operation.count", timings.getInt("$operation.count", 0) + 1)
+                .putLong("$operation.total", timings.getLong("$operation.total", 0) + micros)
+                .putLong("$operation.max", max)
+                .putInt("$operation.main", timings.getInt("$operation.main", 0) + if (main) 1 else 0)
+                .apply()
+        }
         if (micros >= 1000) android.util.Log.d("DigTubeTiming", "$operation : ${micros / 1000.0} ms${if (main) " (fil principal)" else ""}")
     }
 
@@ -636,11 +621,8 @@ class Library(context: Context) {
 
     fun clearStorageTimings() = timings.edit().clear().apply()
 
-    /** Historique enregistré : nombre de vidéos et taille du texte (octets). */
-    fun historySize(): Pair<Int, Int> {
-        val raw = prefs.getString("watched", null).orEmpty()
-        return watched().size to raw.toByteArray(Charsets.UTF_8).size
-    }
+    /** Historique enregistré : nombre de vidéos et taille de la base sur le téléphone (octets). */
+    fun historySize(): Pair<Int, Long> = history.size() to historyDb.sizeOnDisk(appContext)
     var wideVideos: Boolean
         get() = prefs.getBoolean("wide_videos", false)
         set(value) { prefs.edit().putBoolean("wide_videos", value).apply() }
@@ -729,6 +711,11 @@ class Library(context: Context) {
 
     private fun encodeChannel(channel: LikedChannel) = JSONObject().put("id", channel.id).put("name", channel.name)
         .put("avatar", channel.avatar).put("at", channel.at)
+
+    init {
+        // En dernier : tous les champs sont prêts quand le chargement (en arrière-plan) commence.
+        historyLoad = historyDb.writer.submit { loadHistory() }
+    }
 }
 
 class Catalog(private val key: String) {
@@ -1404,6 +1391,9 @@ internal data class StorageTiming(val name: String, val count: Int, val totalMic
             "history_playback" to "Suivi de lecture",
             "history_enrich" to "Complément d’une entrée",
             "history_remove" to "Suppression d’une entrée",
-            "resume_save" to "Position de reprise")
+            "resume_save" to "Position de reprise",
+            "history_db" to "Écriture en base (arrière-plan)",
+            "history_load" to "Chargement de la base (arrière-plan)",
+            "history_migration" to "Conversion des anciennes données")
     }
 }

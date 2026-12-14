@@ -11,7 +11,7 @@ class StorageTimingTest {
     }
 
     @Test fun everyOperationHasAFrenchName() {
-        assertEquals(6, StorageTiming.OPERATIONS.size)
+        assertEquals(9, StorageTiming.OPERATIONS.size)
         assertTrue(StorageTiming.OPERATIONS.all { (key, name) -> key.isNotBlank() && name.isNotBlank() })
     }
 }
