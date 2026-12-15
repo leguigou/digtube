@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
  * ligne, et rien ne bloque l’affichage. [measure] chronomètre chaque écriture (réglage « Mesurer… »).
  */
 internal class HistoryDatabase(context: Context, private val measure: (String, () -> Unit) -> Unit = { _, block -> block() }) :
-    SQLiteOpenHelper(context.applicationContext, NAME, null, 1), HistorySink {
+    SQLiteOpenHelper(context.applicationContext, NAME, null, 2), HistorySink {
 
     companion object {
         const val NAME = "history.db"
@@ -36,23 +36,32 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
             at INTEGER NOT NULL,
             first INTEGER NOT NULL,
             count INTEGER NOT NULL DEFAULT 1,
-            playback TEXT)""")
+            playback TEXT,
+            captures INTEGER NOT NULL DEFAULT 0,
+            captured_at INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX watched_at ON watched(at DESC)")
         db.execSQL("CREATE TABLE resume (id TEXT PRIMARY KEY NOT NULL, seconds INTEGER NOT NULL, at INTEGER NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Version 2 : captures d’écran par vidéo (les lignes existantes en ont 0).
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE watched ADD COLUMN captures INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE watched ADD COLUMN captured_at INTEGER NOT NULL DEFAULT 0")
+        }
+    }
 
     // ---------- Lectures (au chargement, sur [writer])
 
     fun readWatched(): List<HistoryEntry> = readableDatabase.query("watched",
-        arrayOf("id", "channel_id", "title", "channel", "thumbnail", "short", "at", "first", "count", "playback"),
+        arrayOf("id", "channel_id", "title", "channel", "thumbnail", "short", "at", "first", "count", "playback",
+            "captures", "captured_at"),
         null, null, null, null, "at DESC").use { cursor ->
         val entries = ArrayList<HistoryEntry>(cursor.count)
         while (cursor.moveToNext()) {
             entries += HistoryEntry(cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
                 cursor.getString(4), cursor.getInt(5) != 0, cursor.getLong(6), cursor.getLong(7), cursor.getInt(8),
-                if (cursor.isNull(9)) null else cursor.getString(9))
+                if (cursor.isNull(9)) null else cursor.getString(9), cursor.getInt(10), cursor.getLong(11))
         }
         entries
     }
@@ -124,6 +133,8 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
         put("first", entry.first)
         put("count", entry.count)
         put("playback", entry.playback)
+        put("captures", entry.captures)
+        put("captured_at", entry.capturedAt)
     }
 
     private fun resumeValues(id: String, seconds: Int, at: Long) = ContentValues().apply {

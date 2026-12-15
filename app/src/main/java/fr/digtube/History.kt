@@ -14,7 +14,10 @@ internal data class HistoryEntry(
     val first: Long = at,
     val count: Int = 1,
     /** Suivi de la lecture (intérêt, passages rapides…), au format JSON. */
-    val playback: String? = null
+    val playback: String? = null,
+    /** Captures d’écran enregistrées depuis cette vidéo, et date de la dernière (0 si aucune). */
+    val captures: Int = 0,
+    val capturedAt: Long = 0
 ) {
     val video: Video get() = Video(id, title = title, channel = channel, channelId = channelId, thumbnail = thumbnail,
         explicitShort = short)
@@ -24,7 +27,8 @@ internal data class HistoryEntry(
     /** Forme utilisée par l’appli, calculée une seule fois par entrée. */
     val watched: Watched by lazy {
         Watched(video, short, at, first, count,
-            parsedPlayback?.optDouble("engagement", 0.0) ?: 0.0, parsedPlayback?.optDouble("quickSkips", 0.0) ?: 0.0)
+            parsedPlayback?.optDouble("engagement", 0.0) ?: 0.0, parsedPlayback?.optDouble("quickSkips", 0.0) ?: 0.0,
+            captures, capturedAt)
     }
 
     /** Format historique (préférences, export). */
@@ -32,6 +36,7 @@ internal data class HistoryEntry(
         .put("title", title).put("channel", channel).put("thumbnail", thumbnail)
         .put("at", at).put("first", first).put("count", count)
         .also { json -> parsedPlayback?.let { json.put("playback", JSONObject(it.toString())) } }
+        .also { json -> if (captures > 0) json.put("captures", captures).put("capturedAt", capturedAt) }
 
     companion object {
         fun fromJson(json: JSONObject, keepPlayback: Boolean = true): HistoryEntry? {
@@ -40,7 +45,8 @@ internal data class HistoryEntry(
             val at = json.optLong("at")
             return HistoryEntry(id, json.optString("channelId"), json.optString("title"), json.optString("channel"),
                 json.optString("thumbnail"), json.optBoolean("short"), at, json.optLong("first", at),
-                json.optInt("count", 1), json.optJSONObject("playback")?.takeIf { keepPlayback }?.toString())
+                json.optInt("count", 1), json.optJSONObject("playback")?.takeIf { keepPlayback }?.toString(),
+                json.optInt("captures", 0).coerceAtLeast(0), json.optLong("capturedAt", 0))
         }
     }
 }
@@ -132,6 +138,17 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
         put(entry.copy(playback = updated))
     }
 
+    /**
+     * Capture d’écran enregistrée depuis [video] : signe d’intérêt pour la vidéo (et, plus légèrement, pour sa chaîne).
+     * Une vidéo absente de l’historique y est ajoutée comme une lecture.
+     */
+    @Synchronized fun capture(video: Video, short: Boolean) {
+        val entry = watched[video.id] ?: record(video, short).second
+        put(entry.copy(captures = entry.captures + 1, capturedAt = now(),
+            channelId = entry.channelId.ifBlank { video.channelId }, title = entry.title.ifBlank { video.title },
+            channel = entry.channel.ifBlank { video.channel }, thumbnail = entry.thumbnail.ifBlank { video.thumbnail }))
+    }
+
     /** Complète une entrée quand le titre et la chaîne sont connus après coup. */
     @Synchronized fun enrich(video: Video) {
         if (video.title.isBlank()) return
@@ -203,7 +220,7 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     /** Empreinte du contenu exporté (pour savoir si une nouvelle sauvegarde est utile). */
     @Synchronized fun signature(): Int {
         var hash = 1
-        ordered.forEach { hash = 31 * hash + "${it.id}:${it.at}:${it.count}:${it.title}".hashCode() }
+        ordered.forEach { hash = 31 * hash + "${it.id}:${it.at}:${it.count}:${it.title}:${it.captures}".hashCode() }
         return hash
     }
 

@@ -4793,6 +4793,7 @@ class MainActivity : Activity() {
                         bitmap.recycle()
                         runOnUiThread {
                             val uri = saved.getOrNull()
+                            if (uri != null) library.recordCapture(knownVideos.get(video.id) ?: video)
                             if (uri != null && preview != null && !isDestroyed) captureBanner(preview, uri)
                             else notice("La capture n’a pas pu être enregistrée.")
                         }
@@ -6865,6 +6866,7 @@ class MainActivity : Activity() {
         "watch" -> Glyph.PLAY to "Vidéo regardée"
         "watch_short" -> Glyph.SHORTS to "Short regardé"
         "save_short" -> Glyph.CHECK to "Short enregistré"
+        "capture" -> Glyph.CAMERA to "Capture d’écran"
         "dislike" -> Glyph.DISLIKE to "Marquée « Pas pour moi »"
         "undislike" -> Glyph.DISLIKE to "Vidéo rétablie"
         "hide_channel" -> Glyph.CLOSE to "Chaîne masquée"
