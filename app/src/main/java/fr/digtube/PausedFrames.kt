@@ -19,7 +19,7 @@ import androidx.media3.ui.PlayerView
 @OptIn(UnstableApi::class)
 internal class PausedFrames(private val exo: ExoPlayer, private val view: PlayerView) {
     private data class Seek(val ms: Long, val originUs: Long, val direction: Int, val refinement: Int = 0,
-                            val speculative: Boolean = false)
+                            var speculative: Boolean = false)
 
     private val times = FrameTimes()
     private val main = Handler(Looper.getMainLooper())
@@ -31,6 +31,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     private var queuedSteps = 0
     private var waiter: ((Boolean) -> Unit)? = null
     private var closed = false
+    private var snapshotPending: Long? = null
     private var allowWarm = true
     private var warmDirection = 1
     var revision = 0L
@@ -38,7 +39,19 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     val selectedPosition: Double? get() = selectedUs.takeIf { it >= 0 }?.div(1_000_000.0)
 
     /** Aucun pas en attente : l’image demandée est affichée (sert au défilement continu, bouton maintenu). */
-    val idle: Boolean get() = seek == null && queuedSteps == 0
+    val idle: Boolean get() = seek == null && queuedSteps == 0 && waiter == null && snapshotPending != revision
+
+    fun endGesture() {
+        queuedSteps = 0
+        main.removeCallbacks(warmNeighbor)
+        // Le décodeur peut finir après le relâchement. Garder l’image visible et
+        // traiter le résultat tardif comme un préchargement, sans avancer le curseur.
+        val pending = seek ?: return
+        if (pending.direction != 0 && waiter == null && showCached(pending.originUs)) {
+            selectedUs = pending.originUs
+            pending.speculative = true
+        }
+    }
 
     fun step(count: Int) {
         if (closed || count == 0) return
@@ -48,7 +61,15 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         main.removeCallbacks(warmNeighbor)
         cancelWaiter()
         if (exo.playWhenReady) exo.pause()
-        queuedSteps = (queuedSteps + count).coerceIn(-24, 24)
+        // Un changement de sens remplace immédiatement les pas encore en attente.
+        if (queuedSteps.compareTo(0) != warmDirection) queuedSteps = 0
+        queuedSteps = (queuedSteps + count).coerceIn(-2, 2)
+        val pending = seek
+        if (pending?.speculative == true && pending.direction != warmDirection) {
+            main.removeCallbacks(timeout)
+            seek = null
+            settledUs = -1
+        }
         drainSteps()
     }
 
@@ -118,8 +139,16 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     private fun settle(request: Seek, us: Long, firstAfterSeek: Boolean) {
         if (closed || seek !== request || us < 0) return
         if (request.direction == 0 && request.originUs >= 0 && kotlin.math.abs(us - request.originUs) > 1_000) return
+        if (request.direction > 0 && us <= request.originUs) {
+            // Le décodeur peut rendre la même image pour un déplacement de 1 ms.
+            if (firstAfterSeek && request.refinement == 0 && !request.speculative) {
+                val rate = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
+                val next = times.atMs(request.originUs + (500_000 / rate).toLong())
+                if (next > request.ms && next < exo.duration) seekTo(request.copy(ms = next, refinement = 1))
+            }
+            return
+        }
         if (request.direction >= 0 && us + 1_000 < request.ms * 1_000) return
-        if (request.direction > 0 && us <= request.originUs) return
         if (request.direction < 0 && us >= request.originUs) {
             if (firstAfterSeek && request.ms > 0 && request.refinement < 3) {
                 val span = maxOf(16L, request.originUs / 1_000 - request.ms)
@@ -196,8 +225,10 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         settledUs = -1
         if (!speculative) {
             queuedSteps = 0
-            selectedUs = -1
-            hideCached()
+            if (selectedUs < 0 || !showCached(selectedUs)) {
+                selectedUs = -1
+                hideCached()
+            }
         }
         cancelWaiter()
         if (speculative) drainSteps()
@@ -268,8 +299,10 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         val token = revision
         val bitmap = Bitmap.createBitmap((surface.width * scale).toInt().coerceAtLeast(1),
             (surface.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        snapshotPending = token
         runCatching {
             PixelCopy.request(surface, bitmap, { result ->
+                if (snapshotPending == token) snapshotPending = null
                 if (!closed && result == PixelCopy.SUCCESS && revision == token && times.latest == us && !exo.playWhenReady) {
                     if (bitmaps.putIfAbsent(us, bitmap) != null) bitmap.recycle()
                     if (bitmaps.size > 6) {
@@ -279,7 +312,10 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
                     scheduleNeighbor()
                 } else bitmap.recycle()
             }, main)
-        }.onFailure { bitmap.recycle() }
+        }.onFailure {
+            snapshotPending = null
+            bitmap.recycle()
+        }
     }
 
     fun close() {
