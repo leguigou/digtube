@@ -136,17 +136,34 @@ class Recommender(
      * Les passages rapides ne comptent pas ; l’ancienneté du dernier visionnage atténue le tout.
      */
     private val watchLove: Map<String, Double> = watched
-        .filter { it.video.channelId.isNotBlank() && it.video.id !in dislikedIds && it.engagement > 0 }
+        .filter { it.video.channelId.isNotBlank() && it.video.id !in dislikedIds && interest(it) > 0 }
         .groupBy { it.video.channelId }
         .mapValues { (_, list) ->
-            val days = list.flatMap { listOf(it.first, it.at) }.filter { it > 0 }.mapTo(HashSet()) { it / 86_400_000 }.size
-            val depth = list.maxOf { it.engagement }.coerceIn(.3, 1.0)
+            val days = list.flatMap { listOf(it.first, it.at, it.capturedAt) }.filter { it > 0 }.mapTo(HashSet()) { it / 86_400_000 }.size
+            val depth = list.maxOf { interest(it) }.coerceIn(.3, 1.0)
             (.35 * kotlin.math.log2(1.0 + days) * depth * decay(list.maxOf { it.at })).coerceIn(0.0, 1.0)
         }
 
+    /**
+     * Captures d’écran : elles disent surtout que la VIDÉO t’intéresse (voir [interest]) et, plus légèrement, sa
+     * chaîne. Une capture seule ne suffit pas à faire « connaître » une chaîne (0,2) ; 3 captures donnent 0,4,
+     * 7 captures 0,6. L’ancienneté de la dernière capture atténue le tout.
+     */
+    private val captureLove: Map<String, Double> = watched
+        .filter { it.captures > 0 && it.video.channelId.isNotBlank() && it.video.id !in dislikedIds }
+        .groupBy { it.video.channelId }
+        .mapValues { (_, list) ->
+            val last = list.maxOf { it.capturedAt.takeIf { at -> at > 0 } ?: it.at }
+            (.2 * kotlin.math.log2(1.0 + list.sumOf { it.captures }) * decay(last)).coerceIn(0.0, 1.0)
+        }
+
+    /** Attachement à une chaîne venu de l’historique : visionnages et captures, au plus 1. */
+    private fun seenLove(channelId: String) =
+        ((watchLove[channelId] ?: 0.0) + (captureLove[channelId] ?: 0.0)).coerceAtMost(1.0)
+
     private val skimmedTopics: Map<String, Double> by lazy {
         val evidence = mutableMapOf<String, Pair<Int, Double>>()
-        watched.asSequence().filter { it.short && it.quickSkips >= .6 && it.video.id !in likedIds }.forEach { entry ->
+        watched.asSequence().filter { it.short && it.quickSkips >= .6 && it.captures == 0 && it.video.id !in likedIds }.forEach { entry ->
             words(entry.video.title).forEach { word ->
                 val (examples, weight) = evidence[word] ?: (0 to 0.0)
                 evidence[word] = (examples + 1) to (weight + decay(entry.at) * entry.quickSkips)
@@ -193,7 +210,7 @@ class Recommender(
         // Les vidéos regardées comptent aussi, plus légèrement, selon le poids « Historique ».
         val seen = tuning.history / 100.0 * .4
         if (seen > 0) watched.filterNot { it.video.id in dislikedIds }.forEach { entry ->
-            val weight = seen * decay(entry.at) * entry.engagement
+            val weight = seen * decay(maxOf(entry.at, entry.capturedAt)) * interest(entry)
             words(entry.video.title).forEach { weights[it] = (weights[it] ?: 0.0) + weight }
         }
         val top = (weights.values.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
@@ -220,7 +237,7 @@ class Recommender(
     }
 
     fun knows(channelId: String) = channelId in channelLove || channelId in videoLove || channelId in followed ||
-        (watchLove[channelId] ?: 0.0) > .2
+        seenLove(channelId) > .2
 
     /**
      * Filtre en amont des vidéos de chaînes que tu ne connais pas (vidéos liées, découverte) : le titre ou le nom de la
@@ -244,7 +261,8 @@ class Recommender(
         watched.asSequence().filter { it.short && it.video.channelId.isNotBlank() }.groupBy { it.video.channelId }
             .filter { (id, list) ->
                 id !in channelLove && id !in videoLove && id !in followed &&
-                    list.count { it.quickSkips >= .6 } >= 2 && list.none { it.engagement >= .5 && it.quickSkips < .5 }
+                    list.count { it.quickSkips >= .6 } >= 2 && list.none { it.engagement >= .5 && it.quickSkips < .5 } &&
+                    list.none { it.captures > 0 }
             }.keys
     }
 
@@ -271,7 +289,7 @@ class Recommender(
         val liked = channelLove[channelId] ?: 0.0
         val videos = ((videoLove[channelId] ?: 0.0) / 3.0).coerceAtMost(1.0)
         val follow = if (channelId in followed) 1.0 else 0.0
-        val seen = watchLove[channelId] ?: 0.0
+        val seen = seenLove(channelId)
         return (tuning.channelLikes * liked + tuning.videoLikes * videos + tuning.follows * follow +
             tuning.history * seen) / 100.0
     }
@@ -317,7 +335,8 @@ class Recommender(
             "Chaîne que tu aimes" to tuning.channelLikes * (channelLove[video.channelId] ?: 0.0),
             "Tu as aimé ses vidéos" to tuning.videoLikes * ((videoLove[video.channelId] ?: 0.0) / 3.0).coerceAtMost(1.0),
             "Sujet qui te plaît" to tuning.keywords * keywordScore(video.title),
-            "Chaîne que tu regardes souvent" to tuning.history * (watchLove[video.channelId] ?: 0.0)
+            "Chaîne que tu regardes souvent" to tuning.history * (watchLove[video.channelId] ?: 0.0),
+            "Tu fais des captures de ses vidéos" to tuning.history * (captureLove[video.channelId] ?: 0.0)
         ).filter { it.second > 5 }
         return parts.maxByOrNull { it.second }?.first
             ?: if (tuning.discovery > 0 && !knows(video.channelId)) "Découverte" else null
@@ -393,6 +412,9 @@ class Recommender(
             ChannelSuggestion(Channel(id, names[id] ?: id), reasons.getValue(id).first)
         }
     }
+
+    /** Intérêt montré pour une vidéo : suivi de lecture, relevé à 0,8 au moins si tu en as fait une capture. */
+    private fun interest(entry: Watched) = if (entry.captures > 0) maxOf(entry.engagement, .8) else entry.engagement
 
     private fun decay(at: Long): Double {
         val half = tuning.memoryDays

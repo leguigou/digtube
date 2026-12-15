@@ -84,7 +84,9 @@ data class LikedChannel(val id: String, val name: String, val avatar: String, va
 /** Une vidéo vue : dernier visionnage, premier visionnage et nombre de lectures. */
 data class Watched(
     val video: Video, val short: Boolean, val at: Long, val first: Long, val count: Int,
-    val engagement: Double = 0.0, val quickSkips: Double = 0.0
+    val engagement: Double = 0.0, val quickSkips: Double = 0.0,
+    /** Captures d’écran faites depuis la vidéo et date de la dernière. */
+    val captures: Int = 0, val capturedAt: Long = 0
 )
 
 /** Une action récente (J’aime, abonnement, lecture, export…) et ce sur quoi elle porte. */
@@ -154,6 +156,15 @@ class Library(context: Context) {
     private val historyMemory = HistoryMemory(historyDb)
     /** Chargement en arrière-plan, lancé à la fin de la construction (bloc init en bas de la classe). */
     private val historyLoad: java.util.concurrent.Future<*>
+    /**
+     * Travail de l’historique que l’écran n’attend pas (suivi de lecture, complément d’une entrée, captures, journal
+     * d’activité) : fait en arrière-plan, dans l’ordre d’arrivée. Seul l’ajout d’une lecture reste immédiat (l’appli
+     * a besoin tout de suite de son numéro), et il ne touche que la mémoire.
+     */
+    private val historyTasks = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "digtube-history-tasks").apply { priority = Thread.NORM_PRIORITY - 1 }
+    }
+    private val activityLock = Any()
 
     /** Historique prêt à l’emploi : attend la fin du chargement s’il n’est pas encore terminé (rare). */
     private val history: HistoryMemory
@@ -272,15 +283,33 @@ class Library(context: Context) {
         if (!YouTubeLinks.isVideoId(video.id)) return null
         val (old, entry) = history.record(video, short)
         // Une relecture dans la même demi-heure n’encombre pas le journal d’activité.
-        if (old == null || entry.at - old.at > 30 * 60_000L) note(if (entry.short) "watch_short" else "watch", entry.title, entry.id)
+        if (old == null || entry.at - old.at > 30 * 60_000L) {
+            val kind = if (entry.short) "watch_short" else "watch"
+            historyTasks.execute { note(kind, entry.title, entry.id) }
+        }
         return entry.count
     }
 
-    internal fun recordPlayback(id: String, count: Int, result: PlaybackResult) =
-        timed("history_playback") { history.playback(id, count, result) }
+    internal fun recordPlayback(id: String, count: Int, result: PlaybackResult) {
+        historyTasks.execute { timed("history_playback") { history.playback(id, count, result) } }
+    }
 
     /** Complète une entrée de l’historique quand le titre et la chaîne sont connus après coup. */
-    fun enrichWatch(video: Video) = timed("history_enrich") { history.enrich(video) }
+    fun enrichWatch(video: Video) {
+        historyTasks.execute { timed("history_enrich") { history.enrich(video) } }
+    }
+
+    /**
+     * Capture d’écran enregistrée depuis [video] : compte comme un intérêt pour la vidéo et, plus légèrement, pour
+     * sa chaîne (voir [Recommender]). Fait en arrière-plan.
+     */
+    fun recordCapture(video: Video) {
+        if (!YouTubeLinks.isVideoId(video.id)) return
+        historyTasks.execute {
+            history.capture(video, video.explicitShort)
+            note("capture", video.title, video.id)
+        }
+    }
 
     fun removeWatch(id: String) = timed("history_remove") { history.remove(id) }
 
@@ -339,7 +368,8 @@ class Library(context: Context) {
 
     fun note(kind: String, title: String, target: String = "") {
         val entry = JSONObject().put("at", System.currentTimeMillis()).put("kind", kind).put("title", title).put("target", target)
-        save("activity", (listOf(entry) + objects("activity")).take(300))
+        // Verrou : le journal est aussi complété en arrière-plan (lectures, captures), sans perdre de ligne.
+        synchronized(activityLock) { save("activity", (listOf(entry) + objects("activity")).take(300)) }
     }
 
     fun removeChannelLike(id: String) = save("liked_channels", likedChannels().filterNot { it.id == id }.map(::encodeChannel))
