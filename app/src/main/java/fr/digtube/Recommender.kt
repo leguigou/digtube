@@ -351,6 +351,14 @@ class Recommender(
 
     /** [boost] : bonus de 0 à 1 par vidéo (vidéos liées), pondéré par le réglage « Vidéos liées ». */
     fun rank(videos: List<Video>, boost: Map<String, Double> = emptyMap(), filterSimilar: (Video) -> Boolean = { true }): List<Video> {
+        if (!Diagnostics.enabled) return rankVideos(videos, boost, filterSimilar)
+        val start = System.nanoTime()
+        return rankVideos(videos, boost, filterSimilar).also {
+            Diagnostics.duration("ranking", (System.nanoTime() - start) / 1e6)
+        }
+    }
+
+    private fun rankVideos(videos: List<Video>, boost: Map<String, Double>, filterSimilar: (Video) -> Boolean): List<Video> {
         val ranked = videos.distinctBy(Video::id).mapNotNull { video ->
             val liked = video.id in likedIds
             if (video.id in dislikedIds || (tuning.hideLiked && liked) || video.channelId in hidden) return@mapNotNull null

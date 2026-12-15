@@ -312,7 +312,7 @@ internal class Downloads(private val a: MainActivity) {
                 val connection = open(url, "bytes=$offset-${offset + chunk - 1}")
                 var read = 0L
                 try {
-                    val code = connection.responseCode
+                    val code = Diagnostics.response(connection)
                     if (code == 416) break
                     if (code !in 200..299) error("HTTP $code")
                     connection.inputStream.use { input ->

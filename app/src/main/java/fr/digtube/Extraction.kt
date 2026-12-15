@@ -219,7 +219,7 @@ private object HttpDownloader : Downloader() {
                 connection.doOutput = true
                 connection.outputStream.use { it.write(data) }
             }
-            val code = connection.responseCode
+            val code = Diagnostics.response(connection)
             if (code == 429) throw ReCaptchaException("YouTube demande une vérification (code 429).", request.url())
             val body = (if (code in 200..399) connection.inputStream else connection.errorStream)
                 ?.use { it.readBytes().toString(Charsets.UTF_8) }

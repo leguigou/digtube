@@ -28,9 +28,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.widget.doAfterTextChanged
 import android.text.TextUtils
 import android.icu.text.RelativeDateTimeFormatter
 import java.util.Locale
+import org.json.JSONObject
 import kotlin.math.roundToInt
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -55,6 +57,7 @@ class MainActivity : Activity() {
         private const val FULL_SOURCES = 16
         private const val FEED_END = "\u0000fin"
         private const val SHORT_TIMELINE_CLEARANCE_DP = 112
+        const val EXPORT_DIAGNOSTIC = 64
         const val EXPORT_JSON = 61
         const val EXPORT_CSV = 62
         const val CAPTURE_FOLDER = 63
@@ -302,7 +305,9 @@ class MainActivity : Activity() {
     private var watchBackY = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val createdAt = android.os.SystemClock.uptimeMillis()
         super.onCreate(savedInstanceState)
+        Diagnostics.restore(applicationContext)
         installCrashRecorder()
         library = Library(this)
         applyAnimationChoice()
@@ -350,6 +355,9 @@ class MainActivity : Activity() {
             reopenAppearance -> Screen.SETTINGS.also { settingsPage = SettingsPage.APPEARANCE; reopenAppearance = false }
             else -> Screen.HOME
         })
+        if (Diagnostics.enabled && savedInstanceState == null) frame.postOnAnimation {
+            frame.post { Diagnostics.duration("activityStart", (android.os.SystemClock.uptimeMillis() - createdAt).toDouble()) }
+        }
         localVideo?.let(studio::open)
         account.restore(awaitingConsent)
         if (savedInstanceState == null && localVideo == null) frame.post { offerRestore() }
@@ -404,6 +412,7 @@ class MainActivity : Activity() {
 
     private fun show(next: Screen, scrollY: Int = 0) {
         val showStart = android.os.SystemClock.uptimeMillis()
+        feedDiagnosticStart = if (next == Screen.HOME && Diagnostics.enabled) showStart else null
         // Ouverture directe d’un autre écran (lien partagé…) : l’image de lancement s’efface sans attendre le fil.
         if (next != Screen.HOME) hideLaunchArt()
         generation++
@@ -572,12 +581,14 @@ class MainActivity : Activity() {
      */
     private fun reportTiming(next: Screen, showStart: Long) {
         val tapped = tapStartedAt.also { tapStartedAt = 0L }
-        if (!library.showTimings) return
+        if (!library.showTimings && !Diagnostics.enabled) return
         val built = android.os.SystemClock.uptimeMillis() - showStart
         val start = if (tapped > 0) tapped else showStart
         frame.postOnAnimation {
             frame.post {
                 val shown = android.os.SystemClock.uptimeMillis() - start
+                Diagnostics.duration("screen_${next.name}", shown.toDouble())
+                if (!library.showTimings) return@post
                 android.util.Log.d("DigTubeTiming", "${next.title} : construit en $built ms, affiché en $shown ms")
                 notice("${next.title} : construit en $built ms, affiché en $shown ms${if (tapped > 0) " après le toucher" else ""}", short = true)
             }
@@ -836,6 +847,7 @@ class MainActivity : Activity() {
         }
         scroll.setOnScrollChangeListener { _, _, y, _, oldY ->
             val dy = y - oldY
+            if (dy != 0) Diagnostics.scrolled()
             recordVisibleShorts()
             trimImages()
             if (dy > 0) checkNearBottom()
@@ -1677,7 +1689,16 @@ class MainActivity : Activity() {
      * d’autres chaînes suivies, des vidéos plus anciennes de tes chaînes et des recherches sur tes sujets
      * (ces deux dernières avec une clé YouTube). Les vidéos déjà vues ne reviennent qu’à la toute fin.
      */
+    private var feedDiagnosticStart: Long? = null
+
     private fun renderFeed(list: LinearLayout, source: List<Video>) {
+        if (source.isNotEmpty()) feedDiagnosticStart?.let { started ->
+            feedDiagnosticStart = null
+            list.postOnAnimation {
+                if (list.isAttachedToWindow) Diagnostics.duration("feedCards",
+                    (android.os.SystemClock.uptimeMillis() - started).toDouble())
+            }
+        }
         val round = refreshRound
         list.post { hideLaunchArt() }
         homeChannelStrip?.let { favouriteStrip(it, home = true) }
@@ -3333,6 +3354,72 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(event)
     }
 
+    private fun diagnosticStorage(): JSONObject {
+        val (entries, size) = library.historySize()
+        return JSONObject().put("historyDb", size).put("historyRows", entries)
+            .put("catalogDb", channelIndex.size()).put("postsDb", channelPosts.size())
+            .put("images", Space.size(java.io.File(cacheDir, "images")))
+            .put("directMedia", Space.size(java.io.File(cacheDir, DirectMediaCache.DIRECTORY)))
+    }
+
+    private val diagnosticMonitor by lazy { DiagnosticMonitor(window, ::diagnosticStorage) }
+
+    private fun diagnosticControls(box: LinearLayout) {
+        val panel = column()
+        fun refresh() {
+            panel.removeAllViews()
+            val snapshot = Diagnostics.snapshot()
+            if (!Diagnostics.enabled && snapshot.getJSONObject("counts").length() == 0 &&
+                snapshot.getJSONObject("timingsMs").length() == 0) return
+            panel.addView(button("Exporter le diagnostic", true, Glyph.DOWNLOAD) {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_TITLE, "digtube-diagnostic-${java.time.LocalDate.now()}.json")
+                }
+                runCatching { startActivityForResult(intent, EXPORT_DIAGNOSTIC) }
+                    .onFailure { notice("Impossible de choisir un dossier.") }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+            panel.addView(diagnosticSummary(snapshot))
+            if (Diagnostics.enabled) panel.addView(button("Actualiser", glyph = Glyph.REFRESH) {
+                images.execute {
+                    Diagnostics.sample(applicationContext, ::diagnosticStorage)
+                    runOnUiThread { if (panel.isAttachedToWindow) refresh() }
+                }
+            })
+            panel.addView(button("Effacer les mesures", glyph = Glyph.TRASH) {
+                confirmSheet(Glyph.TRASH, "Effacer les mesures ?", "Seul le rapport de diagnostic local sera remis à zéro.",
+                    "Effacer", danger = true) {
+                    Diagnostics.reset(applicationContext)
+                    refresh()
+                }
+            })
+        }
+        box.addView(settingSwitch("Mode diagnostic", Diagnostics.enabled) { enabled ->
+            if (!enabled) diagnosticMonitor.stop()
+            Diagnostics.enable(applicationContext, enabled)
+            if (enabled) diagnosticMonitor.start()
+            refresh()
+        })
+        box.addView(label("Active le mode, utilise DigTube puis reviens ici pour exporter le rapport. Les mesures restent sur ton téléphone. Le fichier contient des statistiques anonymes et les versions d’Android et de DigTube.", 14, muted)
+            .apply { setPadding(0, dp(4), 0, dp(14)) })
+        box.addView(panel)
+        refresh()
+    }
+
+    private fun writeDiagnostic(uri: Uri) {
+        backupWriter.execute {
+            val result = runCatching {
+                Diagnostics.sample(applicationContext, ::diagnosticStorage)
+                val report = Diagnostics.report(applicationContext).toString(2)
+                contentResolver.openOutputStream(uri, "wt")!!.bufferedWriter().use { it.write(report) }
+            }
+            runOnUiThread {
+                if (!isDestroyed) notice(if (result.isSuccess) "Diagnostic enregistré." else "Échec de l’export du diagnostic.")
+            }
+        }
+    }
+
     /** Résultats de la mesure du stockage : taille de l’historique puis, par opération, nombre, moyenne et maximum. */
     private fun storageTimingsBox(parent: LinearLayout) {
         val box = column().apply {
@@ -3949,6 +4036,7 @@ class MainActivity : Activity() {
                 }
                 if (player == web && message.sourceId() == pageUrl) {
                     val signal = message.message()
+                    if (signal == "DigTubePlayback:unavailable") Diagnostics.count("webErrors")
                     if (signal.startsWith("DigTubeWatch:")) {
                         if (inForeground) acceptPlayback(signal.removePrefix("DigTubeWatch:"))
                         return true
@@ -4010,6 +4098,7 @@ class MainActivity : Activity() {
         if (screen != Screen.WATCH && screen != Screen.SHORT_PLAYER) watchBackY = readingOrigin?.scrollY ?: 0
         watchBack = from
         show(if (short) Screen.SHORT_PLAYER else Screen.WATCH)
+        webDiagnosticStart = if (Diagnostics.enabled) selectedAt else null
         playbackVideo = video.copy(explicitShort = short || video.explicitShort)
         playbackWatch = PlaybackWatch()
         lastPlaybackState = null
@@ -4078,7 +4167,7 @@ class MainActivity : Activity() {
         }
         if (library.directPlayback) {
             lateinit var directPlayer: DirectPlayer
-            directPlayer = DirectPlayer(this, video, startAt, library.directQuality,
+            directPlayer = DirectPlayer(this, video, startAt, library.directQuality, selectedAt = selectedAt,
                 onFailure = { message ->
                     if (direct === directPlayer) {
                         val resumeAt = directPlayer.position.takeIf { directPlayer.hasRenderedFrame } ?: startAt
@@ -5514,11 +5603,20 @@ class MainActivity : Activity() {
 
     private fun playbackTime(): Double = android.os.SystemClock.elapsedRealtime() / 1000.0
 
+    private var webDiagnosticStart: Long? = null
+
     private fun acceptPlayback(signal: String) {
         val tracker = playbackWatch ?: return
         val video = playbackVideo ?: return
         val (kind, position, duration, rate) = signal.split('|', limit = 5).takeIf { it.size == 4 } ?: return
         val state = PlaybackWatch.State.entries.firstOrNull { it.name == kind } ?: return
+        if (player != null && state == PlaybackWatch.State.PLAYING) {
+            webDiagnosticStart?.let { start ->
+                val key = if (screen == Screen.SHORT_PLAYER) "webPlaying_SHORT" else "webPlaying_WATCH"
+                Diagnostics.duration(key, (android.os.SystemClock.elapsedRealtime() - start).toDouble())
+            }
+            webDiagnosticStart = null
+        }
         val started = tracker.started
         val now = playbackTime()
         tracker.accept(state, now, position.toDoubleOrNull() ?: return,
@@ -5675,9 +5773,10 @@ class MainActivity : Activity() {
         AI("Assistant IA", Glyph.STUDIO),
         DATA("Historique et données", Glyph.HISTORY),
         STORAGE("Stockage et cache", Glyph.LIST),
-        APPEARANCE("Apparence", Glyph.SPARK),
+        APPEARANCE("Apparence", Glyph.IMAGE),
+        PERFORMANCE("Performances", Glyph.SPEED),
         UPDATES("Mises à jour", Glyph.DOWNLOAD),
-        API("Clé YouTube Data API", Glyph.SEARCH),
+        API("Clé YouTube Data API", Glyph.LINK),
         ERASE("Effacer mes J’aime", Glyph.TRASH)
     }
 
@@ -5693,26 +5792,35 @@ class MainActivity : Activity() {
     private fun settings() {
         when (settingsPage) {
             null -> settingsMenu()
-            SettingsPage.RECOMMENDATIONS -> settingsCard(Glyph.SPARK, "Mes recommandations", "Ton algorithme maison fonctionne " +
-                "uniquement sur ce téléphone. Règle l’importance de chaque critère.") { box -> tuningControls(box) }
-            SettingsPage.PLAYBACK -> settingsCard(Glyph.PLAY, "Lecture vidéo", "Choisis entre le lecteur YouTube intégré et la " +
-                "lecture directe des fichiers vidéo.") { box -> playbackControls(box) }
-            SettingsPage.DATA -> settingsCard(Glyph.HISTORY, "Historique et données", "Tout est enregistré uniquement " +
-                "sur ce téléphone.") { box -> dataControls(box) }
-            SettingsPage.STORAGE -> settingsCard(Glyph.LIST, "Stockage et cache", "Les caches accélèrent l’appli et se " +
-                "reconstruisent tout seuls. Les vider ne supprime jamais tes J’aime, abonnements, historique ni réglages.") { box -> storageControls(box) }
-            SettingsPage.AI -> settingsCard(Glyph.STUDIO, "Assistant IA", "Une IA de ton choix analyse tes goûts et te " +
-                "recommande des chaînes et des vidéos, vérifiées ensuite sur YouTube. Tout fournisseur compatible OpenAI fonctionne, " +
-                "y compris LM Studio ou Ollama sur ton ordinateur.") { box -> aiControls(box) }
-            SettingsPage.APPEARANCE -> settingsCard(Glyph.SPARK, "Apparence", "Le thème sombre « nuit violette » : noir " +
-                "profond, cartes à liseré et dégradé violet → rose.") { box -> appearanceControls(box) }
+            SettingsPage.RECOMMENDATIONS -> settingsCard("Ajuste les suggestions et choisis ce qui apparaît dans ton fil.", ::tuningControls)
+            SettingsPage.PLAYBACK -> settingsCard(null, ::playbackControls)
+            SettingsPage.DATA -> settingsCard("Ces données sont enregistrées sur ce téléphone.", ::dataControls)
+            SettingsPage.STORAGE -> settingsCard("Tu peux vider les caches en gardant tes J’aime, tes abonnements et ton historique.", ::storageControls)
+            SettingsPage.AI -> settingsCard("Choisis un modèle et les données qu’il peut utiliser pour te suggérer des vidéos et des chaînes.", ::aiControls)
+            SettingsPage.APPEARANCE -> settingsCard(null, ::appearanceControls)
+            SettingsPage.PERFORMANCE -> settingsCard(null) { box ->
+                diagnosticControls(box)
+                box.addView(label("Détail des écrans", 18, textColor, true).apply { setPadding(0, dp(22), 0, dp(4)) })
+                val results = column()
+                fun refresh() {
+                    results.removeAllViews()
+                    if (library.showTimings) storageTimingsBox(results)
+                }
+                box.addView(settingSwitch("Mesurer l’affichage des écrans", library.showTimings) {
+                    library.showTimings = it
+                    refresh()
+                })
+                box.addView(label("Une bulle indique le délai d’affichage de chaque écran. Reviens ici après quelques lectures pour consulter les temps d’accès à l’historique.", 14, muted)
+                    .apply { setPadding(0, dp(4), 0, dp(12)) })
+                box.addView(results)
+                refresh()
+            }
             SettingsPage.UPDATES -> {
                 val updates = column()
-                settingsCard(Glyph.DOWNLOAD, "Mises à jour", null) { box -> box.addView(updates) }
+                settingsCard(null) { box -> box.addView(updates) }
                 updatePanel.attach(updates)
             }
-            SettingsPage.API -> settingsCard(Glyph.SEARCH, "Clé YouTube Data API", "La clé sert à la recherche, aux tris, aux playlists " +
-                "et aux images des chaînes. Les liens vidéo directs fonctionnent sans clé.") { box ->
+            SettingsPage.API -> settingsCard("La clé sert à la recherche, aux tris, aux playlists et aux images des chaînes. Les liens vidéo directs fonctionnent sans clé.") { box ->
                 val key = input("Clé API", library.apiKey)
                 key.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 box.addView(key)
@@ -5746,14 +5854,13 @@ class MainActivity : Activity() {
                     setTextIsSelectable(true)
                 })
             }
-            SettingsPage.ERASE -> settingsCard(Glyph.TRASH, "Effacer mes J’aime", "Supprime l’historique des vidéos et des chaînes " +
-                "aimées sur ce téléphone. Pense à exporter tes données avant.") { box ->
-                box.addView(button("Effacer l’historique", glyph = Glyph.TRASH) {
+            SettingsPage.ERASE -> settingsCard("Cette action retire les J’aime de toutes tes vidéos et chaînes sur ce téléphone.") { box ->
+                box.addView(button("Effacer mes J’aime", glyph = Glyph.TRASH) {
                     confirmSheet(Glyph.TRASH, "Effacer tous tes J’aime ?",
                         "Pense à exporter tes données avant. Cette action ne peut pas être annulée.", "Effacer", danger = true) {
                         library.clearHistory()
                         feedCache = null
-                        notice("Historique effacé.")
+                        notice("J’aime effacés.")
                         openSettings()
                     }
                 })
@@ -5838,67 +5945,123 @@ class MainActivity : Activity() {
         java.security.MessageDigest.getInstance("SHA-1").digest(signer.toByteArray()).joinToString("") { "%02X".format(it) }
     }.getOrNull()
 
-    /** Menu des réglages : chaque rubrique avec un résumé de son état, visible d’un coup d’œil. */
     private fun settingsMenu() {
-        val tuning = library.tuning
-        val memory = when (tuning.memoryDays) { 0 -> "illimitée"; 7 -> "1 semaine"; 30 -> "1 mois"; 90 -> "3 mois"; else -> "1 an" }
-        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        val theme = when (library.appearance) { 1 -> "clair"; 2 -> "sombre"; else -> "automatique" }
+        val playback = if (library.directPlayback) "Lecture directe · ${library.directQuality}p" else "Lecteur YouTube"
+        val budget = MediaBudget.current(this)
         val summaries = mapOf(
-            SettingsPage.RECOMMENDATIONS to "Découverte ${tuning.discovery} · mémoire $memory",
-            SettingsPage.PLAYBACK to (if (library.directPlayback) "Lecture directe · ${library.directQuality}p max" else "Lecteur YouTube intégré") +
-                if (library.pictureInPicture) " · picture-in-picture" else "",
-            SettingsPage.DATA to "${library.liked().size} vidéos · ${library.likedChannels().size} chaînes · export et import",
-            SettingsPage.STORAGE to "${Space.label(storageQuick())} de cache · vider par catégorie",
-            SettingsPage.AI to library.ai.let { if (it.ready) "${it.providerName} · ${it.model}${if (it.vision) " · vision" else ""}" else "Désactivé" },
-            SettingsPage.APPEARANCE to when (library.appearance) { 1 -> "Clair"; 2 -> "Sombre · nuit violette"; else -> "Comme le téléphone" },
-            SettingsPage.UPDATES to "Version installée $version",
-            SettingsPage.API to if (library.apiKey.isBlank()) "Aucune clé · fonctions limitées" else "Clé enregistrée",
-            SettingsPage.ERASE to "Supprimer l’historique de ce téléphone"
+            SettingsPage.RECOMMENDATIONS to "Fil d’accueil, Shorts et centres d’intérêt",
+            SettingsPage.PLAYBACK to "$playback · captures",
+            SettingsPage.APPEARANCE to "Thème $theme · animations",
+            SettingsPage.DATA to "Visionnages, sauvegarde et import",
+            SettingsPage.STORAGE to "Limite du cache multimédia · ${budget.mb} Mo",
+            SettingsPage.PERFORMANCE to if (Diagnostics.enabled) "Diagnostic actif" else "Diagnostic, fluidité et temps de lecture",
+            SettingsPage.AI to library.ai.let { if (it.ready) "${it.providerName} · ${it.model}" else "Configurer un modèle et ses accès" },
+            SettingsPage.API to if (library.apiKey.isBlank()) "Configurer la recherche YouTube" else "Clé enregistrée",
+            SettingsPage.UPDATES to "Version installée · $version",
+            SettingsPage.ERASE to "Vidéos et chaînes aimées"
         )
-        val box = column().apply {
-            background = rounded(card, 24)
-            elevation = dp(1).toFloat()
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+        val keywords = mapOf(
+            SettingsPage.RECOMMENDATIONS to "algorithme découverte abonnements aperçus chaînes masquées durée shorts",
+            SettingsPage.PLAYBACK to "shorts plein écran sponsorblock qualité capture image résolution pip miniature fenêtre flottante dossier",
+            SettingsPage.APPEARANCE to "clair sombre nuit couleurs largeur arrondis mouvement",
+            SettingsPage.DATA to "export restaurer favoris j’aime sauvegarder supprimer historique",
+            SettingsPage.STORAGE to "espace mémoire vider nettoyage budget",
+            SettingsPage.PERFORMANCE to "mesurer affichage écrans diagnostic lenteur historique sqlite ram réseau cache json rapport",
+            SettingsPage.AI to "intelligence artificielle vision confidentialité modèle deepseek",
+            SettingsPage.UPDATES to "apk téléchargement installer",
+            SettingsPage.ERASE to "suppression supprimer likes favoris"
+        )
+        val groups = listOf(
+            "Ton expérience" to listOf(SettingsPage.RECOMMENDATIONS, SettingsPage.PLAYBACK, SettingsPage.APPEARANCE),
+            "Données et performances" to listOf(SettingsPage.DATA, SettingsPage.STORAGE, SettingsPage.PERFORMANCE),
+            "Services et application" to listOf(SettingsPage.AI, SettingsPage.API, SettingsPage.UPDATES),
+            "Suppression" to listOf(SettingsPage.ERASE)
+        )
+        val search = input("Rechercher un réglage").apply {
+            background = rounded(card, 18)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.SEARCH, muted, dp(20)), null, null, null)
+            compoundDrawablePadding = dp(10)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setPadding(dp(16), dp(12), dp(48), dp(12))
         }
-        SettingsPage.values().forEachIndexed { index, page ->
-            if (index > 0) box.addView(View(this).apply { setBackgroundColor(getColor(R.color.line)) },
-                LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(64), 0, dp(12), 0) })
-            val line = row().apply {
-                setPadding(dp(10), dp(12), dp(4), dp(12))
-                background = ripple(Color.TRANSPARENT, 18)
-                isFocusable = true
-                contentDescription = page.title
-                setOnClickListener { openSettings(page) }
+        val clear = iconButton(Glyph.CLOSE, "Effacer la recherche") { search.text.clear() }
+        body.addView(FrameLayout(this).apply {
+            addView(search, FrameLayout.LayoutParams(-1, -2))
+            addView(clear, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        val results = column()
+        body.addView(results)
+        fun normalize(value: String) = java.text.Normalizer.normalize(value.lowercase(), java.text.Normalizer.Form.NFD)
+            .filter { it.isLetterOrDigit() || it == ' ' }
+        fun render(query: String) {
+            clear.visibility = if (query.isEmpty()) View.GONE else View.VISIBLE
+            results.removeAllViews()
+            val terms = normalize(query).split(' ').filter(String::isNotEmpty)
+            groups.forEach { (heading, pages) ->
+                val matches = pages.filter { page ->
+                    val text = normalize("$heading ${page.title} ${summaries[page]} ${keywords[page].orEmpty()}")
+                    terms.all { it in text }
+                }
+                if (matches.isEmpty()) return@forEach
+                results.addView(label(heading, 14, muted, true).apply {
+                    isAccessibilityHeading = true
+                    setPadding(dp(8), dp(20), 0, dp(8))
+                })
+                val group = column().apply {
+                    background = rounded(card, 18)
+                    clipToOutline = true
+                }
+                matches.forEachIndexed { index, page ->
+                    if (index > 0) group.addView(View(this).apply { setBackgroundColor(line) },
+                        LinearLayout.LayoutParams(-1, 1).apply { setMargins(dp(68), 0, dp(16), 0) })
+                    val tint = when (page) {
+                        SettingsPage.ERASE -> if (night) heart else 0xffba174d.toInt()
+                        SettingsPage.PLAYBACK, SettingsPage.STORAGE, SettingsPage.UPDATES ->
+                            if (night) 0xff66d9c4.toInt() else 0xff087766.toInt()
+                        SettingsPage.APPEARANCE, SettingsPage.AI -> if (night) accentEnd else 0xffb32c79.toInt()
+                        else -> accent
+                    }
+                    val summary = summaries.getValue(page)
+                    val item = row().apply {
+                        setPadding(dp(14), dp(12), dp(12), dp(12))
+                        background = ripple(Color.TRANSPARENT, 12)
+                        isFocusable = true
+                        contentDescription = "${page.title}, $summary"
+                        setOnClickListener {
+                            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                                .hideSoftInputFromWindow(search.windowToken, 0)
+                            openSettings(page)
+                        }
+                    }
+                    item.addView(FrameLayout(this).apply {
+                        background = rounded(androidx.core.graphics.ColorUtils.setAlphaComponent(tint, if (night) 42 else 26), 12)
+                        addView(icon(page.glyph, tint), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+                    }, LinearLayout.LayoutParams(dp(40), dp(40)))
+                    item.addView(column().apply {
+                        setPadding(dp(14), 0, dp(6), 0)
+                        addView(label(page.title, 16, if (page == SettingsPage.ERASE) tint else textColor, true))
+                        addView(label(summary, 13, muted).apply { setPadding(0, dp(2), 0, 0) })
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    item.addView(icon(Glyph.CHEVRON, muted), LinearLayout.LayoutParams(dp(18), dp(18)))
+                    group.addView(item)
+                }
+                results.addView(group)
             }
-            val danger = page == SettingsPage.ERASE
-            line.addView(FrameLayout(this).apply {
-                background = rounded(if (danger) 0x1ff0306b else accentSurface, 12)
-                addView(icon(page.glyph, if (danger) heart else accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-            }, LinearLayout.LayoutParams(dp(40), dp(40)))
-            val copy = column().apply { setPadding(dp(14), 0, dp(6), 0) }
-            copy.addView(label(page.title, 16, if (danger) heart else textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-            copy.addView(label(summaries[page].orEmpty(), 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
-            line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-            line.addView(icon(Glyph.CHEVRON, muted), LinearLayout.LayoutParams(dp(20), dp(20)))
-            box.addView(line)
+            if (results.childCount == 0) results.addView(label("Aucun réglage trouvé. Essaie un autre mot.", 14, muted)
+                .apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(24), dp(12), dp(24)) })
         }
-        body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(8)) })
+        search.doAfterTextChanged { render(it.toString()) }
+        render("")
     }
 
-    private fun settingsCard(glyph: Glyph, title: String, detail: String?, content: (LinearLayout) -> Unit) {
+    private fun settingsCard(detail: String?, content: (LinearLayout) -> Unit) {
         val box = column().apply {
             background = rounded(card, 24)
-            elevation = dp(1).toFloat()
             setPadding(dp(18), dp(16), dp(18), dp(14))
         }
-        val head = row()
-        head.addView(FrameLayout(this).apply {
-            background = rounded(accentSurface, 12)
-            addView(icon(glyph, accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
-        }, LinearLayout.LayoutParams(dp(36), dp(36)))
-        head.addView(label(title, 18, textColor, true).apply { setPadding(dp(12), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
-        box.addView(head)
-        if (detail != null) box.addView(label(detail, 14, muted).apply { setPadding(0, dp(8), 0, dp(4)) })
+        if (detail != null) box.addView(label(detail, 14, muted).apply { setPadding(0, 0, 0, dp(12)) })
         content(box)
         body.addView(box, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(1), dp(8), dp(1), dp(8)) })
     }
@@ -5913,10 +6076,6 @@ class MainActivity : Activity() {
 
     private fun playerCacheSize() = playerCacheDirs().sumOf(Space::size) +
         Space.size(java.io.File(cacheDir, DirectMediaCache.DIRECTORY))
-
-    /** Estimation rapide (disque) pour le résumé du menu des réglages. */
-    private fun storageQuick(): Long = Space.size(java.io.File(cacheDir, "images")) + Space.size(java.io.File(cacheDir, "updates")) +
-        channelPosts.size() + channelIndex.size() + playerCacheSize()
 
     private fun storageControls(box: LinearLayout) {
         box.addView(label("Cache des images et vidéos", 16, textColor, true))
@@ -6089,19 +6248,24 @@ class MainActivity : Activity() {
         content.addView(mine, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
     }
 
-    private fun aiControls(box: LinearLayout) {
-        var config = library.ai
-        fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
+    private fun settingSwitch(title: String, value: Boolean, change: (Boolean) -> Unit) =
+        android.widget.Switch(this).apply {
             text = title
             textSize = 16f
             setTextColor(textColor)
             isChecked = value
-            minHeight = dp(48)
-            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(accent, muted))
+            minHeight = dp(52)
+            switchPadding = dp(12)
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accent, muted))
+            trackTintList = android.content.res.ColorStateList(states, intArrayOf(
+                androidx.core.graphics.ColorUtils.setAlphaComponent(accent, 92), line))
             setOnCheckedChangeListener { _, checked -> change(checked) }
         }
-        box.addView(switch("Activer l’assistant IA", config.enabled) { config = config.copy(enabled = it); library.ai = config },
+
+    private fun aiControls(box: LinearLayout) {
+        var config = library.ai
+        box.addView(settingSwitch("Activer l’assistant IA", config.enabled) { config = config.copy(enabled = it); library.ai = config },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         box.addView(label("1 · Fournisseur", 13, muted, true).apply { setPadding(dp(2), dp(10), 0, dp(2)) })
@@ -6230,15 +6394,15 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(6)) })
         renderPicker()
 
-        box.addView(switch("Vision : joindre une photo ou une image à analyser", config.vision) {
+        box.addView(settingSwitch("Vision : joindre une photo ou une image à analyser", config.vision) {
             config = current().copy(vision = it); library.ai = config
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         box.addView(label("Le modèle doit accepter les images (ex. gpt-4o-mini, Gemini, Claude, Pixtral, ou Gemma 3 / Qwen2.5-VL dans LM Studio).",
             12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
-        box.addView(switch("Envoyer mes goûts et mes abonnements", config.sharePreferences) {
+        box.addView(settingSwitch("Envoyer mes goûts et mes abonnements", config.sharePreferences) {
             config = current().copy(sharePreferences = it); library.ai = config
         })
-        box.addView(switch("Envoyer mon historique de visionnage", config.history) {
+        box.addView(settingSwitch("Envoyer mon historique de visionnage", config.history) {
             config = current().copy(history = it); library.ai = config
         })
 
@@ -6286,7 +6450,7 @@ class MainActivity : Activity() {
     }
 
     private fun appearanceControls(box: LinearLayout) {
-        val choices = row().apply { setPadding(0, dp(10), 0, dp(4)); gravity = Gravity.TOP }
+        val choices = row().apply { setPadding(0, dp(4), 0, dp(4)); gravity = Gravity.TOP }
         listOf(Triple(0, "Auto", "Comme le\ntéléphone"), Triple(1, "Clair", "Fond lumineux"), Triple(2, "Sombre", "Nuit violette"))
             .forEach { (mode, name, hint) ->
                 val selected = library.appearance == mode
@@ -6321,11 +6485,26 @@ class MainActivity : Activity() {
                         else 0xFFF160B5.toInt())).apply { cornerRadius = dp(PILL).toFloat() } },
                         FrameLayout.LayoutParams(dp(28), dp(10), Gravity.CENTER).apply { topMargin = dp(10) })
                 }, LinearLayout.LayoutParams(dp(64), dp(48)))
-                tile.addView(label(name, 16, if (selected) accent else textColor, true).apply { setPadding(0, dp(8), 0, 0) })
+                tile.isSelected = selected
+                tile.addView(label(name, 16, if (selected) accent else textColor, true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(8), 0, 0)
+                })
                 tile.addView(label(hint, 12, muted).apply { gravity = Gravity.CENTER })
-                choices.addView(tile, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+                choices.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
             }
-        box.addView(choices)
+        box.addView(choices, LinearLayout.LayoutParams(-1, -2))
+        box.addView(label("Affichage", 16, textColor, true).apply { setPadding(0, dp(20), 0, dp(4)) })
+        box.addView(settingSwitch("Vidéos en pleine largeur", library.wideVideos) { library.wideVideos = it })
+        box.addView(label("Les vidéos du fil occupent toute la largeur, avec des coins droits.", 13, muted))
+        box.addView(label("Animations", 16, textColor, true).apply { setPadding(0, dp(20), 0, dp(4)) })
+        box.addView(settingSwitch("Forcer les animations", library.forceAnimations) {
+            library.forceAnimations = it
+            applyAnimationChoice()
+        })
+        box.addView(label("Garde les animations dans DigTube même si Android les désactive.", 13, muted))
+        box.addView(settingSwitch("Réduire les animations", library.reduceMotion) { library.reduceMotion = it })
+        box.addView(label("Limite les mouvements des menus, des cartes et des transitions.", 13, muted))
     }
 
     /** Fond de l’application : en sombre, deux halos (violet en haut, framboise en bas) comme sur les visuels. */
@@ -6402,42 +6581,14 @@ class MainActivity : Activity() {
         }
         renderMemory()
         box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(memory) })
+        box.addView(label("Sur ton accueil", 18, textColor, true).apply { setPadding(0, dp(20), 0, dp(6)) })
         fun toggle(title: String, value: Boolean, apply: (Boolean) -> Tuning) {
-            box.addView(android.widget.Switch(this).apply {
-                text = title
-                textSize = 16f
-                setTextColor(textColor)
-                isChecked = value
-                minHeight = dp(48)
-                thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(accent, muted))
-                setOnCheckedChangeListener { _, checked -> save(apply(checked)) }
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            box.addView(settingSwitch(title, value) { save(apply(it)) })
         }
         toggle("Masquer les vidéos déjà aimées", tuning.hideLiked) { tuning.copy(hideLiked = it) }
         toggle("Afficher les Shorts dans l’accueil", tuning.shortsInHome) { tuning.copy(shortsInHome = it) }
         toggle("Lire les aperçus vidéo dans l’accueil", tuning.inlinePreviews) { tuning.copy(inlinePreviews = it) }
         toggle("Afficher mes chaînes en haut de l’accueil", library.homeChannels) { library.homeChannels = it; tuning }
-        toggle("Vidéos sur toute la largeur (sans coins arrondis)", library.wideVideos) { library.wideVideos = it; tuning }
-        toggle("Forcer les animations dans DigTube", library.forceAnimations) {
-            library.forceAnimations = it
-            applyAnimationChoice()
-            tuning
-        }
-        box.addView(label("Joue les animations de l’appli (J’aime, chargement, transitions) même si Android les a réduites " +
-            "ou coupées, par exemple avec « Supprimer les animations » ou l’économie d’énergie. Le réglage du téléphone " +
-            "reste inchangé pour les autres applis.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
-        toggle("Réduire les animations", library.reduceMotion) { library.reduceMotion = it; tuning }
-        box.addView(label("Coupe les mouvements de DigTube : transitions entre écrans, capsule de la barre du bas, " +
-            "feuilles qui montent et cartes qui se tassent au toucher. Sans « Forcer les animations », DigTube suit aussi " +
-            "le réglage d’animations du téléphone.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
-        toggle("Mesurer l’affichage des écrans", library.showTimings) { library.showTimings = it; tuning }
-        box.addView(label("Après chaque changement d’écran, une bulle indique le temps de construction de la page et le " +
-            "temps jusqu’à son affichage. Mesure aussi les lectures et écritures de l’historique (résultats ci-dessous). " +
-            "Pratique pour comparer avant et après une mise à jour.", 12, muted).apply {
-            setPadding(dp(4), 0, dp(4), dp(4))
-        })
-        if (library.showTimings) storageTimingsBox(box)
         // Durée max d’un Short : de 0 (désactivé, seulement ce que YouTube signale) à 3 min, par pas de 15 s.
         fun shortLabel(seconds: Int) = when {
             seconds == 0 -> "Désactivé"
@@ -6606,17 +6757,7 @@ class MainActivity : Activity() {
     }
 
     private fun playbackControls(box: LinearLayout) {
-        fun switch(title: String, value: Boolean, change: (Boolean) -> Unit) = android.widget.Switch(this).apply {
-            text = title
-            textSize = 16f
-            setTextColor(textColor)
-            isChecked = value
-            minHeight = dp(48)
-            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(accent, muted))
-            setOnCheckedChangeListener { _, checked -> change(checked) }
-        }
-        box.addView(switch("Lecture directe des fichiers vidéo (expérimental)", library.directPlayback) {
+        box.addView(settingSwitch("Lecture directe des fichiers vidéo (expérimental)", library.directPlayback) {
             library.directPlayback = it
             show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
@@ -6642,7 +6783,7 @@ class MainActivity : Activity() {
             box.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
             box.addView(label("Au-delà de 720p, la consommation de données et de batterie augmente nettement.", 12, muted)
                 .apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
-            box.addView(switch("Passer les passages sponsorisés (SponsorBlock)", library.sponsorBlock) {
+            box.addView(settingSwitch("Passer les passages sponsorisés (SponsorBlock)", library.sponsorBlock) {
                 library.sponsorBlock = it
                 show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -6666,18 +6807,18 @@ class MainActivity : Activity() {
                 "permet de les revoir. Seul un fragment anonymisé de l’identifiant de la vidéo est envoyé. Une vidéo que personne " +
                 "n’a encore signalée n’a aucun passage marqué.", 12, muted).apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
         }
-        box.addView(switch("Shorts : remplir l’écran en hauteur", library.shortsFillHeight) {
+        box.addView(settingSwitch("Shorts : remplir l’écran en hauteur", library.shortsFillHeight) {
             library.shortsFillHeight = it
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         box.addView(label("Désactivé (conseillé) : un Short carré ou horizontal prend toute la largeur, sans zoom ; seuls " +
             "les Shorts presque aussi hauts que l’écran le remplissent. Activé : tout Short carré ou vertical remplit la hauteur, " +
             "quitte à couper les côtés.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
-        box.addView(switch("Picture-in-picture en quittant l’appli", library.pictureInPicture) {
+        box.addView(settingSwitch("Picture-in-picture en quittant l’appli", library.pictureInPicture) {
             library.pictureInPicture = it
             updatePictureInPicture()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         box.addView(label("Pendant la lecture d’une vidéo, revenir à l’écran d’accueil du téléphone la garde dans une petite fenêtre " +
-            "déplaçable. Fonctionne avec les deux lecteurs ; le lecteur direct est le plus fiable.", 12, muted)
+            "déplaçable. Cette option fonctionne avec les deux lecteurs.", 12, muted)
             .apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         // Dossier des captures d’image (bouton appareil photo du lecteur et des Shorts).
         box.addView(label("Dossier des captures", 16, textColor, true).apply { setPadding(0, dp(14), 0, dp(4)) })
@@ -8084,7 +8225,12 @@ class MainActivity : Activity() {
         deferredImages.remove(image)
         val edge = imageEdge(kind, image)
         val existing = thumbnails.get("${kind.folder}/$edge/$url")
-        if (existing != null) { image.setImageBitmap(existing); onBitmap?.invoke(existing); return }
+        if (existing != null) {
+            Diagnostics.count("imageMemory")
+            image.setImageBitmap(existing)
+            onBitmap?.invoke(existing)
+            return
+        }
         images.execute {
             val bitmap = imageStore.load(kind, url, edge, thumbnails) {
                 runCatching { connect(url) { it.readBytes() } }.getOrNull()
@@ -9130,6 +9276,7 @@ class MainActivity : Activity() {
                         notice("Les captures iront dans ${captureFolderName()}.", short = true)
                     }.onFailure { notice("Ce dossier ne peut pas être utilisé.") }
                 }
+                EXPORT_DIAGNOSTIC -> writeDiagnostic(uri)
                 EXPORT_JSON -> writeExport(uri, json = true)
                 EXPORT_CSV -> writeExport(uri, json = false)
                 IMPORT_DATA -> readImport(uri)
@@ -9140,6 +9287,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        diagnosticMonitor.stop()
         feedPreview.resume(false)
         inForeground = false
         shortPreload?.discard()
@@ -9157,6 +9305,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        diagnosticMonitor.start()
         applyAnimationChoice()
         feedPreview.resume(true)
         inForeground = true

@@ -152,7 +152,10 @@ internal class DirectPlayer(
             }
         }
         exo.addListener(object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) = fail("Lecture directe impossible (${error.errorCodeName}).")
+            override fun onPlayerError(error: PlaybackException) {
+                if (!released) Diagnostics.count("directErrors")
+                fail("Lecture directe impossible (${error.errorCodeName}).")
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 a.updatePictureInPicture()
                 if (!released) onPlayingChanged(isPlaying)
@@ -165,6 +168,8 @@ internal class DirectPlayer(
                 frames?.frameRendered()
                 if (!firstFrame) return
                 firstFrame = false
+                val elapsed = android.os.SystemClock.elapsedRealtime() - (selectedAt ?: startTime)
+                Diagnostics.duration("firstFrame_${mode.name}", elapsed.toDouble())
                 if (mode == Mode.SHORT) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     android.util.Log.d("DigTubePlayback",
@@ -268,6 +273,13 @@ internal class DirectPlayer(
         handler.removeCallbacksAndMessages(null)
         frames?.close()
         view.player = null
+        if (Diagnostics.enabled) {
+            exo.videoDecoderCounters?.let { counters ->
+                counters.ensureUpdated()
+                Diagnostics.count("videoFramesDropped", counters.droppedBufferCount.toLong())
+                Diagnostics.count("videoFramesRendered", counters.renderedOutputBufferCount.toLong())
+            }
+        }
         exo.release()
         prepared?.let { shortPreload?.release(it) }
     }
