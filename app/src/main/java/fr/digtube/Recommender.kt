@@ -197,6 +197,36 @@ class Recommender(
         .groupBy(Video::channelId).mapValues { (_, videos) -> videos.sumOf { decay(likedAt[it.id] ?: 0) } }
     private val likedIds = likedVideos.map(Video::id).toSet()
 
+    // Deux jours de contexte local, avec une demi-vie de 12 h. Une relecture
+    // compte seulement si le visionnage était engagé.
+    private val currentTopics = buildMap<String, Double> {
+        if (tuning.history == 0) return@buildMap
+        watched.asSequence().filter { now - it.at in 0L..172_800_000L && interest(it) >= .5 &&
+            it.quickSkips < .5 && it.video.id !in dislikedIds && it.video.channelId !in hidden }
+            .sortedByDescending { it.at }.take(30).forEach { entry ->
+                val weight = interest(entry) * exp(-.693147 * (now - entry.at) / 43_200_000.0) *
+                    (1 + .15 * (entry.count - 1).coerceIn(0, 3))
+                words(entry.video.title).forEach { put(it, ((get(it) ?: 0.0) + weight).coerceAtMost(2.0)) }
+            }
+    }
+
+    private fun currentInterest(title: String): Double {
+        if (currentTopics.isEmpty()) return 0.0
+        val tokens = words(title)
+        return (tokens.sumOf { currentTopics[it] ?: 0.0 } / sqrt(tokens.size.coerceAtLeast(1).toDouble()))
+            .coerceAtMost(1.5) * tuning.history / 100.0 * .55
+    }
+
+    /** Un seul ancien favori par session, hors contenus masqués ou revus récemment. */
+    fun rediscover(exclude: Set<String>): Video? {
+        if (tuning.hideLiked || tuning.history == 0) return null
+        val recent = watched.filter { now - it.at < 60L * 86_400_000 }.mapTo(HashSet()) { it.video.id }
+        return likedVideos.asSequence().filter {
+            !it.explicitShort && it.id !in recent && it.id !in exclude && it.id !in dislikedIds &&
+                it.channelId !in hidden && (likedAt[it.id] ?: 0L) in 1..(now - 90L * 86_400_000)
+        }.maxByOrNull { java.util.Random(shuffleSeed xor it.id.hashCode().toLong()).nextDouble() }
+    }
+
     /** Mots qui reviennent dans ce que tu aimes, pondérés par l’ancienneté du J’aime (max = 1). */
     val interests: Map<String, Double> = run {
         val weights = mutableMapOf<String, Double>()
@@ -212,6 +242,9 @@ class Recommender(
         if (seen > 0) watched.filterNot { it.video.id in dislikedIds }.forEach { entry ->
             val weight = seen * decay(maxOf(entry.at, entry.capturedAt)) * interest(entry)
             words(entry.video.title).forEach { weights[it] = (weights[it] ?: 0.0) + weight }
+        }
+        currentTopics.forEach { (word, score) ->
+            weights[word] = (weights[word] ?: 0.0) + score * seen
         }
         val top = (weights.values.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
         weights.filterValues { it > 0 }.mapValues { it.value / top }
@@ -324,7 +357,7 @@ class Recommender(
         // Une vidéo déjà vue laisse la place aux nouveautés (légèrement, selon le poids « Historique »).
         val already = if (video.id in watchedIds) .35 * tuning.history / 100.0 else 0.0
         return channelScore(video.channelId) +
-            tuning.keywords / 100.0 * keywordScore(video.title) +
+            tuning.keywords / 100.0 * keywordScore(video.title) + currentInterest(video.title) +
             tuning.freshness / 100.0 * fresh -
             topicPenalty - already
     }
@@ -334,6 +367,7 @@ class Recommender(
         val parts = listOf(
             "Chaîne que tu aimes" to tuning.channelLikes * (channelLove[video.channelId] ?: 0.0),
             "Tu as aimé ses vidéos" to tuning.videoLikes * ((videoLove[video.channelId] ?: 0.0) / 3.0).coerceAtMost(1.0),
+            "Sujet regardé récemment" to 100.0 * currentInterest(video.title),
             "Sujet qui te plaît" to tuning.keywords * keywordScore(video.title),
             "Chaîne que tu regardes souvent" to tuning.history * (watchLove[video.channelId] ?: 0.0),
             "Tu fais des captures de ses vidéos" to tuning.history * (captureLove[video.channelId] ?: 0.0)
@@ -370,16 +404,16 @@ class Recommender(
         if (tuning.discovery == 0) return spreadChannels(ranked)
         val (known, unknown) = ranked.partition { knows(it.channelId) }
         if (known.isEmpty() || unknown.isEmpty()) return spreadChannels(ranked)
-        // Une place sur « every » revient à une chaîne inconnue (20 % → 1 sur 5).
-        val every = (100.0 / tuning.discovery).toInt().coerceAtLeast(1)
+        // Accumulation de la part demandée, y compris les valeurs intermédiaires comme 35 ou 65 %.
+        var balance = 0
         val result = ArrayList<Video>(ranked.size)
         val a = known.iterator()
         val b = unknown.iterator()
-        var slot = 1
         while (a.hasNext() || b.hasNext()) {
-            val discover = (slot % every == 0 && b.hasNext()) || !a.hasNext()
+            balance += tuning.discovery
+            val discover = (balance >= 100 && b.hasNext()) || !a.hasNext()
+            if (balance >= 100) balance -= 100
             result += if (discover) b.next() else a.next()
-            slot++
         }
         return spreadChannels(result)
     }
@@ -449,10 +483,12 @@ class Recommender(
             "nouvelle", "nouveau", "premiere", "first", "full", "vlog"
         )
 
+        private val accents = Regex("\\p{M}+")
+        private val separators = Regex("[^a-z0-9]+")
         fun words(text: String): Set<String> {
             if (text.isBlank()) return emptySet()
-            val plain = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-            return plain.split(Regex("[^a-z0-9]+")).filter { it.length >= 4 && it !in STOP && !it.all(Char::isDigit) }.toSet()
+            val plain = Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(accents, "")
+            return plain.split(separators).filter { it.length >= 4 && it !in STOP && !it.all(Char::isDigit) }.toSet()
         }
     }
 }

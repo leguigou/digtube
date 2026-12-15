@@ -30,8 +30,10 @@ internal class ShortPreload(private val context: Context) {
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "digtube-short-preload").apply { isDaemon = true }
     }
+    private val network = context.getSystemService(android.net.ConnectivityManager::class.java)
+    @Volatile private var targetMs = 1_500
     private val builder = DefaultPreloadManager.Builder(context) {
-        DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, 1_500)
+        DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, targetMs.toLong())
     }.setLoadControl(directLoadControl(true))
     private val manager = builder.build()
     private var requested: Target? = null
@@ -56,11 +58,16 @@ internal class ShortPreload(private val context: Context) {
 
     fun player(): ExoPlayer = builder.buildExoPlayer()
 
-    fun prepare(id: String, quality: Int) {
+    fun prepare(id: String, quality: Int, bufferedMs: Long, remainingMs: Long) {
         val target = Target(id, quality)
         if (closed || requested == target || YouTubeGuard.blocked) return
+        val duration = shortBufferTarget(bufferedMs, remainingMs, network?.isActiveNetworkMetered != false,
+            network?.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+        if (duration == 0) return
         discard()
+        targetMs = duration
         requested = target
+        Diagnostics.count("shortPreloadRequested")
         val request = generation
         queued = worker.submit {
             val result = runCatching { DirectMediaFactory(context, quality).build(Extraction.stream(id), false) }
@@ -70,7 +77,10 @@ internal class ShortPreload(private val context: Context) {
                 val media = result.getOrNull()
                 if (media == null || media.quality == "Direct" || YouTubeGuard.blocked) return@post
                 manager.add(media.source, 1)
-                val wrapper = manager.getMediaSource(media.source.mediaItem) ?: return@post
+                val wrapper = manager.getMediaSource(media.source.mediaItem) ?: run {
+                    manager.remove(media.source)
+                    return@post
+                }
                 staged = Entry(target, media.copy(source = wrapper))
                 manager.invalidate()
             }
@@ -80,7 +90,10 @@ internal class ShortPreload(private val context: Context) {
     /** Un balayage ne bloque jamais sur la résolution spéculative d'une autre vidéo. */
     fun take(id: String, quality: Int, fromStart: Boolean): DirectMedia? {
         val match = staged?.takeIf { fromStart && it.target == Target(id, quality) }
-        if (match != null) staged = null
+        if (match != null) {
+            Diagnostics.count(if (match.complete) "shortPreloadReady" else "shortPreloadPartial")
+            staged = null
+        }
         discard()
         return match?.let { it.media.copy(prebuffered = it.complete) }
     }

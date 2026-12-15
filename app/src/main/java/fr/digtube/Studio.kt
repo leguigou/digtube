@@ -1,12 +1,10 @@
 package fr.digtube
 
-import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaExtractor
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -37,6 +35,9 @@ internal class Studio(private val activity: MainActivity) {
     private var prev: View? = null
     private var next: View? = null
     private var save: View? = null
+    var zoom: FrameZoom? = null
+        private set
+    val canZoom get() = !busy && bitmap != null && still?.visibility == View.VISIBLE
     private var speed = 1f
     private var playback: android.media.MediaPlayer? = null
 
@@ -54,6 +55,7 @@ internal class Studio(private val activity: MainActivity) {
         container.addView(activity.button("Ouvrir une vidéo locale", true) { picker() })
         activity.gap(container)
         val current = clip ?: return
+        container.addView(activity.label("À la pause, pince et déplace deux doigts pour cadrer le PNG.", 13, activity.muted))
         val canvas = FrameLayout(activity).apply { setBackgroundColor(android.graphics.Color.BLACK) }
         val picture = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -79,6 +81,7 @@ internal class Studio(private val activity: MainActivity) {
         canvas.addView(player, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         canvas.addView(picture, FrameLayout.LayoutParams(-1, -1))
         container.addView(canvas, LinearLayout.LayoutParams(-1, activity.dp(220)))
+        zoom = FrameZoom(canvas, picture) { bitmap }
         still = picture
         preview = player
         player.setVideoURI(current.uri)
@@ -134,7 +137,7 @@ internal class Studio(private val activity: MainActivity) {
         activity.startActivityForResult(intent, OPEN_VIDEO)
     }
 
-    fun open(uri: Uri) {
+    fun open(uri: Uri, startFrame: Int = 0) {
         val ticket = ++generation
         busy = true
         controls()
@@ -155,11 +158,11 @@ internal class Studio(private val activity: MainActivity) {
                 result.onSuccess {
                     releaseViews()
                     clip = it
-                    index = 0
+                    index = startFrame.coerceIn(0, it.frames - 1)
                     render()
                 }.onFailure {
                     controls()
-                    activity.notice(it.message ?: "Impossible d’ouvrir cette vidéo.")
+                    activity.notice("Vidéo locale inaccessible. Elle a pu être déplacée ou supprimée.")
                 }
             }
         }
@@ -215,6 +218,7 @@ internal class Studio(private val activity: MainActivity) {
         if (player.visibility == View.VISIBLE) {
             select(frameAtPlayhead(current, player.currentPosition))
         } else {
+            zoom?.reset()
             still?.visibility = View.INVISIBLE
             player.visibility = View.VISIBLE
             player.seekTo(timeMs(current, index).toInt())
@@ -279,35 +283,28 @@ internal class Studio(private val activity: MainActivity) {
     private fun export() {
         if (preview?.visibility == View.VISIBLE) return
         val image = bitmap ?: return
+        val current = clip ?: return
         val frame = index + 1
+        val crop = zoom?.crop()
+        val source = CaptureSource(System.currentTimeMillis(), local = current.uri, frameIndex = index)
         val ticket = generation
         busy = true
         controls()
         worker.execute {
             val result = runCatching {
-                val resolver = activity.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "DigTube-image-$frame-${System.currentTimeMillis()}.png")
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DigTube")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-                val output = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: error("Le dossier Images est indisponible.")
+                val cropped = crop?.extract(image) ?: image
                 try {
-                    val written = resolver.openOutputStream(output)?.use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    check(written == true)
-                    check(resolver.update(output, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null) == 1)
-                } catch (failure: Exception) {
-                    resolver.delete(output, null, null)
-                    throw failure
+                    activity.savePicture(cropped, "DigTube-image-$frame-${source.created}.png", source)
+                    runCatching { activity.contentResolver.takePersistableUriPermission(current.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                } finally {
+                    if (cropped !== image) cropped.recycle()
                 }
             }
             activity.runOnUiThread {
                 if (ticket != generation || activity.isDestroyed) return@runOnUiThread
                 busy = false
                 controls()
-                activity.notice(if (result.isSuccess) "Image enregistrée dans Pictures/DigTube." else "Impossible d’enregistrer l’image.")
+                activity.notice(if (result.isSuccess) "Image enregistrée dans tes captures." else "Impossible d’enregistrer l’image.")
             }
         }
     }
@@ -333,6 +330,7 @@ internal class Studio(private val activity: MainActivity) {
         preview = null
         playback = null
 
+        zoom = null
         still = null
         bitmap = null
         position = null

@@ -66,7 +66,7 @@ internal fun arrangeDiscoveredShorts(
     return result
 }
 
-/** Réserve une position par dizaine quand des Shorts de découverte sont disponibles. */
+/** Répartit les découvertes entre les pages et espace les créateurs. */
 internal fun arrangeShorts(
     ranked: List<Video>,
     previous: List<Video>,
@@ -74,7 +74,8 @@ internal fun arrangeShorts(
     recent: Set<String>,
     exploration: Set<String>,
     knownChannels: Set<String>,
-    impressions: Map<String, Int>
+    impressions: Map<String, Int>,
+    discoveryPercent: Int = 10
 ): List<Video> {
     val ordered = ranked.sortedWith(compareBy<Video> { it.id in watched }.thenBy { it.id in recent }
         .thenBy { impressions[it.id] ?: 0 }).toMutableList()
@@ -93,11 +94,18 @@ internal fun arrangeShorts(
             creators.clear()
             discoveries = 0
         }
-        // Une seule découverte par dizaine, placée vers le milieu.
-        fun underLimit(video: Video) = (creators[creator(video)] ?: 0) < 2 && !(discoveries >= 1 && newDiscovery(video))
-        val discoveryDue = slot >= 5 && discoveries == 0
-        val pick = (if (discoveryDue) ordered.indexOfFirst { underLimit(it) && newDiscovery(it) } else -1)
-            .takeIf { it >= 0 } ?: ordered.indexOfFirst(::underLimit).takeIf { it >= 0 } ?: 0
+        val percent = discoveryPercent.coerceIn(0, 100)
+        val blockStart = exposed - slot
+        val target = ((exposed + 1) * percent + 50) / 100 - (blockStart * percent + 50) / 100
+        val discoveryDue = discoveries < target
+        val last = (result.lastOrNull() ?: previous.lastOrNull())?.let(::creator)
+        fun available(v: Video) = (creators[creator(v)] ?: 0) < 2
+        fun preferred(v: Video) = available(v) && newDiscovery(v) == discoveryDue
+        val pick = ordered.indexOfFirst { preferred(it) && creator(it) != last }
+            .takeIf { it >= 0 } ?: ordered.indexOfFirst { available(it) && creator(it) != last }
+            .takeIf { it >= 0 } ?: ordered.indexOfFirst(::preferred).takeIf { it >= 0 }
+            ?: ordered.indexOfFirst(::available).takeIf { it >= 0 }
+            ?: ordered.indexOfFirst { creator(it) != last }.coerceAtLeast(0)
         val video = ordered.removeAt(pick)
         result.add(video)
         creators.merge(creator(video), 1, Int::plus)

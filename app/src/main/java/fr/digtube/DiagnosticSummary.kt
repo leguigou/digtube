@@ -42,6 +42,14 @@ internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
     timing("firstFrame_WATCH", "Première image vidéo")
     timing("firstFrame_SHORT", "Première image Short")
     timing("firstFrame_PREVIEW", "Première image d’aperçu")
+    if (counts.has("shortPreloadRequested")) {
+        info("Shorts préchargés et ouverts · ${counts.optLong("shortPreloadReady")} prêts, " +
+            "${counts.optLong("shortPreloadPartial")} partiels sur ${counts.optLong("shortPreloadRequested")} demandes")
+    }
+    if (counts.has("frameCacheHits") || counts.has("frameDecoderRequests")) {
+        info("Image par image · ${counts.optLong("frameCacheHits")} depuis le cache, " +
+            "${counts.optLong("frameDecoderRequests")} demandes au décodeur")
+    }
     timing("webPlaying_WATCH", "Démarrage YouTube")
     timing("webPlaying_SHORT", "Démarrage YouTube Shorts")
     if (counts.has("videoFramesDropped")) info("Images vidéo perdues · ${counts.optLong("videoFramesDropped")}")

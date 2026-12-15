@@ -1,5 +1,7 @@
 package fr.digtube
 
+import android.view.View
+
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -66,6 +68,10 @@ internal class DirectPlayer(
     var muted: Boolean
         get() = exo.volume == 0f
         set(value) { if (!released) exo.volume = if (value) 0f else 1f }
+    // Le contenu Media3 comprend la surface et l’image mise en cache pendant la pause.
+    val zoom = if (mode == Mode.PREVIEW) null else (view.videoSurfaceView?.parent as? View)?.let {
+        FrameZoom(view, it)
+    }
     private val frames = if (mode == Mode.PREVIEW) null else PausedFrames(exo, view)
     val position: Double get() = if (released) 0.0 else frames?.selectedPosition ?: (exo.currentPosition / 1000.0)
     val duration: Double get() = if (released || exo.duration <= 0) 0.0 else exo.duration / 1000.0
@@ -162,7 +168,7 @@ internal class DirectPlayer(
                 if (!released) onPlayingChanged(isPlaying)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady) frames?.paused()
+                if (!playWhenReady) frames?.paused() else zoom?.reset()
             }
             override fun onRenderedFirstFrame() {
                 if (released) return
@@ -180,7 +186,12 @@ internal class DirectPlayer(
                 onStarted()
                 if (mode == Mode.SHORT) handler.post { if (!released) info?.let(::publishInfo) }
             }
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED && !released) onEnded() }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state != Player.STATE_ENDED || released || (mode == Mode.SHORT && !exo.playWhenReady)) return
+                // Le lecteur peut être remplacé avant le prochain relevé périodique.
+                if (mode == Mode.SHORT && duration > 0) onTick("ENDED|$position|$duration|${exo.playbackParameters.speed}")
+                onEnded()
+            }
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (mode == Mode.SHORT && size.width > 0 && size.height > 0) {
                     val width = size.width * size.pixelWidthHeightRatio
@@ -198,8 +209,15 @@ internal class DirectPlayer(
     val hasEnded get() = !released && exo.playbackState == Player.STATE_ENDED
     /** Lecture demandée, même si l’image n’avance pas encore (chargement) : base des boutons lecture / pause. */
     val wantsToPlay get() = !released && exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
-    val canPreloadNext get() = !released && !firstFrame && exo.isPlaying &&
-        exo.bufferedPosition - exo.currentPosition >= 1_000
+    fun preloadNext(id: String, quality: Int) {
+        if (released || firstFrame || !exo.isPlaying || exo.duration <= 0) return
+        val current = exo.currentPosition
+        shortPreload?.prepare(id, quality, exo.bufferedPosition - current, exo.duration - current)
+    }
+
+    fun setAutoAdvance(enabled: Boolean) {
+        if (!released && mode == Mode.SHORT) exo.repeatMode = if (enabled) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
+    }
     /** Chapitres de la vidéo (début en secondes, titre), vides s’il n’y en a pas. */
     var chapters: List<Pair<Double, String>> = emptyList()
     /** Mêmes chapitres, avec leur miniature (fenêtre « Chapitres »). */

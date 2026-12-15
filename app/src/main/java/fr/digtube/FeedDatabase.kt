@@ -7,7 +7,7 @@ import java.io.File
 
 /** Données reconstructibles, séparées de history.db et des sauvegardes personnelles. */
 internal class FeedDatabase(context: Context, private val name: String) :
-    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    SQLiteOpenHelper(context.applicationContext, name, null, if (name == CATALOG) 2 else 1) {
     private val file = context.getDatabasePath(name)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -19,15 +19,18 @@ internal class FeedDatabase(context: Context, private val name: String) :
         db.execSQL("""CREATE TABLE videos(owner TEXT, id TEXT, published TEXT, pending INTEGER,
             payload TEXT, PRIMARY KEY(owner,id), FOREIGN KEY(owner) REFERENCES channels(id) ON DELETE CASCADE)""")
         db.execSQL("CREATE INDEX latest ON videos(pending,published DESC)")
-        db.execSQL("CREATE TABLE feed_items(id TEXT PRIMARY KEY, position INTEGER)")
+        db.execSQL("CREATE TABLE feed_items(id TEXT PRIMARY KEY, position INTEGER, payload TEXT, saved INTEGER)")
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        error("Migration manquante de $oldVersion vers $newVersion")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        check(name == CATALOG && oldVersion == 1 && newVersion == 2)
+        db.execSQL("ALTER TABLE feed_items ADD COLUMN payload TEXT")
+        db.execSQL("ALTER TABLE feed_items ADD COLUMN saved INTEGER")
+    }
 
     fun transaction(action: (SQLiteDatabase) -> Unit) {
         val db = writableDatabase
