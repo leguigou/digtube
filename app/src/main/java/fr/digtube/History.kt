@@ -60,21 +60,26 @@ internal interface HistorySink {
     fun clear()
 }
 
-/**
- * Historique de visionnage (sans limite de taille) et positions de reprise gardés en mémoire : toute lecture et toute
- * modification sont instantanées (aucun fichier relu ni réécrit pendant l’affichage). La liste reste triée, la plus
- * récente d’abord, sans tri à chaque changement. Chaque modification est ensuite reportée dans la base SQLite par
- * [sink], en arrière-plan.
- */
-internal class HistoryMemory(private val sink: HistorySink, private val now: () -> Long = System::currentTimeMillis) {
+internal data class WatchSummary(val id: String, val at: Long, val short: Boolean, val count: Int, val captures: Int, val titleHash: Int = 0)
+
+private fun HistoryEntry.summary() = WatchSummary(id, at, short, count, captures, title.hashCode())
+
+/** Index léger pour les filtres et la déduplication. Les détails anciens restent en base. */
+internal class HistoryMemory(
+    private val sink: HistorySink,
+    private val archive: ((List<String>) -> List<HistoryEntry>)? = null,
+    private val now: () -> Long = System::currentTimeMillis
+) {
     companion object {
         const val MAX_RESUME = 20
-        private val newestFirst = compareByDescending<HistoryEntry> { it.at }.thenBy { it.id }
+        const val WINDOW = 1000
+        private val newestFirst = compareByDescending<WatchSummary> { it.at }.thenBy { it.id }
     }
 
-    private val watched = HashMap<String, HistoryEntry>()
-    /** Mêmes entrées, la plus récente d’abord. */
-    private val ordered = ArrayList<HistoryEntry>()
+    private val watched = HashMap<String, WatchSummary>()
+    private val ordered = ArrayList<WatchSummary>()
+    private val details = LinkedHashMap<String, HistoryEntry>()
+    private var backed = false
     private val resume = HashMap<String, Pair<Int, Long>>()
 
     /** Change à chaque modification : sert à savoir si une liste calculée à partir de l’historique est à jour. */
@@ -82,26 +87,43 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
         private set
 
     /** Contenu chargé depuis la base (sans écriture). */
-    @Synchronized fun load(entries: List<HistoryEntry>, positions: Map<String, Pair<Int, Long>>) {
+    @Synchronized fun load(entries: List<HistoryEntry>, positions: Map<String, Pair<Int, Long>>,
+                           index: List<WatchSummary>? = null) {
+        backed = index != null && archive != null
         watched.clear()
-        entries.forEach { watched[it.id] = it }
+        details.clear()
+        (index ?: entries.map { it.summary() }).associateByTo(watched) { it.id }
+        entries.associateByTo(details) { it.id }
         reorder()
         resume.clear()
         resume.putAll(positions)
         revision++
     }
 
-    /** Le plus récent d’abord (copie : quelques microsecondes, même pour des milliers de vidéos). */
-    @Synchronized fun entries(): List<HistoryEntry> = ArrayList(ordered)
+    @Synchronized fun summaries() = ordered.toList()
 
+    @Synchronized fun entries(rows: List<WatchSummary> = summaries()): List<HistoryEntry> {
+        val missing = rows.mapNotNull { if (it.id in details) null else it.id }
+        val cold = if (missing.isEmpty()) emptyMap() else requireNotNull(archive)(missing).associateBy { it.id }
+        return rows.map { details[it.id] ?: cold.getValue(it.id) }
+    }
+
+    @Synchronized fun recent() = entries(ordered.take(WINDOW))
+    @Synchronized fun ids() = watched.keys.toHashSet()
     @Synchronized fun size() = watched.size
+    @Synchronized fun get(id: String): HistoryEntry? = watched[id]?.let { entries(listOf(it)).single() }
 
-    @Synchronized fun get(id: String): HistoryEntry? = watched[id]
+    private fun trimDetails() {
+        if (backed && details.size > WINDOW + MAX_RESUME) {
+            val keep = ordered.take(WINDOW).mapTo(HashSet()) { it.id }
+            details.keys.retainAll(keep)
+        }
+    }
 
     /** Ajoute une lecture de [video] ; rend l’entrée précédente (null si nouvelle) et la nouvelle. */
     @Synchronized fun record(video: Video, short: Boolean): Pair<HistoryEntry?, HistoryEntry> {
         val at = now()
-        val old = watched[video.id]
+        val old = get(video.id)
         // On garde les métadonnées déjà connues si la vidéo arrive sans titre (lien collé, par exemple).
         val entry = HistoryEntry(
             id = video.id,
@@ -110,7 +132,8 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
             channel = video.channel.ifBlank { old?.channel.orEmpty() },
             thumbnail = video.thumbnail.ifBlank { old?.thumbnail.orEmpty() },
             short = short || video.explicitShort || old?.short == true,
-            at = at, first = old?.first ?: at, count = (old?.count ?: 0) + 1, playback = old?.playback)
+            at = at, first = old?.first ?: at, count = (old?.count ?: 0) + 1, playback = old?.playback,
+            captures = old?.captures ?: 0, capturedAt = old?.capturedAt ?: 0)
         put(entry)
         return old to entry
     }
@@ -118,7 +141,7 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     /** Suivi de la lecture numéro [count] de [id]. Plusieurs sauvegardes de la même lecture remplacent sa contribution. */
     @Synchronized fun playback(id: String, count: Int, result: PlaybackResult) {
         if (result.duration <= 0) return
-        val entry = watched[id]?.takeIf { it.count == count } ?: return
+        val entry = get(id)?.takeIf { it.count == count } ?: return
         val old = entry.playback?.let { runCatching { JSONObject(it) }.getOrNull() }
         val prior = if (old?.optInt("count") == count) old.optJSONObject("prior")
             else old?.let { JSONObject().put("engagement", it.optDouble("engagement", 0.0))
@@ -143,7 +166,7 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
      * Une vidéo absente de l’historique y est ajoutée comme une lecture.
      */
     @Synchronized fun capture(video: Video, short: Boolean) {
-        val entry = watched[video.id] ?: record(video, short).second
+        val entry = get(video.id) ?: record(video, short).second
         put(entry.copy(captures = entry.captures + 1, capturedAt = now(),
             channelId = entry.channelId.ifBlank { video.channelId }, title = entry.title.ifBlank { video.title },
             channel = entry.channel.ifBlank { video.channel }, thumbnail = entry.thumbnail.ifBlank { video.thumbnail }))
@@ -152,7 +175,7 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     /** Complète une entrée quand le titre et la chaîne sont connus après coup. */
     @Synchronized fun enrich(video: Video) {
         if (video.title.isBlank()) return
-        val entry = watched[video.id] ?: return
+        val entry = get(video.id) ?: return
         val next = entry.copy(
             title = entry.title.ifBlank { video.title },
             channel = entry.channel.ifBlank { video.channel },
@@ -164,6 +187,7 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     @Synchronized fun remove(id: String) {
         watched.remove(id)?.let { removed ->
             ordered.remove(removed)
+            details.remove(id)
             revision++
             sink.deleteWatch(id)
         }
@@ -174,11 +198,13 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     @Synchronized fun merge(incoming: List<HistoryEntry>): Int {
         val extra = incoming.filter { watched[it.id] == null }.distinctBy { it.id }
         extra.forEach { entry ->
-            watched[entry.id] = entry
+            watched[entry.id] = entry.summary()
+            details[entry.id] = entry
             sink.putWatch(entry)
         }
         if (extra.isNotEmpty()) {
             reorder()
+            trimDetails()
             revision++
         }
         return extra.size
@@ -186,6 +212,7 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
 
     @Synchronized fun clear() {
         watched.clear()
+        details.clear()
         ordered.clear()
         resume.clear()
         revision++
@@ -200,7 +227,6 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     @Synchronized fun saveResume(id: String, seconds: Int) {
         val old = resume[id]
         if (old?.first == seconds || (old == null && seconds == 0)) return
-        revision++
         if (seconds == 0) {
             resume.remove(id)
             sink.deleteResume(id)
@@ -220,23 +246,26 @@ internal class HistoryMemory(private val sink: HistorySink, private val now: () 
     /** Empreinte du contenu exporté (pour savoir si une nouvelle sauvegarde est utile). */
     @Synchronized fun signature(): Int {
         var hash = 1
-        ordered.forEach { hash = 31 * hash + "${it.id}:${it.at}:${it.count}:${it.title}:${it.captures}".hashCode() }
+        ordered.forEach { hash = 31 * hash + "${it.id}:${it.at}:${it.count}:${it.titleHash}:${it.captures}".hashCode() }
         return hash
     }
 
     /** Remplace ou ajoute [entry] en gardant la liste triée : une entrée dont la date ne change pas reste en place. */
     private fun put(entry: HistoryEntry) {
-        val old = watched.put(entry.id, entry)
+        val row = entry.summary()
+        details[entry.id] = entry
+        val old = watched.put(entry.id, row)
         val index = old?.let { ordered.indexOf(it) } ?: -1
         if (index >= 0 && old?.at == entry.at) {
-            ordered[index] = entry
+            ordered[index] = row
         } else {
             if (index >= 0) ordered.removeAt(index)
             // Nouvelle lecture : presque toujours la plus récente, donc en tête (recherche depuis le début).
             var position = 0
-            while (position < ordered.size && newestFirst.compare(ordered[position], entry) < 0) position++
-            ordered.add(position, entry)
+            while (position < ordered.size && newestFirst.compare(ordered[position], row) < 0) position++
+            ordered.add(position, row)
         }
+        trimDetails()
         revision++
         sink.putWatch(entry)
     }

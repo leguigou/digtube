@@ -6,12 +6,30 @@ import android.graphics.BitmapFactory
 import java.io.File
 import java.security.MessageDigest
 
-/** Familles d’images gardées sur le téléphone, chacune dans son dossier et avec sa propre limite. */
-internal enum class ImageKind(val folder: String, val cap: Long) {
-    VIDEOS("videos", 80L * 1024 * 1024),
-    SHORTS("shorts", 50L * 1024 * 1024),
-    AVATARS("avatars", 20L * 1024 * 1024),
-    MEDIA("media", 40L * 1024 * 1024);
+internal enum class MediaBudget(val label: String, val mb: Int) {
+    ECO("Économique", 100), BALANCED("Équilibré", 200), LARGE("Performance", 500);
+
+    val bytes get() = mb * 1024L * 1024
+    val videoBytes get() = bytes * 40 / 100
+    fun cap(kind: ImageKind) = bytes * kind.percent / 100
+
+    companion object {
+        private fun preferences(context: Context) = context.getSharedPreferences("media_budget", Context.MODE_PRIVATE)
+        fun current(context: Context): MediaBudget {
+            val value = preferences(context).getInt("mb", BALANCED.mb)
+            return entries.firstOrNull { it.mb == value } ?: BALANCED
+        }
+        fun choose(context: Context, budget: MediaBudget) {
+            preferences(context).edit().putInt("mb", budget.mb).apply()
+        }
+    }
+}
+
+internal enum class ImageKind(val folder: String, val percent: Int) {
+    VIDEOS("videos", 25),
+    SHORTS("shorts", 15),
+    AVATARS("avatars", 10),
+    MEDIA("media", 10);
 
     companion object {
         /** Devine la famille d’après l’adresse quand l’appelant ne la précise pas. */
@@ -33,28 +51,59 @@ internal class ImageStore(context: Context) {
     }
 
     private val root = File(context.cacheDir, "images")
-    private var writes = 0
+    private val app = context.applicationContext
+    private val sizes = mutableMapOf<ImageKind, Long>()
+    fun cap(kind: ImageKind) = MediaBudget.current(app).cap(kind)
 
     private fun dir(kind: ImageKind) = File(root, kind.folder).apply { mkdirs() }
 
     private fun name(url: String): String =
         MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
 
-    fun read(kind: ImageKind, url: String): Bitmap? {
+    fun read(kind: ImageKind, url: String, edge: Int = MAX_SIDE): Bitmap? {
         val file = File(dir(kind), name(url))
         if (!file.isFile) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
-        return BitmapFactory.decodeFile(file.path, decodeOptions(kind, bounds.outWidth, bounds.outHeight))
+        return BitmapFactory.decodeFile(file.path, decodeOptions(kind, bounds.outWidth, bounds.outHeight, edge))
             ?.also { file.setLastModified(System.currentTimeMillis()) }
-            ?: run { file.delete(); null }
+    }
+
+    /** Les requêtes simultanées pour la même ressource partagent la lecture et le téléchargement. */
+    private val locks = Array(32) { Any() }
+    private val identical = android.util.LruCache<String, File>(512)
+
+    fun load(kind: ImageKind, url: String, edge: Int, memory: android.util.LruCache<String, Bitmap>,
+             fetch: () -> ByteArray?): Bitmap? = synchronized(locks[url.hashCode() and 31]) {
+        val key = "${kind.folder}/$edge/$url"
+        memory.get(key)?.let { return it }
+        val bitmap = read(kind, url, edge) ?: run {
+            val bytes = fetch() ?: return null
+            val diskEdge = if (kind == ImageKind.AVATARS) 128 else maxOf(edge, 1280)
+            val decoded = decode(kind, bytes, diskEdge) ?: return null
+            // Seules les miniatures sont réduites sur disque. Originaux des posts et planches conservés.
+            val stored = if (diskEdge < MAX_SIDE && bytes.size > 24 * 1024) {
+                val buffer = java.io.ByteArrayOutputStream()
+                if (decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 88, buffer) && buffer.size() < bytes.size)
+                    buffer.toByteArray() else bytes
+            } else bytes
+            write(kind, url, stored)
+            if (edge < diskEdge) decode(kind, stored, edge) ?: decoded else decoded
+        }
+        memory.put(key, bitmap)
+        bitmap
     }
 
     /** Décode une image téléchargée en limitant sa taille (voir [decodeOptions]). */
-    fun decode(kind: ImageKind, bytes: ByteArray): Bitmap? {
+    fun decode(kind: ImageKind, bytes: ByteArray, edge: Int = MAX_SIDE): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions(kind, bounds.outWidth, bounds.outHeight))
+        val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+            decodeOptions(kind, bounds.outWidth, bounds.outHeight, edge)) ?: return null
+        val longest = maxOf(image.width, image.height)
+        if (longest <= edge) return image
+        return Bitmap.createScaledBitmap(image, maxOf(1, image.width * edge / longest),
+            maxOf(1, image.height * edge / longest), true)
     }
 
     /**
@@ -62,23 +111,42 @@ internal class ImageStore(context: Context) {
      * Toute image est réduite (par puissances de 2) à 2 048 px de côté et 4 Mpx au plus : une photo de post de
      * 49 Mpx occupait 195 Mo et Android refusait de la dessiner (plantage « trying to draw too large bitmap »).
      */
-    fun decodeOptions(kind: ImageKind, width: Int = 0, height: Int = 0) = BitmapFactory.Options().apply {
+    fun decodeOptions(kind: ImageKind, width: Int = 0, height: Int = 0, edge: Int = MAX_SIDE) = BitmapFactory.Options().apply {
         if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
         var sample = 1
         if (width > 0 && height > 0) {
             while (maxOf(width, height) / sample > MAX_SIDE || (width.toLong() / sample) * (height / sample) > MAX_PIXELS) sample *= 2
         }
+        while (maxOf(width, height) / sample >= 2 * edge) sample *= 2
         inSampleSize = sample
     }
 
-    fun write(kind: ImageKind, url: String, bytes: ByteArray) {
+    @Synchronized fun write(kind: ImageKind, url: String, bytes: ByteArray) {
         runCatching {
             val target = File(dir(kind), name(url))
+            val previous = target.length()
             val temporary = File(target.path + ".tmp")
-            temporary.writeBytes(bytes)
-            temporary.renameTo(target)
+            val digest = android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes),
+                android.util.Base64.NO_WRAP)
+            val same = identical.get(digest)
+            if (same != null && same.isFile && same != target && same.length() == bytes.size.toLong() &&
+                same.readBytes().contentEquals(bytes)) {
+                // Les deux chemins restent indépendants lors des évictions.
+                runCatching { android.system.Os.link(same.path, temporary.path) }
+                    .getOrElse { temporary.delete(); temporary.writeBytes(bytes) }
+            } else {
+                temporary.delete()
+                temporary.writeBytes(bytes)
+            }
+            if (!temporary.renameTo(target)) {
+                temporary.delete()
+                return
+            }
+            identical.put(digest, target)
+            val total = sizes[kind]?.let { it - previous + bytes.size } ?: usage(kind).first
+            sizes[kind] = total
+            if (total > cap(kind)) trim(kind)
         }
-        if (++writes % 25 == 0) trim(kind)
     }
 
     /** Supprime les images les moins récemment vues au-delà de la limite de la famille. */
@@ -90,10 +158,13 @@ internal class ImageStore(context: Context) {
             .map { Triple(it, it.lastModified(), it.length()) }
             .sortedByDescending { it.second }
         var total = 0L
+        val limit = cap(kind)
+        val target = if (files.sumOf { it.third } > limit) limit * 95 / 100 else limit
         files.forEach { (file, _, length) ->
             total += length
-            if (total > kind.cap) file.delete()
+            if (total > target && file.delete()) total -= length
         }
+        sizes[kind] = total
     }
 
     fun usage(kind: ImageKind): Pair<Long, Int> {
@@ -101,7 +172,8 @@ internal class ImageStore(context: Context) {
         return files.sumOf(File::length) to files.size
     }
 
-    fun clear(kind: ImageKind) {
+    @Synchronized fun clear(kind: ImageKind) {
+        sizes.remove(kind)
         dir(kind).listFiles().orEmpty().forEach { it.deleteRecursively() }
     }
 }

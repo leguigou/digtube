@@ -1,14 +1,14 @@
 package fr.digtube
 
 import android.content.Context
-import org.json.JSONArray
+import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 import java.io.File
 
 /**
  * Index des dernières vidéos de chaque chaîne suivie ou aimée, gardé sur le téléphone.
  *
- * - À chaque ouverture, le flux public de TOUTES les chaînes est relu (une petite requête chacune) : les vidéos
+ * - Quand une vérification est due, le flux public de la chaîne est relu : les vidéos
  *   nouvelles sont ajoutées, celles déjà connues mises à jour (titre, miniature, vues).
  * - Une chaîne qui a publié du nouveau est ensuite chargée en entier (durées, vues, repérage des Shorts) ; tant
  *   que ce n’est pas fait, ses nouveautés restent « en attente » et ne s’affichent pas (un Short non repéré
@@ -24,34 +24,73 @@ internal class ChannelIndex(context: Context) {
     private val file = File(context.filesDir, "channel_index.json")
     private val entries = LinkedHashMap<String, Entry>()
     private var loaded = false
-    private var dirty = false
+    private val database = FeedDatabase(context, FeedDatabase.CATALOG)
+    private val dirty = mutableSetOf<String>()
 
-    private fun ensure() {
-        if (loaded) return
-        loaded = true
-        // Ancien instantané du fil (v0.5.53), remplacé par cet index.
-        File(file.parentFile, "feed_snapshot.json").delete()
-        runCatching {
-            if (!file.isFile) return
-            val channels = JSONObject(file.readText()).getJSONArray("channels")
+    fun size() = database.size() + file.length()
+
+    private fun migrate() {
+        if (!file.isFile) return
+        val channels = JSONObject(file.readText()).getJSONArray("channels")
+        database.transaction { db ->
             repeat(channels.length()) { index ->
                 val item = channels.getJSONObject(index)
+                val id = item.getString("id")
                 val videos = LinkedHashMap<String, Video>()
                 val list = item.getJSONArray("videos")
                 repeat(list.length()) { v -> decode(list.getJSONObject(v)).let { videos[it.id] = it } }
                 val pending = HashSet<String>()
                 item.optJSONArray("pending")?.let { array -> repeat(array.length()) { pending += array.getString(it) } }
-                entries[item.getString("id")] = Entry(item.getString("id"), item.optString("name"),
-                    item.optBoolean("complete"), item.optLong("checkedAt"), videos, pending)
+                // Une interruption après validation peut laisser le fichier en place.
+                val alreadyCopied = db.rawQuery("SELECT 1 FROM channels WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
+                if (!alreadyCopied) write(db, Entry(id, item.optString("name"), item.optBoolean("complete"),
+                    item.optLong("checkedAt"), videos, pending))
             }
         }
+        file.delete()
+    }
+
+    /** Petit lot pour le premier rendu, puis restauration du catalogue sur le fil de travail. */
+    @Synchronized fun preview(): List<Video> = runCatching {
+        migrate()
+        database.readableDatabase.rawQuery("""SELECT v.payload FROM videos v
+            JOIN channels c ON c.id=v.owner LEFT JOIN feed_items f ON v.id=f.id
+            WHERE v.pending=0 AND c.complete=1
+            ORDER BY f.position IS NULL, f.position, v.published DESC LIMIT 20""", null).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(decode(JSONObject(cursor.getString(0)))) }
+        }
+    }.getOrElse { emptyList() }
+
+    private fun ensure() {
+        if (loaded) return
+        runCatching { migrate() }
+        runCatching {
+            val db = database.readableDatabase
+            db.rawQuery("SELECT id,name,complete,checked FROM channels", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0)
+                    entries[id] = Entry(id, cursor.getString(1), cursor.getInt(2) != 0, cursor.getLong(3),
+                        LinkedHashMap(), HashSet())
+                }
+            }
+            db.rawQuery("SELECT owner,pending,payload FROM videos", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val entry = entries[cursor.getString(0)] ?: continue
+                    val video = decode(JSONObject(cursor.getString(2)))
+                    entry.videos[video.id] = video
+                    if (cursor.getInt(1) != 0) entry.pending.add(video.id)
+                }
+            }
+        }.onFailure { android.util.Log.w("DigTubeFeed", "Lecture du catalogue", it) }
+        loaded = true
     }
 
     /** Garde seulement les chaînes encore suivies ou aimées : les autres sont retirées avec leurs vidéos. */
     @Synchronized fun retain(channels: Collection<String>) {
         ensure()
         val keep = channels.toHashSet()
-        if (entries.keys.removeAll { it !in keep }) dirty = true
+        dirty.addAll(entries.keys.filterNot { it in keep })
+        entries.keys.retainAll(keep)
     }
 
     /**
@@ -77,7 +116,7 @@ internal class ChannelIndex(context: Context) {
             }
         }
         trim(entry)
-        dirty = true
+        dirty.add(channel)
         return !entry.complete || entry.pending.isNotEmpty()
     }
 
@@ -90,7 +129,7 @@ internal class ChannelIndex(context: Context) {
         entry.complete = true
         entry.checkedAt = System.currentTimeMillis()
         trim(entry)
-        dirty = true
+        dirty.add(channel)
     }
 
     /** Date de la publication la plus récente connue d’une chaîne (nouveautés en attente comprises). */
@@ -113,47 +152,59 @@ internal class ChannelIndex(context: Context) {
 
     @Synchronized fun isEmpty(): Boolean { ensure(); return entries.values.none { it.complete } }
 
-    /** Un seul enregistrement à la fois ; distinct du verrou des lectures. */
     private val saving = Any()
-    /** Augmenté par [clear] : une copie prise avant l’effacement n’est plus écrite. */
-    @Volatile private var clears = 0
 
-    /**
-     * Enregistre l’index. Seule la copie des listes se fait sous le verrou ; la mise en texte et l’écriture du fichier
-     * (le plus long) se font ensuite, sans bloquer l’affichage qui lit l’index pendant ce temps (ordre des chaînes,
-     * Shorts des abonnements, groupes).
-     */
-    fun save() {
-        var round = 0
-        val snapshot = synchronized(this) {
-            if (!dirty) return
-            dirty = false
-            round = clears
-            entries.values.map { Entry(it.id, it.name, it.complete, it.checkedAt, LinkedHashMap(it.videos), HashSet(it.pending)) }
+    /** Seules les chaînes modifiées sont remplacées, dans la même transaction que leurs vidéos. */
+    fun save() = synchronized(saving) {
+        val changes = synchronized(this) {
+            dirty.associateWith { id ->
+                entries[id]?.let { Entry(id, it.name, it.complete, it.checkedAt, LinkedHashMap(it.videos), HashSet(it.pending)) }
+            }.also { dirty.clear() }
         }
-        synchronized(saving) { if (round == clears) write(snapshot) }
-    }
-
-    private fun write(snapshot: List<Entry>) {
+        if (changes.isEmpty()) return@synchronized
         runCatching {
-            val channels = JSONArray()
-            snapshot.forEach { entry ->
-                channels.put(JSONObject().put("id", entry.id).put("name", entry.name).put("complete", entry.complete)
-                    .put("checkedAt", entry.checkedAt).put("pending", JSONArray(entry.pending.toList()))
-                    .put("videos", JSONArray(entry.videos.values.map(::encode))))
+            database.transaction { db ->
+                changes.forEach { (id, entry) ->
+                    db.delete("channels", "id=?", arrayOf(id))
+                    if (entry != null) write(db, entry)
+                }
             }
-            val temporary = File(file.path + ".tmp")
-            temporary.writeText(JSONObject().put("channels", channels).toString())
-            temporary.renameTo(file)
+        }.onFailure {
+            synchronized(this) { dirty.addAll(changes.keys) }
+            android.util.Log.w("DigTubeFeed", "Écriture du catalogue", it)
         }
     }
 
-    @Synchronized fun clear() {
-        entries.clear()
-        loaded = true
-        dirty = false
-        clears++
-        synchronized(saving) { file.delete() }
+    private fun write(db: SQLiteDatabase, entry: Entry) {
+        db.execSQL("INSERT INTO channels VALUES(?,?,?,?)",
+            arrayOf(entry.id, entry.name, if (entry.complete) 1 else 0, entry.checkedAt))
+        entry.videos.values.forEach { video ->
+            db.execSQL("INSERT INTO videos VALUES(?,?,?,?,?)", arrayOf(entry.id, video.id, video.published,
+                if (video.id in entry.pending) 1 else 0, encode(video).toString()))
+        }
+    }
+
+    fun rememberHead(ids: List<String>) {
+        runCatching {
+            database.transaction { db ->
+                db.delete("feed_items", null, null)
+                ids.forEachIndexed { index, id -> db.execSQL("INSERT INTO feed_items VALUES(?,?)", arrayOf(id, index)) }
+            }
+        }
+    }
+
+    fun clear() = synchronized(saving) {
+        synchronized(this) {
+            entries.clear()
+            loaded = true
+            dirty.clear()
+            file.delete()
+            database.transaction { db ->
+                db.delete("channels", null, null)
+                db.delete("feed_items", null, null)
+            }
+            database.compact()
+        }
     }
 
     /** 30 vidéos au plus par chaîne, les plus récentes. */
@@ -175,4 +226,20 @@ internal class ChannelIndex(context: Context) {
         item.optString("channelId"), item.optString("thumbnail"), item.optString("published"),
         if (item.has("seconds")) item.getLong("seconds") else null, item.optBoolean("short"),
         if (item.has("views")) item.getLong("views") else null)
+}
+
+
+/** Intervalle en fonction des goûts locaux et de la dernière publication connue. */
+internal fun checkInterval(manual: Boolean, favourite: Boolean, followed: Boolean, recentViews: Int,
+                           lastUpload: String, now: Long): Long {
+    if (manual) return 5 * 60_000L
+    val published = runCatching { java.time.OffsetDateTime.parse(lastUpload).toInstant().toEpochMilli() }.getOrNull()
+    val minutes = when {
+        favourite && recentViews >= 3 -> 15
+        favourite || recentViews >= 2 -> 30
+        published != null && now - published > 90L * 86_400_000 -> 1440
+        followed -> 120
+        else -> 360
+    }
+    return minutes * 60_000L
 }
