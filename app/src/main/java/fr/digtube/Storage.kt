@@ -76,8 +76,9 @@ internal class ImageStore(context: Context) {
     fun load(kind: ImageKind, url: String, edge: Int, memory: android.util.LruCache<String, Bitmap>,
              fetch: () -> ByteArray?): Bitmap? = synchronized(locks[url.hashCode() and 31]) {
         val key = "${kind.folder}/$edge/$url"
-        memory.get(key)?.let { return it }
-        val bitmap = read(kind, url, edge) ?: run {
+        memory.get(key)?.let { Diagnostics.count("imageMemory"); return it }
+        val bitmap = read(kind, url, edge)?.also { Diagnostics.count("imageDisk") } ?: run {
+            Diagnostics.count("imageMiss")
             val bytes = fetch() ?: return null
             val diskEdge = if (kind == ImageKind.AVATARS) 128 else maxOf(edge, 1280)
             val decoded = decode(kind, bytes, diskEdge) ?: return null

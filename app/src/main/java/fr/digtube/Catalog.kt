@@ -640,12 +640,15 @@ class Library(context: Context) {
 
     /** Chronomètre [block] quand la mesure est activée : nombre, durée totale et maximale, part sur le fil principal. */
     private inline fun <T> timed(operation: String, block: () -> T): T {
-        if (!showTimings) return block()
+        val visible = showTimings
+        if (!visible && !Diagnostics.enabled) return block()
         val started = System.nanoTime()
         try {
             return block()
         } finally {
-            recordTiming(operation, (System.nanoTime() - started) / 1000)
+            val elapsed = System.nanoTime() - started
+            Diagnostics.duration(operation, elapsed / 1e6)
+            if (visible) recordTiming(operation, elapsed / 1000)
         }
     }
 
@@ -1283,7 +1286,7 @@ class Catalog(private val key: String) {
         // Évite la page de consentement aux cookies, sans accepter de suivi.
         connection.setRequestProperty("Cookie", "SOCS=CAI")
         try {
-            val status = connection.responseCode
+            val status = Diagnostics.response(connection)
             if (status !in 200..299) throw googleFailure(status, connection).also { YouTubeGuard.report(it) }
             // Lecture progressive (pas de tampon de [limit] octets alloué d’avance). Avec [untilInitialData], on
             // s’arrête au </script> qui suit ytInitialData : souvent la moitié de la page est ainsi évitée.
@@ -1323,7 +1326,7 @@ class Catalog(private val key: String) {
             connection.connectTimeout = 4_000
             connection.readTimeout = 4_000
             try {
-                if (connection.responseCode !in 200..299) return emptyList()
+                if (Diagnostics.response(connection) !in 200..299) return emptyList()
                 val charset = Regex("charset=([\\w-]+)").find(connection.contentType.orEmpty())?.groupValues?.get(1)
                 val raw = connection.inputStream.use { it.readBytes() }
                 val text = String(raw, runCatching { charset(charset ?: "UTF-8") }.getOrDefault(Charsets.UTF_8))
@@ -1425,7 +1428,7 @@ fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
     }
     if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
     try {
-        val status = connection.responseCode
+        val status = Diagnostics.response(connection)
         if (status !in 200..299) throw googleFailure(status, connection).also { if (YouTubeGuard.isYouTube(url)) YouTubeGuard.report(it) }
         return connection.inputStream.use(read)
     } finally {
