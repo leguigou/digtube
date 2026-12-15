@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE, WATCH_LATER
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, AUTO_ON, AUTO_OFF, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE, WATCH_LATER
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -195,6 +195,15 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             Glyph.SKIP_BACK -> {
                 path(18f, 5.5f, 8.5f, 12f, 18f, 18.5f, fill = true)
                 canvas.drawLine(6.5f, 5.5f, 6.5f, 18.5f, paint)
+            }
+            Glyph.AUTO_ON, Glyph.AUTO_OFF -> {
+                canvas.drawRoundRect(1.5f, 5f, 22.5f, 19f, 7f, 7f, paint)
+                if (glyph == Glyph.AUTO_ON) {
+                    path(12f, 8.5f, 17.5f, 12f, 12f, 15.5f, fill = true)
+                } else {
+                    path(7f, 9.5f, 7f, 14.5f)
+                    path(10f, 9.5f, 10f, 14.5f)
+                }
             }
             Glyph.SKIP_NEXT -> {
                 path(6f, 5.5f, 15.5f, 12f, 6f, 18.5f, fill = true)

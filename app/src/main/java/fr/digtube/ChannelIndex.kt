@@ -53,8 +53,18 @@ internal class ChannelIndex(context: Context) {
     /** Petit lot pour le premier rendu, puis restauration du catalogue sur le fil de travail. */
     @Synchronized fun preview(): List<Video> = runCatching {
         migrate()
-        database.readableDatabase.rawQuery("""SELECT v.payload FROM videos v
-            JOIN channels c ON c.id=v.owner LEFT JOIN feed_items f ON v.id=f.id
+        val db = database.readableDatabase
+        val now = System.currentTimeMillis()
+        val cached = db.rawQuery("""SELECT payload FROM feed_items WHERE payload IS NOT NULL
+            AND saved BETWEEN ? AND ? ORDER BY position LIMIT 20""",
+            arrayOf((now - 86_400_000L).toString(), now.toString())).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) runCatching { decode(JSONObject(cursor.getString(0))) }.getOrNull()?.let { add(it) }
+            }
+        }
+        if (cached.isNotEmpty()) return@runCatching cached
+        db.rawQuery("""SELECT v.payload FROM videos v
+            JOIN channels c ON c.id=v.owner LEFT JOIN feed_items f ON v.id=f.id AND f.saved IS NULL
             WHERE v.pending=0 AND c.complete=1
             ORDER BY f.position IS NULL, f.position, v.published DESC LIMIT 20""", null).use { cursor ->
             buildList { while (cursor.moveToNext()) add(decode(JSONObject(cursor.getString(0)))) }
@@ -184,13 +194,20 @@ internal class ChannelIndex(context: Context) {
         }
     }
 
-    fun rememberHead(ids: List<String>) {
+    /** Les suggestions et les Shorts peuvent provenir de chaînes hors catalogue. */
+    fun rememberHead(videos: List<Video>) = synchronized(saving) {
         runCatching {
+            val now = System.currentTimeMillis()
+            val rows = videos.distinctBy(Video::id).take(20).map { it.id to encode(it).toString() }
             database.transaction { db ->
                 db.delete("feed_items", null, null)
-                ids.forEachIndexed { index, id -> db.execSQL("INSERT INTO feed_items VALUES(?,?)", arrayOf(id, index)) }
+                rows.forEachIndexed { index, (id, payload) ->
+                    db.execSQL("INSERT INTO feed_items(id,position,payload,saved) VALUES(?,?,?,?)",
+                        arrayOf(id, index, payload, now))
+                }
             }
         }
+        Unit
     }
 
     fun clear() = synchronized(saving) {

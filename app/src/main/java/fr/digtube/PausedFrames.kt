@@ -24,6 +24,9 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     private val times = FrameTimes()
     private val main = Handler(Looper.getMainLooper())
     private val bitmaps = LinkedHashMap<Long, Bitmap>(8, .75f, true)
+    private val cacheBudget = (Runtime.getRuntime().maxMemory() / 24).coerceIn(4L shl 20, 12L shl 20)
+    @Volatile private var renderDelayMs = 20L
+    private fun updateRenderDelay() { renderDelayMs = (1000.0 / (view.display?.refreshRate ?: 60f)).toLong().coerceIn(8L, 34L) + 2 }
     private var overlay: ImageView? = null
     private var selectedUs = -1L
     private var settledUs = -1L
@@ -86,22 +89,25 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         val rate = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
         val interval = (1_000_000.0 / rate).toLong().coerceAtLeast(1)
         val nearby = if (direction > 0) {
-            bitmaps.keys.filter { it > origin && it - origin <= interval * 3 / 2 }.minOrNull()
+            times.next(origin, interval)
         } else {
             times.previous(origin, interval)
         }
-        if (nearby != null && bitmaps.containsKey(nearby) && showCached(nearby)) {
+        if (nearby != null && showCached(nearby)) {
+            Diagnostics.count("frameCacheHits")
             selectedUs = nearby
             return
         }
         val ms = if (direction > 0) times.afterMs(origin)
             else times.atMs(nearby ?: (origin - interval))
         if ((direction > 0 && exo.duration > 0 && ms >= exo.duration) || (direction < 0 && origin == 0L)) return
+        Diagnostics.count("frameDecoderRequests")
         seekTo(Seek(ms, origin, direction))
     }
 
     private fun seekTo(request: Seek) {
         if (!request.speculative && request.direction != 0) showCached(request.originUs)
+        updateRenderDelay()
         seek = request
         if (!request.speculative && request.direction != 0) {
             android.util.Log.d("DigTubePlayback", "Frame seek direction=${request.direction} from_us=${request.originUs} target_ms=${request.ms}")
@@ -127,13 +133,13 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         times.observe(us)
         val request = seek ?: return
         val releaseDelay = ((releaseTimeNs - System.nanoTime()) / 1_000_000).coerceIn(0, 250)
-        main.postDelayed({ settle(request, us, firstAfterSeek = false) }, releaseDelay + 34)
+        main.postDelayed({ settle(request, us, firstAfterSeek = false) }, releaseDelay + renderDelayMs)
     }
 
     fun frameRendered() {
         val request = seek ?: return
         val us = times.latest.takeIf { it >= 0 } ?: return
-        main.postDelayed({ settle(request, us, firstAfterSeek = true) }, 34)
+        main.postDelayed({ settle(request, us, firstAfterSeek = true) }, renderDelayMs)
     }
 
     private fun settle(request: Seek, us: Long, firstAfterSeek: Boolean) {
@@ -241,7 +247,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (us < 0 || us != settledUs || exo.playbackState != Player.STATE_READY) return@Runnable
         val interval = (1_000_000.0 / (exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f)).toLong()
         val nextMs = if (warmDirection > 0) {
-            if (bitmaps.keys.any { it > us && it - us <= interval * 3 / 2 }) return@Runnable
+            if (times.next(us, interval)?.let { it in bitmaps } == true) return@Runnable
             times.afterMs(us)
         } else {
             val previousUs = times.previous(us, interval) ?: return@Runnable
@@ -294,8 +300,9 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         }
         val surface = view.videoSurfaceView as? SurfaceView ?: return
         val longest = maxOf(surface.width, surface.height)
-        if (longest <= 0 || !surface.holder.surface.isValid) return
-        val scale = minOf(1.0, 960.0 / longest)
+        if (surface.width <= 0 || surface.height <= 0 || !surface.holder.surface.isValid) return
+        val scale = minOf(1.0, 960.0 / longest,
+            kotlin.math.sqrt(cacheBudget / (4.0 * 6 * surface.width * surface.height)))
         val token = revision
         val bitmap = Bitmap.createBitmap((surface.width * scale).toInt().coerceAtLeast(1),
             (surface.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
@@ -305,9 +312,9 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
                 if (snapshotPending == token) snapshotPending = null
                 if (!closed && result == PixelCopy.SUCCESS && revision == token && times.latest == us && !exo.playWhenReady) {
                     if (bitmaps.putIfAbsent(us, bitmap) != null) bitmap.recycle()
-                    if (bitmaps.size > 6) {
-                        val evict = bitmaps.keys.firstOrNull { it != selectedUs }
-                        if (evict != null) bitmaps.remove(evict)?.recycle()
+                    while (bitmaps.size > 12 || bitmaps.values.sumOf { it.allocationByteCount.toLong() } > cacheBudget) {
+                        val evict = bitmaps.keys.firstOrNull { it != selectedUs && it != us } ?: break
+                        bitmaps.remove(evict)?.recycle()
                     }
                     scheduleNeighbor()
                 } else bitmap.recycle()

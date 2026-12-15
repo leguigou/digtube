@@ -152,20 +152,26 @@ internal class ImageStore(context: Context) {
 
     /** Supprime les images les moins récemment vues au-delà de la limite de la famille. */
     @Synchronized
-    fun trim(kind: ImageKind) {
+    fun trim(kind: ImageKind) { prune(kind, System.currentTimeMillis(), false) }
+
+    @Synchronized
+    fun prune(kind: ImageKind, now: Long, maintenance: Boolean): Long {
         // Date et taille lues UNE fois avant le tri : un autre fil peut toucher un fichier (setLastModified à la
         // relecture) pendant le tri, ce qui le rendait incohérent (« Comparison method violates its general contract »).
         val files = dir(kind).listFiles().orEmpty().filter(File::isFile)
             .map { Triple(it, it.lastModified(), it.length()) }
             .sortedByDescending { it.second }
         var total = 0L
+        val before = files.sumOf { it.third }
         val limit = cap(kind)
-        val target = if (files.sumOf { it.third } > limit) limit * 95 / 100 else limit
-        files.forEach { (file, _, length) ->
+        val target = if (before > limit) limit * 95 / 100 else limit
+        files.forEach { (file, modified, length) ->
             total += length
-            if (total > target && file.delete()) total -= length
+            val stale = maintenance && CacheCleanup.staleImage(kind, file.extension == "tmp", modified, now)
+            if ((stale || total > target) && file.delete()) total -= length
         }
         sizes[kind] = total
+        return before - total
     }
 
     fun usage(kind: ImageKind): Pair<Long, Int> {

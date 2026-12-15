@@ -22,7 +22,12 @@ internal class FrameTimes {
 
     @Synchronized
     fun previous(us: Long, frameIntervalUs: Long): Long? =
-        recent.filter { it < us && us - it <= maxOf(125_000, frameIntervalUs * 3) }.maxOrNull()
+        recent.asSequence().filter { it < us && us - it <= maxOf(125_000, frameIntervalUs * 3) }.maxOrNull()
+
+    /** Un trou dans le cache de bitmaps ne doit pas faire sauter un horodatage connu. */
+    @Synchronized
+    fun next(us: Long, frameIntervalUs: Long): Long? =
+        recent.asSequence().filter { it > us && it - us <= frameIntervalUs * 3 / 2 }.minOrNull()
 
     fun atMs(us: Long): Long = us.coerceAtLeast(0) / 1_000
 }

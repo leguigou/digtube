@@ -23,6 +23,16 @@ internal object CacheCleanup {
             .filter { (_, modified) -> modified in 1..(now - maxAgeMs) }
             .map { it.first }
 
+    fun staleImage(kind: ImageKind, temporary: Boolean, modified: Long, now: Long): Boolean {
+        val lifetime = when {
+            temporary -> DAY
+            kind == ImageKind.AVATARS -> 60 * DAY
+            kind == ImageKind.MEDIA -> 14 * DAY
+            else -> 30 * DAY
+        }
+        return modified > 0 && now - modified >= lifetime
+    }
+
     fun due(lastRun: Long, now: Long) = now - lastRun !in 0 until DAY
 
     /** Rend le nombre d’octets libérés. À appeler hors du fil principal. */
@@ -39,9 +49,7 @@ internal object CacheCleanup {
         }
         freed += runCatching { posts.prune(POSTS_MAX_AGE) }.getOrDefault(0)
         ImageKind.entries.forEach { kind ->
-            val before = images.usage(kind).first
-            runCatching { images.trim(kind) }
-            freed += (before - images.usage(kind).first).coerceAtLeast(0)
+            freed += runCatching { images.prune(kind, now, true) }.getOrDefault(0)
         }
         if (freed > 0) android.util.Log.d("DigTubeCache", "Ménage : ${freed / 1024} Ko libérés")
         return freed

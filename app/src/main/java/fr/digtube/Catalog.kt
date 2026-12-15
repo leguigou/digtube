@@ -587,6 +587,10 @@ class Library(context: Context) {
     }
 
     /** Lecture directe des fichiers vidéo (expérimental) au lieu du lecteur YouTube intégré. */
+    var autoAdvanceShorts: Boolean
+        get() = prefs.getBoolean("auto_advance_shorts", false)
+        set(value) { prefs.edit().putBoolean("auto_advance_shorts", value).apply() }
+
     var directPlayback: Boolean
         get() = prefs.getBoolean("direct_playback", false)
         set(value) { prefs.edit().putBoolean("direct_playback", value).apply() }

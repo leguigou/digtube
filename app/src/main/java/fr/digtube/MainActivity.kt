@@ -258,6 +258,20 @@ class MainActivity : Activity() {
     private var fullscreen: View? = null
     private var chromeCallback: WebChromeClient.CustomViewCallback? = null
     private lateinit var studio: Studio
+    internal val captures by lazy { CaptureStore(applicationContext) }
+    private var studioFromGallery = false
+    private val gallery by lazy {
+        CaptureGallery(this, images) { source ->
+            when {
+                source.video != null -> watch(source.video, Screen.CAPTURES, startAt = (source.positionMs ?: 0L) / 1000.0)
+                source.local != null -> {
+                    show(Screen.STUDIO)
+                    studioFromGallery = true
+                    studio.open(source.local, source.frameIndex ?: 0)
+                }
+            }
+        }
+    }
     private var touchX = 0f
     private var touchY = 0f
     private enum class PlayerDrag { SEEK, CHANGE_SHORT }
@@ -299,7 +313,7 @@ class MainActivity : Activity() {
     }
 
     internal enum class Screen(val title: String) {
-        HOME("Accueil"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
+        HOME("Accueil"), CAPTURES("Captures"), SHORTS("Shorts"), CHANNELS("Abonnements"), LIBRARY("Vous"), STUDIO("Atelier"),
         SEARCH("Recherche"), SETTINGS("Réglages"), WATCH("Lecture"), SHORT_PLAYER("Shorts"),
         CHANNEL("Chaîne"), HISTORY("Historique"), LOCAL_PLAYLISTS("Playlists locales"), LOCAL_PLAYLIST("Playlist"),
         CHANNEL_GROUPS("Groupes d’abonnements"), CHANNEL_GROUP("Groupe")
@@ -437,11 +451,14 @@ class MainActivity : Activity() {
         shortsReturnIndex = if (next == Screen.SHORTS && screen == Screen.SHORT_PLAYER &&
             shortPlayerSession != null && shortPlayerSession === shortSession) shortIndex else -1
         if (next != Screen.SHORT_PLAYER) {
+            cancelAutomaticAdvance()
             shortPlayerSession = null
             pendingShortAdvance = null
         }
         restoreScrollY = scrollY
         val previous = screen
+        if (previous == Screen.CAPTURES) gallery.detach()
+        if (next != Screen.STUDIO) studioFromGallery = false
         screen = next
         cascadeShownAt = android.os.SystemClock.uptimeMillis()
         cascadeIndex = 0
@@ -502,7 +519,7 @@ class MainActivity : Activity() {
                 header.addView(iconButton(Glyph.SETTINGS, "Réglages") { openSettings() })
             } else {
                 if (next in listOf(Screen.SEARCH, Screen.SETTINGS, Screen.STUDIO, Screen.CHANNEL, Screen.HISTORY,
-                        Screen.LOCAL_PLAYLISTS, Screen.LOCAL_PLAYLIST, Screen.CHANNEL_GROUPS, Screen.CHANNEL_GROUP)) {
+                        Screen.CAPTURES, Screen.LOCAL_PLAYLISTS, Screen.LOCAL_PLAYLIST, Screen.CHANNEL_GROUPS, Screen.CHANNEL_GROUP)) {
                     header.addView(iconButton(Glyph.BACK, "Retour") { onBackPressed() })
                 }
                 val title = when {
@@ -568,6 +585,11 @@ class MainActivity : Activity() {
             Screen.LIBRARY -> personal()
             Screen.SETTINGS -> settings()
             Screen.STUDIO -> studio.attach(body)
+            Screen.CAPTURES -> {
+                stack.removeView(scroll)
+                readingOrigin = null
+                gallery.attach(stack, dp(HEADER_HEIGHT))
+            }
             Screen.CHANNEL -> channelPage.render(body)
             Screen.HISTORY -> history()
             Screen.LOCAL_PLAYLISTS -> localPlaylistIndex()
@@ -1005,7 +1027,7 @@ class MainActivity : Activity() {
         }
         val destination = if (origin == Screen.CHANNEL) channelBack else origin
         return when (destination) {
-            Screen.SETTINGS, Screen.STUDIO, Screen.HISTORY, Screen.LOCAL_PLAYLISTS, Screen.LOCAL_PLAYLIST -> Screen.LIBRARY
+            Screen.SETTINGS, Screen.STUDIO, Screen.CAPTURES, Screen.HISTORY, Screen.LOCAL_PLAYLISTS, Screen.LOCAL_PLAYLIST -> Screen.LIBRARY
             Screen.CHANNEL_GROUPS, Screen.CHANNEL_GROUP -> Screen.CHANNELS
             Screen.SEARCH -> Screen.HOME
             else -> destination
@@ -1778,11 +1800,15 @@ class MainActivity : Activity() {
             feedHead = head.map(Video::id)
         }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
-        if (!feedFromSnapshot && stream.isNotEmpty()) {
-            val top = (stream.take(14) + clips.take(6)).map(Video::id).distinct()
+        if (!feedFromSnapshot && (stream.isNotEmpty() || clips.isNotEmpty())) {
+            val head = stream.take(14) + clips.take(6)
+            val top = (head + stream.take(20) + clips.take(20)).distinctBy(Video::id).take(20)
             worker.execute { channelIndex.rememberHead(top) }
         }
         val clipIds = clips.mapTo(HashSet(), Video::id)
+        val rediscovery = if (stream.size > 7) recommender.rediscover(known + shortIds + vertical)?.takeUnless(::likelyShort)
+            else null
+        rediscovery?.let { known.add(it.id) }
         // Enregistrement des seules impressions nouvelles de cette session.
         fun impress(items: List<Video>) {
             val ids = items.map(Video::id).filter(impressedThisSession::add)
@@ -1896,6 +1922,8 @@ class MainActivity : Activity() {
         }
         fun put(target: LinearLayout, index: Int, video: Video) {
             card(target, video, Screen.HOME, why(video))
+            if (index == 7 && rediscovery != null && rediscovery.id !in library.dislikedIds())
+                card(target, rediscovery, Screen.HOME, "À redécouvrir")
             if (index >= nextBlock) {
                 block(target)
                 nextBlock = index + 4 + layoutRandom.nextInt(5)
@@ -1929,7 +1957,7 @@ class MainActivity : Activity() {
                 repeat(3) { reservePost(cards) }
             }
             val hidden = library.dislikedIds()
-            val remaining = later.filterNot { it.id in hidden }
+            val remaining = later.filterNot { it.id in hidden || it.id == rediscovery?.id }
             if (!laterShown && remaining.isNotEmpty()) {
                 laterShown = true
                 sectionHeader(cards, "Déjà vues", "${remaining.size}", null)
@@ -2601,6 +2629,23 @@ class MainActivity : Activity() {
         segmented(modes.map(ShortFeedMode::title), session.mode.ordinal, minTouchHeight = 48) {
             selectShortMode(modes[it])
         }
+        if (session.mode == ShortFeedMode.DISCOVERY) {
+            body.addView(button("Surprends-moi", glyph = Glyph.SPARK) {
+                val blocked = library.dislikedIds()
+                val available = session.items.filter { it.id !in blocked && it.channelId !in hiddenIds }
+                val seenIds = library.watchedIds()
+                val pick = available.filter { it.id !in seenIds && it.id !in recentShortExposures }.randomOrNull()
+                    ?: available.randomOrNull()
+                if (pick == null) {
+                    notice("Aucun Short disponible pour le moment.", short = true)
+                    loadShortPage(session, retry = true)
+                } else {
+                    val index = session.items.indexOf(pick)
+                    openShorts(session.items.toList(), index, Screen.SHORTS)
+                    shortPlayerSession = session
+                }
+            })
+        }
         val grid = column().also(body::addView)
         val placeholders = column().apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -2764,7 +2809,7 @@ class MainActivity : Activity() {
         return if (discoveryOnly) arrangeDiscoveredShorts(candidates, session.items, watched,
             session.recent, session.knownChannels)
         else arrangeShorts(rec.rank(candidates) { it.id !in savedIds }, session.items, watched, session.recent,
-            session.discoveryIds, session.knownChannels, feedImpressions)
+            session.discoveryIds, session.knownChannels, feedImpressions, rec.tuning.discovery)
     }
 
     private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
@@ -2860,6 +2905,7 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         body.addView(lists, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         gap(body)
+        sectionLink("Captures", Glyph.CAMERA) { show(Screen.CAPTURES) }
         resumeShelf(Screen.LIBRARY, 3)
         val channels = library.likedChannels()
         if (channels.isNotEmpty()) {
@@ -3224,6 +3270,26 @@ class MainActivity : Activity() {
         if (shortPlaylist.size - shortIndex <= 8 && tail.hasMore) loadShortPage(tail, preferBuffered = true)
     }
 
+    private var automaticAdvancePending = false
+
+    private fun advanceAtEnd() {
+        if (screen != Screen.SHORT_PLAYER || !inForeground || !library.autoAdvanceShorts) return
+        val expected = generation
+        frame.post {
+            if (generation == expected && screen == Screen.SHORT_PLAYER && inForeground &&
+                hasWindowFocus() && library.autoAdvanceShorts && pendingShortAdvance == null) {
+                automaticAdvancePending = true
+                moveShort(1)
+                if (pendingShortAdvance == null) automaticAdvancePending = false
+            }
+        }
+    }
+
+    private fun cancelAutomaticAdvance() {
+        if (automaticAdvancePending) pendingShortAdvance = null
+        automaticAdvancePending = false
+    }
+
     private fun moveShort(delta: Int) {
         val session = shortPlayerSession
         if (session != null) shortPlaylist = session.items.toList()
@@ -3268,6 +3334,7 @@ class MainActivity : Activity() {
             }
             return
         }
+        cancelAutomaticAdvance()
         pendingShortAdvance = null
         shortIndex = next
         if (session != null && session === shortSession) shortsTabResume = maxOf(shortsTabResume, next)
@@ -3284,7 +3351,19 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        val web: View? = direct?.view ?: player
+        val active = direct
+        val zoom = if (screen == Screen.STUDIO) studio.zoom else active?.zoom
+        if (zoom?.handle(event, if (screen == Screen.STUDIO) studio.canZoom
+                else active != null && !active.wantsToPlay && active.hasRenderedFrame && !capturePending) {
+            if (playerDrag == PlayerDrag.SEEK) active?.endFrameGesture()
+            playerDrag = null
+            playerGesture = false
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+        } == true) return true
+        val web: View? = active?.view ?: player
         if (fullscreen != null || web == null) return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -3361,7 +3440,10 @@ class MainActivity : Activity() {
                     }
                     PlayerDrag.CHANGE_SHORT -> {
                         val dy = event.rawY - touchY
-                        if (abs(dy) >= dp(76)) moveShort(if (dy < 0) 1 else -1)
+                        if (abs(dy) >= dp(76)) {
+                            cancelAutomaticAdvance()
+                            moveShort(if (dy < 0) 1 else -1)
+                        }
                         return true
                     }
                     null -> Unit
@@ -4120,10 +4202,12 @@ class MainActivity : Activity() {
     private var shortPreload: ShortPreload? = null
 
     private fun prepareNextShort(current: Video, playing: DirectPlayer) {
-        if (!inForeground || screen != Screen.SHORT_PLAYER || direct !== playing || !playing.canPreloadNext) return
+        if (!inForeground || screen != Screen.SHORT_PLAYER || direct !== playing) return
         val queue = shortPlayerSession?.items ?: shortPlaylist
-        queue.getOrNull(shortIndex + 1)?.id?.takeIf { it != current.id && YouTubeLinks.isVideoId(it) }
-            ?.let { shortPreload?.prepare(it, library.directQuality) }
+        val next = queue.getOrNull(shortIndex + 1) ?: return
+        if (next.id == current.id || !YouTubeLinks.isVideoId(next.id) ||
+            next.channelId in hiddenIds || next.id in library.dislikedIds()) return
+        playing.preloadNext(next.id, library.directQuality)
     }
 
     internal fun watch(video: Video, from: Screen, short: Boolean = false, startAt: Double = 0.0) {
@@ -4174,10 +4258,12 @@ class MainActivity : Activity() {
                     mode = DirectPlayer.Mode.SHORT,
                     // La première image du Short courant passe avant le chargement de la suite.
                     onStarted = { prepareNextShort(video, shortPlayer) },
+                    onEnded = { if (direct === shortPlayer) advanceAtEnd() },
                     onInfo = { info -> if (direct === shortPlayer) shortInfo?.invoke(info) },
                     onPlayingChanged = { playing -> if (direct === shortPlayer) { playerPaused = !playing; showFrameTools(playing) } },
                     shortPreload = preload, prepared = staged, selectedAt = selectedAt)
                 direct = shortPlayer
+                shortPlayer.setAutoAdvance(library.autoAdvanceShorts)
                 showShortPlayer(shortPlayer.view, null, video)
                 // Short : la barre va dans le calque d’interface, au-dessus de la zone d’appui pause / lecture.
                 showFrameTools = frameTools(shortPlayer, video, dp(72), shortChrome as? FrameLayout ?: shortPlayer.view)
@@ -4640,6 +4726,26 @@ class MainActivity : Activity() {
             rail.addView(caption, LinearLayout.LayoutParams(-1, -2))
             return button to caption
         }
+        fun paintAuto(button: FrameLayout) {
+            val enabled = library.autoAdvanceShorts
+            button.contentDescription = if (enabled) "Désactiver le passage automatique au Short suivant"
+                else "Activer le passage automatique au Short suivant"
+            button.stateDescription = if (enabled) "Activé" else "Désactivé"
+            (button.getChildAt(0) as ImageView).setImageDrawable(
+                GlyphDrawable(if (enabled) Glyph.AUTO_ON else Glyph.AUTO_OFF, white))
+            button.background = if (enabled) GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }
+                else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40000000) }
+        }
+        val auto = railAction(Glyph.AUTO_OFF, "Enchaîner les Shorts") { button, _ ->
+            val enabled = !library.autoAdvanceShorts
+            library.autoAdvanceShorts = enabled
+            directPlayer?.setAutoAdvance(enabled)
+            if (!enabled) cancelAutomaticAdvance()
+            paintAuto(button)
+            notice(if (enabled) "Défilement automatique activé" else "Défilement automatique désactivé", short = true)
+        }
+        paintAuto(auto.first)
         var youtubeLikes = 0L
         fun paintLike(button: FrameLayout, caption: TextView) {
             val liked = library.isLiked(current.id)
@@ -4920,13 +5026,14 @@ class MainActivity : Activity() {
             copyVideoFrame(web, video, trigger, restoreControls) { player === web && web.isAttachedToWindow }
             return
         }
+        val crop = directPlayer.zoom?.crop()
         directPlayer.whenCaptureReady { revision ->
             if (revision == null || direct !== directPlayer || isDestroyed) {
                 capturePending = false
                 restoreControls()
                 if (direct === directPlayer && !isDestroyed) notice("La capture attendait une image qui a changé.", short = true)
             } else {
-                copyVideoFrame(web, video, trigger, restoreControls) {
+                copyVideoFrame(web, video, trigger, restoreControls, crop) {
                     direct === directPlayer && directPlayer.isCaptureCurrent(revision)
                 }
             }
@@ -4935,7 +5042,7 @@ class MainActivity : Activity() {
 
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     private fun copyVideoFrame(web: View, video: Video, trigger: View?, restoreControls: () -> Unit,
-                               stillCurrent: () -> Boolean) {
+                               crop: FrameCrop? = null, stillCurrent: () -> Boolean) {
         trigger?.let(CameraEffect::shutter)
         if (web.width == 0 || web.height == 0) {
             capturePending = false
@@ -4950,9 +5057,12 @@ class MainActivity : Activity() {
         val videoSurface = (web as? androidx.media3.ui.PlayerView)?.videoSurfaceView as? android.view.SurfaceView
         // Flux direct : capture à la définition réelle de la vidéo (pas à la taille de l’écran).
         val native = (web as? androidx.media3.ui.PlayerView)?.player?.videoSize?.takeIf { it.width > 0 && it.height > 0 }
+        val width = native?.width ?: videoSurface?.width?.takeIf { it > 0 } ?: web.width
+        val height = native?.height ?: videoSurface?.height?.takeIf { it > 0 } ?: web.height
+        // La surface affichée et le tampon décodé peuvent avoir des tailles différentes.
+        // On cadre le PNG sur les pixels natifs comme dans l’atelier local.
         val bitmap = try {
-            android.graphics.Bitmap.createBitmap(native?.width ?: videoSurface?.width?.takeIf { it > 0 } ?: web.width,
-                native?.height ?: videoSurface?.height?.takeIf { it > 0 } ?: web.height, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
             capturePending = false
             restoreControls()
@@ -4969,15 +5079,21 @@ class MainActivity : Activity() {
         fun save() {
             restoreControls()
             CameraEffect.flash(web)
+            val time = direct?.takeIf { it.view === web }?.position ?: lastWebPosition
+            val source = CaptureSource(System.currentTimeMillis(), (knownVideos.get(video.id) ?: video)
+                .copy(explicitShort = screen == Screen.SHORT_PLAYER || video.explicitShort), time?.let { (it * 1000).toLong() })
             images.execute {
-                val saved = runCatching { savePicture(bitmap, "DigTube-${video.id}-${System.currentTimeMillis()}.png") }
+                val framed = runCatching { crop?.extract(bitmap) ?: bitmap }
+                if (framed.getOrNull() !== bitmap) bitmap.recycle()
+                val saved = framed.mapCatching { savePicture(it, "DigTube-${video.id}-${source.created}.png", source) }
                 val preview = saved.getOrNull()?.let {
+                    val picture = framed.getOrThrow()
                     val height = dp(56)
                     runCatching {
-                        android.graphics.Bitmap.createScaledBitmap(bitmap, maxOf(1, bitmap.width * height / bitmap.height), height, true)
+                        android.graphics.Bitmap.createScaledBitmap(picture, maxOf(1, picture.width * height / picture.height), height, true)
                     }.getOrNull()
                 }
-                if (preview !== bitmap) bitmap.recycle()
+                framed.getOrNull()?.takeUnless { it === preview }?.recycle()
                 runOnUiThread {
                     capturePending = false
                     val uri = saved.getOrNull()
@@ -5236,7 +5352,15 @@ class MainActivity : Activity() {
     }
 
     /** Enregistre la capture dans le dossier choisi (Réglages › Lecture vidéo) et renvoie son adresse. */
-    private fun savePicture(image: android.graphics.Bitmap, name: String): Uri {
+    internal fun savePicture(image: android.graphics.Bitmap, name: String, source: CaptureSource): Uri {
+        val uri = writePicture(image, name)
+        runCatching { captures.record(uri, source) }.onFailure {
+            runOnUiThread { notice("Image enregistrée, lien vers la vidéo indisponible.") }
+        }
+        return uri
+    }
+
+    private fun writePicture(image: android.graphics.Bitmap, name: String): Uri {
         val folder = library.captureFolder
         if (folder.startsWith("tree:")) {
             // Dossier choisi avec le sélecteur d’Android. Si l’accès a été retiré, on retombe sur Images/DigTube.
@@ -5679,12 +5803,14 @@ class MainActivity : Activity() {
     private fun playbackTime(): Double = android.os.SystemClock.elapsedRealtime() / 1000.0
 
     private var webDiagnosticStart: Long? = null
+    private var lastWebPosition: Double? = null
 
     private fun acceptPlayback(signal: String) {
         val tracker = playbackWatch ?: return
         val video = playbackVideo ?: return
         val (kind, position, duration, rate) = signal.split('|', limit = 5).takeIf { it.size == 4 } ?: return
         val state = PlaybackWatch.State.entries.firstOrNull { it.name == kind } ?: return
+        if (player != null) lastWebPosition = position.toDoubleOrNull()
         if (player != null && state == PlaybackWatch.State.PLAYING) {
             webDiagnosticStart?.let { start ->
                 val key = if (screen == Screen.SHORT_PLAYER) "webPlaying_SHORT" else "webPlaying_WATCH"
@@ -5699,7 +5825,10 @@ class MainActivity : Activity() {
         if (!started && tracker.started) {
             playbackEntry = library.recordWatch(knownVideos.get(video.id) ?: video, video.explicitShort)
         }
-        if (state == PlaybackWatch.State.ENDED) checkpointPlayback()
+        if (state == PlaybackWatch.State.ENDED) {
+            checkpointPlayback()
+            if (player != null && lastPlaybackState != state) advanceAtEnd()
+        }
         else if (now >= nextResumeCheckpoint || (state == PlaybackWatch.State.STOP && lastPlaybackState != state)) {
             checkpointResume()
         }
@@ -5733,6 +5862,7 @@ class MainActivity : Activity() {
         direct = null
         if (screen != Screen.SHORT_PLAYER) shortPreload?.discard()
         playbackWatch = null
+        lastWebPosition = null
         playbackVideo = null
         playbackEntry = null
         exitFullscreen()
@@ -5938,6 +6068,7 @@ class MainActivity : Activity() {
                     confirmSheet(Glyph.TRASH, "Effacer tous tes J’aime ?",
                         "Pense à exporter tes données avant. Cette action ne peut pas être annulée.", "Effacer", danger = true) {
                         library.clearHistory()
+                        worker.execute { channelIndex.rememberHead(emptyList()) }
                         feedCache = null
                         notice("J’aime effacés.")
                         openSettings()
@@ -6175,7 +6306,7 @@ class MainActivity : Activity() {
                 }
             }
         }.toTypedArray()))
-        box.addView(label("Le lecteur direct applique sa limite au prochain démarrage. Les téléchargements personnels sont conservés.", 13, muted))
+        box.addView(label("Nettoyage automatique des images inutilisées après 14 à 60 jours. La limite du lecteur direct change au prochain démarrage. Tes captures et téléchargements sont conservés.", 13, muted))
         val content = column()
         content.addView(label("Calcul de l’espace utilisé…", 14, muted).apply { setPadding(dp(2), dp(12), 0, dp(12)) })
         box.addView(content)
@@ -6644,8 +6775,10 @@ class MainActivity : Activity() {
             discoveryCache = null
             tuning.copy(relevance = it)
         }
-        slider("Découverte", "Part de chaînes que tu ne connais pas encore (recherche avec la clé API).", tuning.discovery) {
+        slider("Découverte", "Part visée de nouvelles chaînes dans le fil et les Shorts Pour toi, selon les contenus disponibles.", tuning.discovery) {
             discoveryCache = null
+            shortSession = null
+            shortsTabResume = -1
             tuning.copy(discovery = it)
         }
         box.addView(label("Mémoire des J’aime", 16, textColor, true).apply { setPadding(0, dp(14), 0, 0) })
@@ -7100,6 +7233,7 @@ class MainActivity : Activity() {
             confirmSheet(Glyph.TRASH, "Effacer tout l’historique de visionnage ?",
                 "Tes J’aime et tes abonnements ne sont pas touchés. Cette action ne peut pas être annulée.", "Effacer", danger = true) {
                 library.clearWatched()
+                worker.execute { channelIndex.rememberHead(emptyList()) }
                 shortExposedThisLaunch.clear()
                 shortSession = null; shortsTabResume = -1
                 startFeedRotation()
@@ -7945,7 +8079,7 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(line, FrameLayout.LayoutParams(-2, -2))
         }
-        carousel.setOnScrollChangeListener { _, _, _, _, _ -> recordVisibleShorts() }
+        carousel.setOnScrollChangeListener { _, _, _, _, _ -> recordVisibleShorts(); trimImages() }
         parent.addView(carousel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         gap(parent)
     }
@@ -8209,10 +8343,19 @@ class MainActivity : Activity() {
         String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
+    // Le rappel éventuel appartient à la vue. Il peut référencer la carte qui la contient.
+    private class FeedThumbnail(context: android.content.Context) : ImageView(context) {
+        var deferred: (() -> Unit)? = null
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (deferred != null) (context as? MainActivity)?.trimImages()
+        }
+    }
+
     internal fun thumbnail(video: Video, onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
         val url = video.thumbnail.takeIf { it.startsWith("https://") }
             ?: "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
-        val image = ImageView(this).apply {
+        val image = FeedThumbnail(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -8227,15 +8370,14 @@ class MainActivity : Activity() {
             lastThumbs.put(video.id, "${kind.folder}/${imageEdge(kind, image)}/$url")
             loadImage(url, image, kind, onBitmap, fallback)
         }
-        if (screen == Screen.HOME) {
+        if (screen == Screen.HOME || screen == Screen.SHORTS) {
+            imageWindow[image] = url to kind
+            image.deferred = ::request
             image.post {
-                val position = IntArray(2)
-                image.getLocationOnScreen(position)
-                val height = resources.displayMetrics.heightPixels
-                if (position[1] > height * 2 || position[1] + image.height < -height) {
-                    imageWindow[image] = url to kind
-                    deferredImages[image] = onBitmap to fallback
-                } else request()
+                if (image.isAttachedToWindow) {
+                    if (image.height > 0) updateImageWindow(image, url to kind, IntArray(2))
+                    else trimImages()
+                }
             }
         } else request()
         return image
@@ -8312,7 +8454,8 @@ class MainActivity : Activity() {
                            onBitmap: ((android.graphics.Bitmap) -> Unit)? = null, fallback: String? = null) {
         if (!url.startsWith("https://")) return
         imageWindow[image] = url to kind
-        deferredImages.remove(image)
+        if (image is FeedThumbnail) image.deferred = null
+        releasedImages.remove(image)
         val edge = imageEdge(kind, image)
         val existing = thumbnails.get("${kind.folder}/$edge/$url")
         if (existing != null) {
@@ -8335,6 +8478,10 @@ class MainActivity : Activity() {
             bitmap?.let { bitmap ->
                 runOnUiThread {
                     if (!isDestroyed && imageWindow[image]?.first == url) {
+                        if (image is FeedThumbnail && !image.isAttachedToWindow) {
+                            image.deferred = { loadImage(url, image, kind, onBitmap, fallback) }
+                            return@runOnUiThread
+                        }
                         // Fondu seulement si la case était vide : une image qui en remplace une autre ne clignote pas.
                         val replacing = image.drawable != null
                         image.setImageBitmap(bitmap)
@@ -8353,41 +8500,49 @@ class MainActivity : Activity() {
 
     /** Toutes les images chargées (références faibles) avec leur adresse, pour pouvoir les vider puis les recharger. */
     private val imageWindow = java.util.WeakHashMap<ImageView, Pair<String, ImageKind>>()
-    private val deferredImages = java.util.WeakHashMap<ImageView, Pair<((android.graphics.Bitmap) -> Unit)?, String?>>()
     private val releasedImages = java.util.WeakHashMap<ImageView, Boolean>()
-    private var lastTrim = 0L
+    private var trimScheduled = false
 
-    /**
-     * Comme Instagram ou TikTok : en défilant, les images à plus de 3 écrans sont vidées (la mémoire est rendue),
-     * celles qui reviennent à moins de 1,5 écran sont rechargées depuis le cache (mémoire puis disque, sans réseau).
-     * Les cartes restent en place : la page ne saute pas.
-     */
-    private fun trimImages(force: Boolean = false) {
-        val now = android.os.SystemClock.uptimeMillis()
-        if (!force && now - lastTrim < 80 && deferredImages.isEmpty()) return
-        lastTrim = now
-        val screenHeight = resources.displayMetrics.heightPixels
-        val position = IntArray(2)
-        imageWindow.entries.toList().forEach { (image, source) ->
-            if (!image.isAttachedToWindow || image.height == 0) return@forEach
-            image.getLocationOnScreen(position)
-            val top = position[1]
-            val bottom = top + image.height
-            val distance = when {
-                bottom < 0 -> -bottom
-                top > screenHeight -> top - screenHeight
-                else -> 0
+    /** Regroupe les événements de défilement, y compris le dernier avant l’arrêt. */
+    private fun trimImages() {
+        if (trimScheduled) return
+        trimScheduled = true
+        window.decorView.postDelayed({
+            trimScheduled = false
+            if (isDestroyed) return@postDelayed
+            val position = IntArray(2)
+            imageWindow.entries.toList().forEach { (image, source) ->
+                if (image.isAttachedToWindow) updateImageWindow(image, source, position)
             }
-            if (distance <= screenHeight && deferredImages.containsKey(image)) {
-                val (callback, fallback) = deferredImages.remove(image) ?: return@forEach
-                loadImage(source.first, image, source.second, callback, fallback)
-            } else if (distance > screenHeight * 3 && image.drawable != null && releasedImages[image] != true) {
-                image.animate().cancel()
-                image.setImageDrawable(null)
-                releasedImages[image] = true
-            } else if (distance < screenHeight * 3 / 2 && releasedImages.remove(image) == true) {
-                loadImage(source.first, image, source.second)
-            }
+        }, 64L)
+    }
+
+    private fun updateImageWindow(image: ImageView, source: Pair<String, ImageKind>, position: IntArray) {
+        if (image.height == 0) return
+        image.getLocationOnScreen(position)
+        val metrics = resources.displayMetrics
+        fun distance(start: Int, size: Int, screen: Int) = maxOf(0, -start - size, start - screen)
+        val vertical = distance(position[1], image.height, metrics.heightPixels)
+        val horizontal = if (image is FeedThumbnail) distance(position[0], image.width, metrics.widthPixels) else 0
+        val near = vertical <= metrics.heightPixels && horizontal <= metrics.widthPixels
+        val far = vertical > 2 * metrics.heightPixels || horizontal > 2 * metrics.widthPixels
+        if (near) {
+            val request = (image as? FeedThumbnail)?.deferred
+            if (request != null) request()
+            else if (releasedImages.remove(image) == true) loadImage(source.first, image, source.second)
+        } else if (far && image.drawable != null) {
+            image.animate().cancel()
+            image.setImageDrawable(null)
+            image.alpha = 1f
+            releasedImages[image] = true
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            thumbnails.trimToSize(thumbnails.maxSize() / 4)
+            shortPreload?.discard()
         }
     }
 
@@ -9332,7 +9487,8 @@ class MainActivity : Activity() {
             directFullscreen -> setDirectFullscreen(false)
             fullscreen != null -> exitFullscreen()
             screen == Screen.WATCH || screen == Screen.SHORT_PLAYER -> show(watchBack, watchBackY)
-            screen == Screen.STUDIO -> show(Screen.LIBRARY)
+            screen == Screen.STUDIO -> show(if (studioFromGallery) Screen.CAPTURES else Screen.LIBRARY)
+            screen == Screen.CAPTURES -> show(Screen.LIBRARY)
             screen == Screen.CHANNEL -> show(channelBack, channelBackY)
             screen == Screen.SETTINGS && settingsPage != null -> openSettings()
             screen == Screen.SETTINGS -> show(settingsOrigin, settingsOffset)
@@ -9356,7 +9512,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == YouTubeAccount.AUTHORIZE) account.receive(resultCode, data)
-        if (requestCode == Studio.OPEN_VIDEO && resultCode == RESULT_OK) data?.data?.let(studio::open)
+        if (requestCode == Studio.OPEN_VIDEO && resultCode == RESULT_OK) data?.data?.let { studio.open(it) }
         if (resultCode == RESULT_OK) data?.data?.let { uri ->
             when (requestCode) {
                 CAPTURE_FOLDER -> {
@@ -9382,6 +9538,7 @@ class MainActivity : Activity() {
         diagnosticMonitor.stop()
         feedPreview.resume(false)
         inForeground = false
+        cancelAutomaticAdvance()
         shortPreload?.discard()
         playbackWatch?.interrupt()
         checkpointPlayback()
@@ -9405,6 +9562,7 @@ class MainActivity : Activity() {
         player?.onResume()
         player?.evaluateJavascript("window.digtubeWatchEnabled = true", null)
         if (screen == Screen.SETTINGS) updatePanel.consumePermissionReturn()
+        if (screen == Screen.CAPTURES) gallery.reload()
     }
 
     override fun onDestroy() {
