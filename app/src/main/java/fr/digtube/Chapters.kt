@@ -1,7 +1,34 @@
 package fr.digtube
 
-/** Chapitre d’une vidéo : début (secondes), titre et miniature éventuelle. */
-internal data class Chapter(val start: Double, val title: String, val thumbnail: String? = null)
+/**
+ * Chapitre d’une vidéo : début (secondes), titre, miniature éventuelle et, à défaut d’une vraie miniature,
+ * l’image du début du chapitre prise dans les planches d’aperçu ([frame]).
+ */
+internal data class Chapter(val start: Double, val title: String, val thumbnail: String? = null,
+                            val frame: ChapterFrame? = null)
+
+/** Image prise dans une planche d’aperçu : adresse de la planche et rectangle de l’image (en pixels). */
+internal data class ChapterFrame(val url: String, val left: Int, val top: Int, val width: Int, val height: Int)
+
+/**
+ * Planches d’aperçu de YouTube (« storyboards ») : les petites images qui défilent quand on fait glisser la barre
+ * de lecture. Chaque planche est une grille de [columns] × [rows] images, une toutes les [durationPerFrame] ms.
+ */
+internal data class Storyboard(val urls: List<String>, val frameWidth: Int, val frameHeight: Int, val totalCount: Int,
+                               val durationPerFrame: Int, val columns: Int, val rows: Int) {
+    val usable get() = urls.isNotEmpty() && frameWidth > 0 && frameHeight > 0 && totalCount > 0 &&
+        durationPerFrame > 0 && columns > 0 && rows > 0
+
+    /** Image montrée à [seconds] (la dernière si on dépasse la fin), ou null si la planche manque. */
+    fun frameAt(seconds: Double): ChapterFrame? {
+        if (!usable) return null
+        val index = (seconds.coerceAtLeast(0.0) * 1000 / durationPerFrame).toLong().coerceIn(0L, totalCount - 1L).toInt()
+        val perPage = columns * rows
+        val url = urls.getOrNull(index / perPage) ?: return null
+        val cell = index % perPage
+        return ChapterFrame(url, cell % columns * frameWidth, cell / columns * frameHeight, frameWidth, frameHeight)
+    }
+}
 
 /**
  * Chapitres écrits dans une description (« 00:00 Intro », « 1:02:03 - Fin »…), avec les règles de YouTube :
@@ -26,6 +53,24 @@ internal object Chapters {
         if (chapters.size < 3 || chapters.first().start != 0.0) return emptyList()
         if (chapters.zipWithNext().any { (a, b) -> b.start <= a.start }) return emptyList()
         return chapters
+    }
+
+    /**
+     * Image de chaque chapitre tirée des planches d’aperçu quand YouTube ne donne pas de vraies miniatures (souvent,
+     * toutes les « miniatures » de chapitres sont celle de la vidéo). L’image est prise un peu après le début du
+     * chapitre (2 s au plus, la moitié du chapitre s’il est très court) pour éviter un fondu ou un écran noir.
+     * Les planches les plus grandes sont choisies (images les plus nettes).
+     */
+    fun withFrames(chapters: List<Chapter>, storyboards: List<Storyboard>, duration: Double?): List<Chapter> {
+        if (chapters.size < 2) return chapters
+        val real = chapters.mapNotNull { it.thumbnail?.takeIf(String::isNotBlank) }.toSet().size > 1
+        if (real) return chapters
+        val board = storyboards.filter { it.usable }.maxByOrNull { it.frameWidth } ?: return chapters
+        return chapters.mapIndexed { index, chapter ->
+            val end = chapters.getOrNull(index + 1)?.start ?: duration?.takeIf { it > chapter.start }
+            val offset = if (end == null) 2.0 else minOf(2.0, (end - chapter.start) / 2)
+            chapter.copy(frame = board.frameAt(chapter.start + offset))
+        }
     }
 
     /** Index du chapitre en cours à [position] (secondes). */

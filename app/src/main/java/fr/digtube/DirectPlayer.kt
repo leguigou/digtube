@@ -228,9 +228,7 @@ internal class DirectPlayer(
         quality = media.quality
         captionsLanguage = media.captionLanguage
         captionsAvailable = captionsLanguage != null
-        chapterItems = runCatching { media.info.streamSegments.orEmpty()
-            .map { Chapter(it.startTimeSeconds.toDouble(), it.title.orEmpty(), it.previewUrl) }.sortedBy { it.start } }
-            .getOrDefault(emptyList()).takeIf { it.size > 1 } ?: Chapters.fromDescription(media.info.description?.content.orEmpty())
+        chapterItems = Extraction.chapters(media.info)
         chapters = chapterItems.map { it.start to it.title }
         if (mode != Mode.SHORT) publishInfo(media.info)
         if (startAt > 0) exo.setMediaSource(media.source, (startAt * 1000).toLong())

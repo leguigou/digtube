@@ -7935,6 +7935,45 @@ class MainActivity : Activity() {
 
     internal val imageStore by lazy { ImageStore(this) }
 
+    /** Un verrou par planche d’aperçu : deux chapitres de la même planche ne la téléchargent pas deux fois. */
+    private val frameSheets = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    /**
+     * Image d’une planche d’aperçu (chapitres). La planche est gardée dans le cache disque des miniatures, puis
+     * découpée ; seule l’image découpée reste en mémoire vive. Si la planche manque, [fallback] est affichée.
+     */
+    internal fun frameImage(frame: ChapterFrame, fallback: String?): ImageView {
+        val image = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val key = "${frame.url}#${frame.left},${frame.top}"
+        thumbnails.get(key)?.let { image.setImageBitmap(it); return image }
+        images.execute {
+            if (frameSheets.size > 200) frameSheets.clear()
+            val sheet = synchronized(frameSheets.getOrPut(frame.url) { Any() }) {
+                imageStore.read(ImageKind.VIDEOS, frame.url) ?: runCatching { connect(frame.url) { it.readBytes() } }
+                    .getOrNull()?.let { bytes ->
+                        imageStore.decode(ImageKind.VIDEOS, bytes)?.also { imageStore.write(ImageKind.VIDEOS, frame.url, bytes) }
+                    }
+            }
+            val cut = sheet?.takeIf { frame.left + frame.width <= it.width && frame.top + frame.height <= it.height }
+                ?.let { runCatching { android.graphics.Bitmap.createBitmap(it, frame.left, frame.top, frame.width, frame.height) }.getOrNull() }
+            if (cut != null) thumbnails.put(key, cut)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (cut == null) {
+                    fallback?.takeIf { it.isNotBlank() }?.let { loadImage(it, image) }
+                    return@runOnUiThread
+                }
+                image.setImageBitmap(cut)
+                image.alpha = 0f
+                image.animate().alpha(1f).setDuration(180).start()
+            }
+        }
+        return image
+    }
+
     /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
     internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
                            onBitmap: ((android.graphics.Bitmap) -> Unit)? = null, fallback: String? = null) {
@@ -8587,7 +8626,7 @@ class MainActivity : Activity() {
         }
         sheet.addView(sheetHead("Chapitres · ${chapters.size}", dialog), LinearLayout.LayoutParams(-1, -2))
         val current = position?.let { Chapters.indexAt(chapters, it) }
-        val thumbnails = chapters.any { !it.thumbnail.isNullOrBlank() }
+        val thumbnails = chapters.any { !it.thumbnail.isNullOrBlank() || it.frame != null }
         val list = column()
         var currentRow: View? = null
         chapters.forEachIndexed { index, chapter ->
@@ -8606,9 +8645,9 @@ class MainActivity : Activity() {
                     background = rounded(surface, 12)
                     clipToOutline = true
                 }
-                chapter.thumbnail?.takeIf { it.isNotBlank() }?.let { url ->
-                    frameView.addView(image(url), FrameLayout.LayoutParams(-1, -1))
-                }
+                val picture = chapter.frame?.let { frameImage(it, chapter.thumbnail) }
+                    ?: chapter.thumbnail?.takeIf { it.isNotBlank() }?.let { image(it) }
+                picture?.let { frameView.addView(it, FrameLayout.LayoutParams(-1, -1)) }
                 item.addView(frameView, LinearLayout.LayoutParams(dp(112), dp(63)).apply { marginEnd = dp(12) })
             } else {
                 item.addView(icon(if (active) Glyph.PLAY else Glyph.LIST, if (active) accent else muted),
