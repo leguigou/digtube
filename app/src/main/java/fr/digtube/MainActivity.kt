@@ -179,6 +179,9 @@ class MainActivity : Activity() {
     private var query = ""
     private var shortResults = Page<Video>(emptyList())
     private var shortQuery = ""
+    private var shortSearching = false
+    private var settingsOrigin = Screen.HOME
+    private var settingsOffset = 0
     private class ShortSession(val source: ShortsFeed, seeds: List<Video>, val knownChannels: Set<String>,
                                val recent: Set<String>, val mode: ShortFeedMode) {
         val items = mutableListOf<Video>()
@@ -514,6 +517,12 @@ class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (next == Screen.LIBRARY || next == Screen.CHANNELS)
+                    header.addView(iconButton(Glyph.SETTINGS, "Réglages") { openSettings() })
+                if (next == Screen.SHORTS) {
+                    if (shortSearching) header.addView(iconButton(Glyph.CLOSE, "Fermer la recherche") { toggleShortSearch(false) })
+                    else header.addView(iconButton(Glyph.SEARCH, "Rechercher des Shorts") { toggleShortSearch(true) })
+                }
                 if (next == Screen.CHANNEL) {
                     // Loupe du haut : la page Recherche de l’appli (la recherche dans la chaîne reste dans son onglet).
                     header.addView(iconButton(Glyph.SEARCH, "Rechercher") { show(Screen.SEARCH) })
@@ -1014,10 +1023,11 @@ class MainActivity : Activity() {
      * le bouton retour mène à la grille. Sans Short encore prêt, la grille s’affiche et le premier arrivé s’ouvre.
      */
     private fun openShortsTab() {
+        if (shortSearching) return show(Screen.SHORTS)
         val session = ensureShortSession()
-        if (session.items.isEmpty() || shortQuery.isNotBlank()) {
+        if (session.items.isEmpty()) {
             show(Screen.SHORTS)
-            shortsAutoOpen = shortQuery.isBlank()
+            shortsAutoOpen = true
             return
         }
         playShortsTab(session)
@@ -2019,8 +2029,10 @@ class MainActivity : Activity() {
         val currentQuery = if (short) shortQuery else query
         val currentResults = if (short) shortResults else searchResults
         if (!short && currentQuery.isBlank()) searchHero()
-        val field = searchBar(body, if (short) "Sujet ou mot-clé" else "Rechercher sur YouTube", currentQuery,
-            autofocus = !short && currentQuery.isBlank(), onCleared = if (short) null else ({
+        val field = searchBar(body, if (short) "Shorts, sujet ou #tag" else "Rechercher sur YouTube", currentQuery,
+            autofocus = currentQuery.isBlank(), onCleared = if (short) ({
+                if (screen == Screen.SHORTS && shortSearching) toggleShortSearch(true)
+            }) else ({
                 if (screen == Screen.SEARCH && query.isNotBlank()) {
                     query = ""
                     searchResults = Page(emptyList())
@@ -2189,7 +2201,7 @@ class MainActivity : Activity() {
         task({ catalog.search(term, short, if (more) old.next else null) }) { page ->
             val result = Page((if (more) old.items + page.items else page.items).distinctBy(Video::id), page.next)
             if (!more) library.rememberSearch(term)
-            if (short) { shortQuery = term; shortResults = result } else { query = term; searchResults = result }
+            if (short) { shortSearching = true; shortQuery = term; shortResults = result } else { query = term; searchResults = result }
             show(if (short) Screen.SHORTS else Screen.SEARCH)
         }
     }
@@ -2575,7 +2587,15 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun toggleShortSearch(open: Boolean) {
+        shortSearching = open
+        shortQuery = ""
+        shortResults = Page(emptyList())
+        show(Screen.SHORTS)
+    }
+
     private fun shorts() {
+        if (shortSearching) return search(true)
         val session = ensureShortSession()
         val modes = ShortFeedMode.entries
         segmented(modes.map(ShortFeedMode::title), session.mode.ordinal, minTouchHeight = 48) {
@@ -2649,12 +2669,10 @@ class MainActivity : Activity() {
         }
         shortSessionChanged = ::render
         onNearBottom = {
-            if (shortQuery.isBlank()) {
-                if (session.items.size > budget) {
-                    budget += page
-                    render()
-                } else loadShortPage(session, preferBuffered = true)
-            }
+            if (session.items.size > budget) {
+                budget += page
+                render()
+            } else loadShortPage(session, preferBuffered = true)
         }
         render()
         // Retour du lecteur : la grille s’ouvre sur la rangée du Short qu’on regardait, pas en haut de la liste.
@@ -2673,11 +2691,6 @@ class MainActivity : Activity() {
                     scroll.scrollTo(0, (y - dp(12)).coerceAtLeast(0))
                 }
             }
-        }
-        if (session.mode != ShortFeedMode.SUBSCRIPTIONS) {
-            gap(body)
-            section(body, "Rechercher des Shorts", null)
-            search(true)
         }
         if (session.items.size < 12) loadShortPage(session)
     }
@@ -2790,7 +2803,7 @@ class MainActivity : Activity() {
                     playShortsTab(session)
                     return@runOnUiThread
                 }
-                val activeGrid = screen == Screen.SHORTS && shortSession === session && shortQuery.isBlank()
+                val activeGrid = screen == Screen.SHORTS && shortSession === session && !shortSearching
                 val activePlayer = screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
                 if (warmUp && (activeGrid || activePlayer)) {
                     loadShortPage(session, retry = true)
@@ -2816,7 +2829,7 @@ class MainActivity : Activity() {
                 }
                 if (screen == Screen.SHORTS && shortSession === session && result.failure == null) {
                     readingOrigin?.post {
-                        if (shortSession === session && screen == Screen.SHORTS && shortQuery.isBlank()) {
+                        if (shortSession === session && screen == Screen.SHORTS && !shortSearching) {
                             if (session.items.size < 20) loadShortPage(session, preferBuffered = true) else checkNearBottom()
                         }
                     }
@@ -2831,8 +2844,7 @@ class MainActivity : Activity() {
         listOf(
             Triple<Glyph, String, () -> Unit>(Glyph.HISTORY, "Historique", { openHistory(0) }),
             Triple<Glyph, String, () -> Unit>(Glyph.STUDIO, "Atelier", { show(Screen.STUDIO) }),
-            Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Lien", { openLink() }),
-            Triple<Glyph, String, () -> Unit>(Glyph.SETTINGS, "Réglages", { openSettings() })
+            Triple<Glyph, String, () -> Unit>(Glyph.LINK, "Lien", { openLink() })
         ).forEachIndexed { index, (glyph, name, action) ->
             tiles.addView(tile(glyph, name, action), LinearLayout.LayoutParams(0, -2, 1f).apply {
                 if (index > 0) marginStart = dp(8)
@@ -3324,6 +3336,7 @@ class MainActivity : Activity() {
                 if (playerDrag != null) return true
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                if (playerDrag == PlayerDrag.SEEK) direct?.endFrameGesture()
                 val consumed = playerDrag != null
                 playerGesture = false
                 playerDrag = null
@@ -3337,7 +3350,11 @@ class MainActivity : Activity() {
                 playerDrag = null
                 when (drag) {
                     PlayerDrag.SEEK -> {
-                        if (direct != null) return true
+                        if (direct != null) {
+                            // Un cran unique est une commande précise, même si le décodage est encore en cours.
+                            if (abs(framesStepped) != 1) direct?.endFrameGesture()
+                            return true
+                        }
                         val dx = event.rawX - touchX
                         if (playerPaused && abs(dx) >= dp(38)) seekPausedVideo(if (dx < 0) .25 else -.25)
                         return true
@@ -3690,6 +3707,8 @@ class MainActivity : Activity() {
         }
     }
 
+    private var subscriptionFilter = ""
+
     private fun subscriptions(followed: List<Channel>) {
         val head = row().apply { setPadding(0, dp(2), 0, dp(2)) }
         head.addView(chip("Récents", channelsSort == 0) { channelsSort = 0; show(Screen.CHANNELS) })
@@ -3701,21 +3720,12 @@ class MainActivity : Activity() {
             empty(body, Glyph.CHANNELS, "Tu n’es abonné à aucune chaîne dans DigTube. Ajoute-en une, ou cherche un @pseudo et touche S’abonner.")
         } else {
             val ordered = if (channelsSort == 1) followed.sortedBy { it.name.lowercase(Locale.FRENCH) } else followed.reversed()
-            val rows = mutableListOf<Pair<String, View>>()
-            if (ordered.size > 8) {
-                // Filtre instantané : masque les lignes sans reconstruire la page (le clavier reste ouvert).
-                val filter = input("Filtrer mes ${ordered.size} abonnements")
-                filter.addTextChangedListener(object : android.text.TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                    override fun afterTextChanged(s: android.text.Editable?) {
-                        val term = s?.toString().orEmpty().trim().lowercase(Locale.FRENCH)
-                        rows.forEach { (name, view) -> view.visibility = if (term.isEmpty() || term in name) View.VISIBLE else View.GONE }
-                    }
-                })
-                body.addView(filter)
-            }
-            ordered.forEach { channel ->
+            val index = SubscriptionIndex(ordered)
+            val hint = if (ordered.size == 1) "Rechercher un abonnement" else "Rechercher parmi mes ${ordered.size} abonnements"
+            val filter = input(hint, subscriptionFilter)
+            body.addView(filter)
+            val rows = column().also(body::addView)
+            fun append(channel: Channel) {
                 val line = row().apply {
                     setPadding(dp(4), dp(5), 0, dp(5))
                     background = ripple(Color.TRANSPARENT, 18)
@@ -3745,9 +3755,37 @@ class MainActivity : Activity() {
                         }
                     }
                 })
-                body.addView(line, LinearLayout.LayoutParams(-1, -2))
-                rows += channel.name.lowercase(Locale.FRENCH) to line
+                if (subscriptionFilter.isNotBlank() && subscriptionFilter != channel.name) {
+                    line.addView(iconButton(Glyph.EXTERNAL, "Compléter avec ${channel.name}") {
+                        filter.setText(channel.name)
+                        filter.setSelection(channel.name.length)
+                    }.apply { rotationY = 180f })
+                }
+                rows.addView(line, LinearLayout.LayoutParams(-1, -2))
             }
+            fun renderMatches(offset: Int) {
+                rows.removeAllViews()
+                val matches = index.matches(subscriptionFilter)
+                if (matches.isEmpty()) rows.addView(label("Aucun abonnement trouvé.", 16, muted))
+                var shown = 0
+                fun loadBatch(count: Int) {
+                    val end = minOf(matches.size, shown + count)
+                    while (shown < end) append(matches[shown++])
+                    if (shown == matches.size) onNearBottom = null
+                }
+                onNearBottom = { loadBatch(20) }
+                loadBatch(20 + offset / dp(50).coerceAtLeast(1))
+                rows.post { if (rows.isAttachedToWindow) checkNearBottom() }
+            }
+            renderMatches(restoreScrollY)
+            filter.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    subscriptionFilter = s.toString()
+                    renderMatches(0)
+                }
+            })
         }
         gap(body)
         body.addView(button("Voir mes recommandations", glyph = Glyph.SPARK) {
@@ -4562,6 +4600,9 @@ class MainActivity : Activity() {
         fallback.visibility = View.GONE
         shortFallback = fallback
         header.addView(fallback)
+        header.addView(iconButton(Glyph.SEARCH, "Rechercher des Shorts", white) { toggleShortSearch(true) }.apply {
+            background = ripple(0x70000000, 24)
+        })
         val options = iconButton(Glyph.MORE, "Options du Short", white).apply { background = ripple(0x70000000, 24) }
         header.addView(options)
         chrome.addView(header, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -4847,6 +4888,8 @@ class MainActivity : Activity() {
         }
     }
 
+    private var capturePending = false
+
     /** Capture la zone du lecteur dans Images/DigTube. */
     private fun captureShort(web: View, video: Video) {
         val controls = shortChrome ?: return
@@ -4867,13 +4910,19 @@ class MainActivity : Activity() {
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     /** [trigger] : bouton appareil photo touché, animé comme un déclencheur (flash sur la vidéo une fois l’image prise). */
     private fun captureShortFrame(web: View, video: Video, trigger: View? = null, restoreControls: () -> Unit) {
+        if (capturePending) {
+            restoreControls()
+            return
+        }
+        capturePending = true
         val directPlayer = direct?.takeIf { it.view === web }
         if (directPlayer == null) {
-            copyVideoFrame(web, video, trigger, restoreControls) { true }
+            copyVideoFrame(web, video, trigger, restoreControls) { player === web && web.isAttachedToWindow }
             return
         }
         directPlayer.whenCaptureReady { revision ->
             if (revision == null || direct !== directPlayer || isDestroyed) {
+                capturePending = false
                 restoreControls()
                 if (direct === directPlayer && !isDestroyed) notice("La capture attendait une image qui a changé.", short = true)
             } else {
@@ -4889,6 +4938,8 @@ class MainActivity : Activity() {
                                stillCurrent: () -> Boolean) {
         trigger?.let(CameraEffect::shutter)
         if (web.width == 0 || web.height == 0) {
+            capturePending = false
+            notice("Attends que la vidéo soit visible avant de capturer.")
             restoreControls()
             return
         }
@@ -4899,46 +4950,70 @@ class MainActivity : Activity() {
         val videoSurface = (web as? androidx.media3.ui.PlayerView)?.videoSurfaceView as? android.view.SurfaceView
         // Flux direct : capture à la définition réelle de la vidéo (pas à la taille de l’écran).
         val native = (web as? androidx.media3.ui.PlayerView)?.player?.videoSize?.takeIf { it.width > 0 && it.height > 0 }
-        val bitmap = android.graphics.Bitmap.createBitmap(native?.width ?: videoSurface?.width?.takeIf { it > 0 } ?: web.width,
-            native?.height ?: videoSurface?.height?.takeIf { it > 0 } ?: web.height, android.graphics.Bitmap.Config.ARGB_8888)
-        runCatching {
-            val copied = android.view.PixelCopy.OnPixelCopyFinishedListener { result ->
-                restoreControls()
-                if (!stillCurrent()) {
-                    bitmap.recycle()
-                } else if (result != android.view.PixelCopy.SUCCESS) {
-                    bitmap.recycle()
-                    notice("La capture a échoué (code $result).")
-                } else if (isBlank(bitmap)) {
-                    bitmap.recycle()
-                    notice("Image noire : ce téléphone ne permet pas de capturer la vidéo depuis l’appli.")
-                } else {
-                    // L’image est copiée : le flash peut couvrir la vidéo sans apparaître sur la capture.
-                    CameraEffect.flash(web)
-                    images.execute {
-                        val saved = runCatching { savePicture(bitmap, "DigTube-${video.id}-${System.currentTimeMillis()}.png") }
-                        // Aperçu réduit pour la bannière (l’original, en pleine définition, est libéré tout de suite).
-                        val preview = saved.getOrNull()?.let {
-                            val height = dp(56)
-                            android.graphics.Bitmap.createScaledBitmap(bitmap, maxOf(1, bitmap.width * height / bitmap.height), height, true)
-                        }
-                        bitmap.recycle()
-                        runOnUiThread {
-                            val uri = saved.getOrNull()
-                            if (uri != null) library.recordCapture(knownVideos.get(video.id) ?: video)
-                            if (uri != null && preview != null && !isDestroyed) captureBanner(preview, uri)
-                            else notice("La capture n’a pas pu être enregistrée.")
-                        }
-                    }
+        val bitmap = try {
+            android.graphics.Bitmap.createBitmap(native?.width ?: videoSurface?.width?.takeIf { it > 0 } ?: web.width,
+                native?.height ?: videoSurface?.height?.takeIf { it > 0 } ?: web.height, android.graphics.Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            capturePending = false
+            restoreControls()
+            notice("Mémoire insuffisante pour capturer cette image.")
+            return
+        }
+        val handler = android.os.Handler(mainLooper)
+        fun fail(message: String) {
+            bitmap.recycle()
+            capturePending = false
+            restoreControls()
+            if (!isDestroyed && web.isAttachedToWindow) notice(message)
+        }
+        fun save() {
+            restoreControls()
+            CameraEffect.flash(web)
+            images.execute {
+                val saved = runCatching { savePicture(bitmap, "DigTube-${video.id}-${System.currentTimeMillis()}.png") }
+                val preview = saved.getOrNull()?.let {
+                    val height = dp(56)
+                    runCatching {
+                        android.graphics.Bitmap.createScaledBitmap(bitmap, maxOf(1, bitmap.width * height / bitmap.height), height, true)
+                    }.getOrNull()
+                }
+                if (preview !== bitmap) bitmap.recycle()
+                runOnUiThread {
+                    capturePending = false
+                    val uri = saved.getOrNull()
+                    if (uri != null) library.recordCapture(knownVideos.get(video.id) ?: video)
+                    if (isDestroyed) preview?.recycle()
+                    else if (uri != null && preview != null) captureBanner(preview, uri)
+                    else if (uri != null) notice("Capture enregistrée.")
+                    else notice("Enregistrement impossible. Vérifie le dossier et l’espace disponible.")
                 }
             }
-            if (videoSurface != null) android.view.PixelCopy.request(videoSurface, bitmap, copied, android.os.Handler(mainLooper))
-            else android.view.PixelCopy.request(window, area, bitmap, copied, android.os.Handler(mainLooper))
-        }.onFailure {
-            restoreControls()
-            bitmap.recycle()
-            notice("La capture n’est pas disponible sur cet appareil.")
         }
+        fun copy(attempt: Int) {
+            if (isDestroyed || !stillCurrent()) return fail("L’image a changé avant la capture.")
+            val copied = android.view.PixelCopy.OnPixelCopyFinishedListener { result ->
+                val success = result == android.view.PixelCopy.SUCCESS
+                val blank = success && isBlank(bitmap)
+                val temporary = result == android.view.PixelCopy.ERROR_SOURCE_NO_DATA ||
+                    result == android.view.PixelCopy.ERROR_TIMEOUT || result == android.view.PixelCopy.ERROR_SOURCE_INVALID
+                when {
+                    isDestroyed || !stillCurrent() -> fail("L’image a changé avant la capture.")
+                    (temporary || blank) && attempt < 2 -> handler.postDelayed({ copy(attempt + 1) }, 60L * (attempt + 1))
+                    !success -> fail("Image indisponible (code $result). Réessaie une fois la vidéo stabilisée.")
+                    blank && videoSurface == null -> fail("Image noire. La capture du lecteur intégré est indisponible.")
+                    else -> save()
+                }
+            }
+            try {
+                if (videoSurface != null) android.view.PixelCopy.request(videoSurface, bitmap, copied, handler)
+                else android.view.PixelCopy.request(window, area, bitmap, copied, handler)
+            } catch (_: IllegalArgumentException) {
+                copied.onPixelCopyFinished(android.view.PixelCopy.ERROR_SOURCE_INVALID)
+            } catch (_: RuntimeException) {
+                fail("La capture n’est pas disponible sur cet appareil.")
+            }
+        }
+        copy(0)
     }
 
     private fun isBlank(bitmap: android.graphics.Bitmap): Boolean {
@@ -5181,7 +5256,7 @@ class MainActivity : Activity() {
                 file
             }
             saved.getOrNull()?.let { return it }
-            runOnUiThread { notice("Le dossier choisi n’est plus accessible : capture enregistrée dans Images/DigTube.") }
+            runOnUiThread { notice("Le dossier choisi n’est plus accessible : nouvel essai dans Images/DigTube.") }
         }
         val resolver = contentResolver
         val values = android.content.ContentValues().apply {
@@ -5785,6 +5860,10 @@ class MainActivity : Activity() {
 
     /** Ouvre les réglages sur leur menu ou directement sur une rubrique. */
     internal fun openSettings(page: SettingsPage? = null) {
+        if (screen != Screen.SETTINGS) {
+            settingsOrigin = screen.takeIf { it == Screen.CHANNELS || it == Screen.LIBRARY } ?: Screen.HOME
+            settingsOffset = if (settingsOrigin == screen) readingOrigin?.scrollY ?: 0 else 0
+        }
         settingsPage = page
         show(Screen.SETTINGS)
     }
@@ -7749,13 +7828,16 @@ class MainActivity : Activity() {
         }
         fun tool(glyph: Glyph, text: String, direction: Int = 0, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
             // Flèche maintenue : image par image en continu, au rythme où le lecteur affiche chaque image.
+            var tracking = false
             var held = false
             val repeat = object : Runnable {
                 override fun run() {
-                    if (!isShown) return
-                    held = true
-                    if (player.stepIdle) player.step(direction)
-                    postDelayed(this, 45)
+                    if (!tracking || !isShown || !hasWindowFocus() || player.wantsToPlay) return
+                    if (player.stepIdle) {
+                        held = true
+                        player.step(direction)
+                    }
+                    postDelayed(this, if (held) 100L else 40L)
                 }
             }
             // Au toucher, une pastille au dégradé de la marque (violet → rose) s’allume derrière l’icône.
@@ -7768,28 +7850,36 @@ class MainActivity : Activity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             addView(glow, 0, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
-            @Suppress("ClickableViewAccessibility")
+            fun stop() {
+                if (!tracking) return
+                tracking = false
+                removeCallbacks(repeat)
+                if (held) player.endFrameGesture()
+                glow.animate().alpha(0f).setStartDelay(100).setDuration(160).start()
+            }
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) = stop()
+            })
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        tracking = true
                         held = false
                         if (direction != 0) postDelayed(repeat, 350)
                         glow.animate().cancel()
                         glow.scaleX = .7f; glow.scaleY = .7f
                         glow.animate().setStartDelay(0).alpha(1f).scaleX(1f).scaleY(1f).setDuration(90).start()
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        removeCallbacks(repeat)
-                        glow.animate().alpha(0f).setStartDelay(140).setDuration(220).start()
-                        // Après un défilement continu, le relâcher ne compte pas comme un pas de plus.
-                        if (held) {
-                            held = false
-                            isPressed = false
-                            return@setOnTouchListener true
-                        }
+                    MotionEvent.ACTION_MOVE -> if (event.x < 0 || event.y < 0 || event.x >= width || event.y >= height) stop()
+                    MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> stop()
+                    MotionEvent.ACTION_UP -> {
+                        val tap = tracking && !held
+                        stop()
+                        if (tap) performClick()
                     }
                 }
-                false
+                true
             }
         }
         bar.addView(tool(Glyph.CHEVRON_LEFT, "Image précédente", -1) { player.step(-1) })
@@ -9245,6 +9335,8 @@ class MainActivity : Activity() {
             screen == Screen.STUDIO -> show(Screen.LIBRARY)
             screen == Screen.CHANNEL -> show(channelBack, channelBackY)
             screen == Screen.SETTINGS && settingsPage != null -> openSettings()
+            screen == Screen.SETTINGS -> show(settingsOrigin, settingsOffset)
+            screen == Screen.SHORTS && shortSearching -> toggleShortSearch(false)
             screen == Screen.HISTORY -> show(historyBack).also { historyBack = Screen.LIBRARY }
             screen == Screen.LOCAL_PLAYLIST -> show(localPlaylistBack)
             screen == Screen.LOCAL_PLAYLISTS -> show(Screen.LIBRARY)
