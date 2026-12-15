@@ -44,6 +44,7 @@ class MainActivity : Activity() {
         const val SPONSOR_PILL = "digtube_sponsor_pill"
         const val PAID_BADGE = "digtube_paid_badge"
         const val CAPTURE_BANNER = "digtube_capture_banner"
+        private val backupWriter = Executors.newSingleThreadExecutor()
         private const val FEED_PAGE = 20
         private const val HOME_SHORT_GRID_SIZE = 4
         private const val HOME_SHORT_CAROUSEL_SIZE = 15
@@ -106,7 +107,7 @@ class MainActivity : Activity() {
     private val shortWorker = Executors.newSingleThreadExecutor()
     private val postReads = Executors.newSingleThreadExecutor()
     private val postWorker = Executors.newFixedThreadPool(2)
-    private val channelPosts by lazy { ChannelPostsCache(java.io.File(cacheDir, "channel_posts")) }
+    private val channelPosts by lazy { ChannelPostsCache(applicationContext) }
     private val images = Executors.newFixedThreadPool(3)
     // Images en mémoire vive : 1/6 de la mémoire de l’appli, entre 28 et 96 Mo (les premières cartes du fil n’en sont
     // plus chassées par les suivantes, ce qui les faisait recharger et clignoter).
@@ -1249,35 +1250,34 @@ class MainActivity : Activity() {
     }
 
     /** Chargement du fil : 3 chaînes à la fois (ménage youtube.com), sur leur propre file. */
+    private data class FeedCheck(val channel: String, val result: Result<Pair<String, List<Video>>>)
+
     private val feedPool = Executors.newFixedThreadPool(3)
     /** Tour d’actualisation déjà servi par une vérification : un nouveau « tirer pour actualiser » raccourcit le délai. */
     private var feedRoundChecked = -1
 
     internal val channelIndex by lazy { ChannelIndex(this) }
 
-    /**
-     * Fil de l’accueil, en deux temps et en parallèle (6 requêtes à la fois) :
-     * 1. vérification légère de TOUTES tes chaînes (80 au plus) : leur flux public, une petite requête chacune. Les
-     *    nouveautés entrent dans l’index des chaînes (gardé sur le téléphone), les désabonnements en sortent ;
-     * 2. chargement complet (durées, vues, Shorts) des seules chaînes qui ont publié du nouveau, les plus récentes
-     *    d’abord (16 au plus ; les autres suivent en approchant du bas du fil).
-     * Le fil vient de l’index : il s’affiche dès la fin de la vérification légère s’il contient déjà des vidéos, sinon
-     * dès que 3 chaînes sont chargées (ou après 1,5 s), puis se complète au plus toutes les 0,6 s. Les 6 premières
-     * cartes restent en place (feedHead). [status] nul : actualisation silencieuse, [done] appelé une fois à la fin.
-     */
+    /** Trois requêtes en vol. Une chaîne prête peut alimenter le fil pendant les autres vérifications. */
     private fun fetchFeed(status: View?, done: (List<Video>) -> Unit) {
         val catalog = Catalog(library.apiKey)
         val all = sources().ifEmpty { listOf("UCLA_DiR1FfKNvjuUpBHmylQ", "UC_x5XG1OV2P6uZZ5FSM9Ttw") }
-        // Une chaîne vérifiée il y a moins de 20 min (5 min après un « tirer pour actualiser ») n’est pas redemandée.
+        // Une actualisation manuelle réduit le délai de vérification à cinq minutes.
         val manual = refreshRound > 0 && refreshRound != feedRoundChecked
         feedRoundChecked = refreshRound
-        val recent = (if (manual) 5 else 20) * 60_000L
+        val favourites = library.likedChannels().mapTo(HashSet(), LikedChannel::id)
+        val followed = library.channels().mapTo(HashSet(), Channel::id)
+        val now = System.currentTimeMillis()
+        val views = library.watched().filter { now - it.at < 30L * 86_400_000 && it.quickSkips < .6 }
+            .groupingBy { it.video.channelId }.eachCount()
         val ids = all.take(LIGHT_SOURCES)
         val background = status == null
         val expected = generation
         val index = channelIndex
         val round = refreshRound
-        var targets = emptyList<String>()
+        val restoreCatalog = background && feedFromSnapshot
+        var restoredOnly = false
+        var targets = 0
         var later = emptyList<String>()
         var lightDone = false
         var arrived = 0
@@ -1317,13 +1317,13 @@ class MainActivity : Activity() {
             if (failed) done(emptyList()) else publish()
             restorePosition()
         }
-        fun finished() = lightDone && arrived == targets.size
+        fun finished() = lightDone && arrived == targets
         fun maybeShow() {
-            if (shown || background || !current() || !lightDone) return
+            if (shown || background || !current()) return
             val ready = !index.isEmpty()
             when {
                 finished() -> firstShow(failed = !ready)
-                ready && (fullOk >= 3 || waited || arrived == 0) -> firstShow(false)
+                ready && (fullOk >= 3 || waited || (lightDone && arrived == 0)) -> firstShow(false)
             }
         }
         fun wrapUp() {
@@ -1332,7 +1332,13 @@ class MainActivity : Activity() {
             if (round != refreshRound) return
             if (background) {
                 adoptSources()
-                done(index.ready())
+                val complete = index.ready()
+                if (restoredOnly && current()) {
+                    feedFromSnapshot = false
+                    feedCache = complete
+                    complete.forEach { knownVideos.put(it.id, it) }
+                    homeFeedShelf?.let { renderFeed(it, complete) }
+                } else done(complete)
                 return
             }
             if (!current()) {
@@ -1359,35 +1365,59 @@ class MainActivity : Activity() {
             // Chaînes plus suivies ni aimées : retirées de l’index avec leurs vidéos.
             index.retain(all)
             // YouTube vient de demander une vérification anti-robot : rien n’est redemandé, le fil vient de l’index.
-            val toCheck = if (YouTubeGuard.blocked) emptyList() else ids.filterNot { index.checkedWithin(it, recent) }
-            // 1. Vérification légère des chaînes, en parallèle.
-            val light = toCheck.map { id -> id to feedPool.submit<Result<Pair<String, List<Video>>>> { runCatching { catalog.feed(id) } } }
-                .map { (id, future) -> id to future.get() }
-            val published = HashMap<String, List<Video>>()
-            val needs = ArrayList<String>()
-            light.forEach { (id, result) ->
-                result.onSuccess { (name, videos) ->
-                    published[id] = videos
-                    if (index.mergeLight(id, name, videos)) needs += id
-                }.onFailure { if (!index.isComplete(id) && !YouTubeGuard.blocked) needs += id }
+            val toCheck = if (YouTubeGuard.blocked) emptyList() else ids.filterNot { id ->
+                val interval = checkInterval(manual, id in favourites, id in followed, views[id] ?: 0, index.latest(id), now)
+                index.checkedWithin(id, interval)
             }
-            if (YouTubeGuard.blocked) needs.clear()
-            // 2. Chargement complet des chaînes qui ont du nouveau, les plus récentes d’abord.
-            val chosen = needs.sortedByDescending(index::latest).take(FULL_SOURCES)
-            runOnUiThread {
-                targets = chosen
-                later = needs.filter { it !in chosen }
-                lightDone = true
-                if (chosen.isEmpty()) wrapUp() else if (!background && current()) maybeShow()
-            }
-            chosen.forEach { id ->
-                feedPool.execute {
-                    runCatching { catalog.uploads(id, published[id]) }.onSuccess { videos ->
-                        index.mergeFull(id, videos)
-                        runOnUiThread { fullOk++ }
+            if (restoreCatalog && toCheck.isNotEmpty()) {
+                val restored = index.ready()
+                runOnUiThread {
+                    if (current() && feedFromSnapshot && restored.isNotEmpty()) {
+                        feedCache = restored
+                        restored.forEach { knownVideos.put(it.id, it) }
+                        homeFeedShelf?.let { renderFeed(it, restored) }
                     }
-                    runOnUiThread { onFull() }
                 }
+            }
+            val checks = java.util.concurrent.ExecutorCompletionService<FeedCheck>(feedPool)
+            val remaining = toCheck.iterator()
+            var pending = 0
+            fun submitNext() {
+                if (!remaining.hasNext() || YouTubeGuard.blocked || isDestroyed) return
+                val id = remaining.next()
+                checks.submit { FeedCheck(id, runCatching { catalog.feed(id) }) }
+                pending++
+            }
+            repeat(3) { submitNext() }
+            val deferred = mutableListOf<String>()
+            var scheduled = 0
+            while (pending > 0) {
+                val (id, result) = checks.take().get()
+                pending--
+                val needsFull = result.fold({ (name, videos) -> index.mergeLight(id, name, videos) },
+                    { !index.isComplete(id) })
+                if (needsFull && !YouTubeGuard.blocked && !isDestroyed) {
+                    if (scheduled < FULL_SOURCES) {
+                        scheduled++
+                        runOnUiThread { targets++ }
+                        feedPool.execute {
+                            val loaded = !YouTubeGuard.blocked && runCatching {
+                                index.mergeFull(id, catalog.uploads(id, result.getOrNull()?.second))
+                            }.isSuccess
+                            runOnUiThread {
+                                if (loaded) fullOk++
+                                onFull()
+                            }
+                        }
+                    } else deferred += id
+                }
+                submitNext()
+            }
+            runOnUiThread {
+                restoredOnly = restoreCatalog && toCheck.isEmpty()
+                later = deferred.sortedByDescending(index::latest)
+                lightDone = true
+                if (finished()) wrapUp() else maybeShow()
             }
         }.start()
         if (!background) feedHandler.postDelayed({ waited = true; maybeShow() }, 1500)
@@ -1467,18 +1497,6 @@ class MainActivity : Activity() {
         resumeShelf(Screen.HOME, 1)
         val shelf = column().also { homeFeedShelf = it }
         body.addView(shelf)
-        // Premier affichage de la session : le fil du lancement précédent s’affiche tout de suite, le frais arrive derrière.
-        if (feedCache == null && refreshRound == 0 && !snapshotTried) {
-            snapshotTried = true
-            channelIndex.ready().takeIf { it.isNotEmpty() }?.let { saved ->
-                feedCache = saved
-                feedFromSnapshot = true
-                saved.forEach { knownVideos.put(it.id, it) }
-                val round = refreshRound
-                // Un « tirer pour actualiser » entre-temps a déjà rechargé le fil : ce résultat est alors ignoré.
-                fetchFeed(null) { fresh -> if (refreshRound == round) offerFreshFeed(shelf, fresh) }
-            }
-        }
         val cached = feedCache
         if (cached != null) {
             renderFeed(shelf, cached)
@@ -1486,7 +1504,28 @@ class MainActivity : Activity() {
             val status = funLoader(listOf("On creuse ton fil…", "On fouille tes chaînes…", "On déniche des pépites…",
                 "On secoue l’algorithme…", "Presque prêt…"), skeletons = 2)
             body.addView(status)
-            fetchFeed(status) { videos -> renderFeed(shelf, videos) }
+            if (refreshRound == 0 && !snapshotTried) {
+                val expected = generation
+                val round = refreshRound
+                feedPool.execute {
+                    val saved = channelIndex.preview()
+                    runOnUiThread {
+                        if (isDestroyed || expected != generation || round != refreshRound) return@runOnUiThread
+                        snapshotTried = true
+                        if (saved.isEmpty()) {
+                            fetchFeed(status) { videos -> renderFeed(shelf, videos) }
+                        } else {
+                            body.removeView(status)
+                            feedCache = saved
+                            feedFromSnapshot = true
+                            saved.forEach { knownVideos.put(it.id, it) }
+                            renderFeed(shelf, saved)
+                            restorePosition()
+                            fetchFeed(null) { fresh -> if (refreshRound == round) offerFreshFeed(shelf, fresh) }
+                        }
+                    }
+                }
+            } else fetchFeed(status) { videos -> renderFeed(shelf, videos) }
         }
         loadDiscovery(shelf)
         loadRelated(shelf)
@@ -1708,8 +1747,12 @@ class MainActivity : Activity() {
             feedHead = head.map(Video::id)
         }
         val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
+        if (!feedFromSnapshot && stream.isNotEmpty()) {
+            val top = (stream.take(14) + clips.take(6)).map(Video::id).distinct()
+            worker.execute { channelIndex.rememberHead(top) }
+        }
         val clipIds = clips.mapTo(HashSet(), Video::id)
-        // Enregistrement en arrière-plan : la liste (jusqu’à 3000 vidéos) est réécrite à chaque fois.
+        // Enregistrement des seules impressions nouvelles de cette session.
         fun impress(items: List<Video>) {
             val ids = items.map(Video::id).filter(impressedThisSession::add)
             if (ids.isNotEmpty()) worker.execute { library.addImpressions(ids) }
@@ -5873,9 +5916,28 @@ class MainActivity : Activity() {
 
     /** Estimation rapide (disque) pour le résumé du menu des réglages. */
     private fun storageQuick(): Long = Space.size(java.io.File(cacheDir, "images")) + Space.size(java.io.File(cacheDir, "updates")) +
-        channelPosts.size() + playerCacheSize()
+        channelPosts.size() + channelIndex.size() + playerCacheSize()
 
     private fun storageControls(box: LinearLayout) {
+        box.addView(label("Cache des images et vidéos", 16, textColor, true))
+        val current = MediaBudget.current(this)
+        box.addView(chipRow(*MediaBudget.entries.map { budget ->
+            chip("${budget.label} · ${budget.mb} Mo", current == budget) {
+                if (budget != MediaBudget.current(this)) {
+                    MediaBudget.choose(this, budget)
+                    images.execute {
+                        ImageKind.entries.forEach(imageStore::trim)
+                        runOnUiThread {
+                            if (!isDestroyed && box.isAttachedToWindow) {
+                                box.removeAllViews()
+                                storageControls(box)
+                            }
+                        }
+                    }
+                }
+            }
+        }.toTypedArray()))
+        box.addView(label("Le lecteur direct applique sa limite au prochain démarrage. Les téléchargements personnels sont conservés.", 13, muted))
         val content = column()
         content.addView(label("Calcul de l’espace utilisé…", 14, muted).apply { setPadding(dp(2), dp(12), 0, dp(12)) })
         box.addView(content)
@@ -5887,13 +5949,14 @@ class MainActivity : Activity() {
             val usage = ImageKind.values().associateWith(imageStore::usage)
             val player = playerCacheSize()
             val posts = channelPosts.size()
+            val catalogBytes = channelIndex.size()
             val updates = Space.size(java.io.File(cacheDir, "updates"))
             val avatarIndex = Space.size(java.io.File(dataDir, "shared_prefs/channel_art.xml"))
             val personal = Space.size(java.io.File(dataDir, "shared_prefs/library.xml"))
             runOnUiThread {
                 if (isDestroyed || !content.isAttachedToWindow) return@runOnUiThread
                 fun images(kind: ImageKind) = usage.getValue(kind).let { (bytes, count) ->
-                    "$count image${if (count > 1) "s" else ""} · limite ${Space.label(kind.cap)}" to bytes }
+                    "$count image${if (count > 1) "s" else ""} · limite ${Space.label(imageStore.cap(kind))}" to bytes }
                 val rows = listOf(
                     images(ImageKind.VIDEOS).let { (amount, bytes) -> CacheRow(Glyph.PLAY, accent, "Miniatures des vidéos",
                         "Aperçus affichés dans l’accueil, la recherche et les chaînes.", bytes, amount) { imageStore.clear(ImageKind.VIDEOS) } },
@@ -5927,7 +5990,7 @@ class MainActivity : Activity() {
                         java.io.File(cacheDir, "updates").listFiles().orEmpty().forEach { it.deleteRecursively() }
                     },
                     CacheRow(Glyph.SEARCH, 0xFF9B6BFF.toInt(), "Résultats et flux en mémoire", "Fils, recherches, pages de chaînes et " +
-                        "vidéos déjà chargés, et index des dernières vidéos de tes chaînes. Libérés aussi à la fermeture de l’appli (sauf l’index).", 0, "$results élément${if (results > 1) "s" else ""}") {
+                        "vidéos déjà chargés, et index des dernières vidéos de tes chaînes. Libérés aussi à la fermeture de l’appli (sauf l’index).", catalogBytes, "$results élément${if (results > 1) "s" else ""}") {
                         feedCache = null; discoveryCache = null
                         // L’index des dernières vidéos de tes chaînes est reconstruit au prochain chargement du fil.
                         channelIndex.clear()
@@ -6660,20 +6723,20 @@ class MainActivity : Activity() {
     private var watchSort = 0
     private var watchFrom: java.time.LocalDate? = null
     private var watchTo: java.time.LocalDate? = null
-    private var watchLimit = 60
+    private var watchLimit = 50
 
     /** Ouvre l’historique sur un onglet : 0 = visionnés, 1 = J’aime, 2 = activité. */
     private fun openHistory(tab: Int, back: Screen = Screen.LIBRARY) {
         historyTab = tab
         historyBack = back
-        watchLimit = 60
+        watchLimit = 50
         show(Screen.HISTORY)
     }
 
     private fun history() {
-        val watched = library.watched()
+        val watched = library.watchIndex()
         segmented(listOf("Visionnés · ${watched.size}", "J’aime · ${library.liked().size + library.likedChannels().size}",
-            "Activité"), historyTab) { historyTab = it; watchLimit = 60; show(Screen.HISTORY) }
+            "Activité"), historyTab) { historyTab = it; watchLimit = 50; show(Screen.HISTORY) }
         when (historyTab) {
             0 -> watchHistory(watched)
             1 -> likesHistory()
@@ -6708,18 +6771,18 @@ class MainActivity : Activity() {
         return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(line) }
     }
 
-    private fun watchHistory(all: List<Watched>) {
+    private fun watchHistory(all: List<WatchSummary>) {
         if (all.isEmpty()) {
             empty(body, Glyph.PLAY, "Les vidéos et Shorts que tu regardes apparaîtront ici, uniquement sur ce téléphone.")
             return
         }
         val zone = java.time.ZoneId.systemDefault()
         fun dayOf(at: Long) = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
-        val shortCount = all.count(Watched::short)
+        val shortCount = all.count(WatchSummary::short)
         body.addView(chipRow(
-            chip("Tout · ${all.size}", watchFilter == 0) { watchFilter = 0; watchLimit = 60; show(Screen.HISTORY) },
-            chip("Vidéos · ${all.size - shortCount}", watchFilter == 1) { watchFilter = 1; watchLimit = 60; show(Screen.HISTORY) },
-            chip("Shorts · $shortCount", watchFilter == 2) { watchFilter = 2; watchLimit = 60; show(Screen.HISTORY) }
+            chip("Tout · ${all.size}", watchFilter == 0) { watchFilter = 0; watchLimit = 50; show(Screen.HISTORY) },
+            chip("Vidéos · ${all.size - shortCount}", watchFilter == 1) { watchFilter = 1; watchLimit = 50; show(Screen.HISTORY) },
+            chip("Shorts · $shortCount", watchFilter == 2) { watchFilter = 2; watchLimit = 50; show(Screen.HISTORY) }
         ))
         body.addView(chipRow(
             chip("Plus récents", watchSort == 0) { watchSort = 0; show(Screen.HISTORY) },
@@ -6768,12 +6831,12 @@ class MainActivity : Activity() {
                 (watchFrom == null || !day.isBefore(watchFrom)) && (watchTo == null || !day.isAfter(watchTo))
         }.let { list ->
             when (watchSort) {
-                1 -> list.sortedBy(Watched::at)
-                2 -> list.sortedWith(compareByDescending<Watched> { it.count }.thenByDescending { it.at })
-                else -> list.sortedByDescending(Watched::at)
+                1 -> list.sortedBy(WatchSummary::at)
+                2 -> list.sortedWith(compareByDescending<WatchSummary> { it.count }.thenByDescending { it.at })
+                else -> list.sortedByDescending(WatchSummary::at)
             }
         }
-        val plays = filtered.sumOf(Watched::count)
+        val plays = filtered.sumOf(WatchSummary::count)
         body.addView(label(when (filtered.size) {
             0 -> "Aucun visionnage pour ces filtres."
             1 -> "1 vidéo · $plays lecture${if (plays > 1) "s" else ""}"
@@ -6782,7 +6845,7 @@ class MainActivity : Activity() {
 
         val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH)
         var group = ""
-        filtered.take(watchLimit).forEach { entry ->
+        library.watchPage(filtered.take(watchLimit)).forEach { entry ->
             if (watchSort != 2) {
                 val title = historyDay(entry.at)
                 if (title != group) {
@@ -6807,7 +6870,7 @@ class MainActivity : Activity() {
         }
         if (filtered.size > watchLimit) {
             body.addView(button("Afficher plus (${filtered.size - watchLimit})", glyph = Glyph.PLUS) {
-                watchLimit += 60
+                watchLimit += 50
                 show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
             })
         }
@@ -6908,8 +6971,8 @@ class MainActivity : Activity() {
 
     /** Page Réglages › Historique et données : chiffres, boutons alignés, dernières actions. */
     private fun dataControls(box: LinearLayout) {
-        val watched = library.watched()
-        val shortsSeen = watched.count(Watched::short)
+        val watched = library.watchIndex()
+        val shortsSeen = watched.count(WatchSummary::short)
         val stats = listOf(
             watched.size - shortsSeen to "Vidéos vues", shortsSeen to "Shorts vus", library.liked().size to "Vidéos aimées",
             library.likedChannels().size to "Chaînes aimées", library.channels().size to "Chaînes suivies",
@@ -7056,12 +7119,13 @@ class MainActivity : Activity() {
      * Ce fichier reste sur le téléphone même si DigTube est désinstallé.
      */
     private fun backupIfChanged() {
-        val signature = library.backupSignature()
-        if (library.isEmpty() || signature == library.backupHash) return
-        val content = library.export()
         val resolver = contentResolver
-        Thread {
+        backupWriter.execute {
+            if (!library.canBackUp() || library.isEmpty()) return@execute
+            val signature = library.backupSignature()
+            if (signature == library.backupHash) return@execute
             val saved = runCatching {
+                val content = library.export()
                 val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
                 val folder = "${android.os.Environment.DIRECTORY_DOWNLOADS}/DigTube/"
                 val existing = resolver.query(collection, arrayOf(android.provider.MediaStore.MediaColumns._ID),
@@ -7077,7 +7141,7 @@ class MainActivity : Activity() {
                 resolver.openOutputStream(target, "wt")!!.use { it.write(content.toByteArray(Charsets.UTF_8)) }
             }
             if (saved.isSuccess) library.backupHash = signature
-        }.start()
+        }
     }
 
     /** Après une réinstallation, propose une fois de récupérer la sauvegarde automatique. */
@@ -7111,11 +7175,20 @@ class MainActivity : Activity() {
     }
 
     private fun writeExport(uri: Uri, json: Boolean) {
-        val content = if (json) library.export() else "\uFEFF" + library.exportCsv()
-        runCatching {
-            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(content.toByteArray(Charsets.UTF_8)) }
-        }.onSuccess { library.note(if (json) "export_json" else "export_csv", "Export ${if (json) "JSON" else "CSV"}"); notice("Données exportées.") }
-            .onFailure { notice("L’export a échoué.") }
+        backupWriter.execute {
+            val result = runCatching {
+                check(library.canBackUp())
+                val content = if (json) library.export() else "\uFEFF" + library.exportCsv()
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (result.isSuccess) {
+                    library.note(if (json) "export_json" else "export_csv", "Export ${if (json) "JSON" else "CSV"}")
+                    notice("Données exportées.")
+                } else notice("L’export a échoué.")
+            }
+        }
     }
 
     private fun readImport(uri: Uri) {
@@ -7914,12 +7987,26 @@ class MainActivity : Activity() {
         }
         // L’adresse de la miniature d’une même vidéo peut changer d’une source à l’autre (flux public, API, page
         // YouTube) : l’image déjà affichée pour cette vidéo sert de remplaçant, la nouvelle la remplace sans fondu.
-        if (thumbnails.get(url) == null) lastThumbs.get(video.id)?.let(thumbnails::get)?.let(image::setImageBitmap)
-        lastThumbs.put(video.id, url)
+        lastThumbs.get(video.id)?.let(thumbnails::get)?.let(image::setImageBitmap)
         // Les miniatures de Shorts fournies par YouTube sont des adresses signées qui expirent (fil gardé d’un
         // lancement à l’autre) : si elle ne répond plus, la miniature standard de la vidéo prend le relais.
         val fallback = "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg".takeIf { it != url && YouTubeLinks.isVideoId(video.id) }
-        loadImage(url, image, if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS, onBitmap, fallback)
+        val kind = if (video.explicitShort) ImageKind.SHORTS else ImageKind.VIDEOS
+        fun request() {
+            lastThumbs.put(video.id, "${kind.folder}/${imageEdge(kind, image)}/$url")
+            loadImage(url, image, kind, onBitmap, fallback)
+        }
+        if (screen == Screen.HOME) {
+            image.post {
+                val position = IntArray(2)
+                image.getLocationOnScreen(position)
+                val height = resources.displayMetrics.heightPixels
+                if (position[1] > height * 2 || position[1] + image.height < -height) {
+                    imageWindow[image] = url to kind
+                    deferredImages[image] = onBitmap to fallback
+                } else request()
+            }
+        } else request()
         return image
     }
 
@@ -7977,16 +8064,30 @@ class MainActivity : Activity() {
     }
 
     /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
+    private fun imageEdge(kind: ImageKind, image: ImageView): Int = when (kind) {
+        ImageKind.AVATARS -> 128
+        ImageKind.MEDIA -> 2048
+        else -> {
+            val target = maxOf(image.width, image.height).takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            when {
+                target <= 480 -> 480
+                target <= 768 -> 768
+                else -> 1280
+            }
+        }
+    }
+
     internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
                            onBitmap: ((android.graphics.Bitmap) -> Unit)? = null, fallback: String? = null) {
         if (!url.startsWith("https://")) return
         imageWindow[image] = url to kind
-        val existing = thumbnails.get(url)
+        deferredImages.remove(image)
+        val edge = imageEdge(kind, image)
+        val existing = thumbnails.get("${kind.folder}/$edge/$url")
         if (existing != null) { image.setImageBitmap(existing); onBitmap?.invoke(existing); return }
         images.execute {
-            // Mémoire vive, puis cache disque de la famille, puis téléchargement (gardé sur le disque).
-            val bitmap = imageStore.read(kind, url) ?: runCatching { connect(url) { it.readBytes() } }.getOrNull()?.let { bytes ->
-                imageStore.decode(kind, bytes)?.also { imageStore.write(kind, url, bytes) }
+            val bitmap = imageStore.load(kind, url, edge, thumbnails) {
+                runCatching { connect(url) { it.readBytes() } }.getOrNull()
             }
             if (bitmap == null && fallback != null) {
                 runOnUiThread {
@@ -7996,9 +8097,8 @@ class MainActivity : Activity() {
                 return@execute
             }
             bitmap?.let { bitmap ->
-                thumbnails.put(url, bitmap)
                 runOnUiThread {
-                    if (!isDestroyed) {
+                    if (!isDestroyed && imageWindow[image]?.first == url) {
                         // Fondu seulement si la case était vide : une image qui en remplace une autre ne clignote pas.
                         val replacing = image.drawable != null
                         image.setImageBitmap(bitmap)
@@ -8017,6 +8117,7 @@ class MainActivity : Activity() {
 
     /** Toutes les images chargées (références faibles) avec leur adresse, pour pouvoir les vider puis les recharger. */
     private val imageWindow = java.util.WeakHashMap<ImageView, Pair<String, ImageKind>>()
+    private val deferredImages = java.util.WeakHashMap<ImageView, Pair<((android.graphics.Bitmap) -> Unit)?, String?>>()
     private val releasedImages = java.util.WeakHashMap<ImageView, Boolean>()
     private var lastTrim = 0L
 
@@ -8027,7 +8128,7 @@ class MainActivity : Activity() {
      */
     private fun trimImages(force: Boolean = false) {
         val now = android.os.SystemClock.uptimeMillis()
-        if (!force && now - lastTrim < 180) return
+        if (!force && now - lastTrim < 80 && deferredImages.isEmpty()) return
         lastTrim = now
         val screenHeight = resources.displayMetrics.heightPixels
         val position = IntArray(2)
@@ -8041,7 +8142,10 @@ class MainActivity : Activity() {
                 top > screenHeight -> top - screenHeight
                 else -> 0
             }
-            if (distance > screenHeight * 3 && image.drawable != null && releasedImages[image] != true) {
+            if (distance <= screenHeight && deferredImages.containsKey(image)) {
+                val (callback, fallback) = deferredImages.remove(image) ?: return@forEach
+                loadImage(source.first, image, source.second, callback, fallback)
+            } else if (distance > screenHeight * 3 && image.drawable != null && releasedImages[image] != true) {
                 image.animate().cancel()
                 image.setImageDrawable(null)
                 releasedImages[image] = true

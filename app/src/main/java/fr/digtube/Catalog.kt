@@ -143,23 +143,21 @@ class Library(context: Context) {
     private companion object {
         /** Données dont dépend le moteur de recommandation. */
         val RECOMMENDER_KEYS = listOf("liked", "liked_channels", "channels", "tuning", "disliked", "hidden_channels")
-        /** Vidéos de l’historique prises en compte par les recommandations (les plus récentes). */
-        const val RECOMMENDER_HISTORY = 1000
     }
 
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     private val appContext = context.applicationContext
 
-    // ---------- Historique et reprise : base SQLite, gardés en mémoire (voir HistoryMemory)
+    // ---------- Historique SQLite et fenêtre récente en mémoire
 
     private val historyDb = HistoryDatabase(appContext) { operation, block -> timed(operation) { block() } }
-    private val historyMemory = HistoryMemory(historyDb)
+    private val historyMemory = HistoryMemory(historyDb, historyDb::archived)
     /** Chargement en arrière-plan, lancé à la fin de la construction (bloc init en bas de la classe). */
     private val historyLoad: java.util.concurrent.Future<*>
     /**
      * Travail de l’historique que l’écran n’attend pas (suivi de lecture, complément d’une entrée, captures, journal
      * d’activité) : fait en arrière-plan, dans l’ordre d’arrivée. Seul l’ajout d’une lecture reste immédiat (l’appli
-     * a besoin tout de suite de son numéro), et il ne touche que la mémoire.
+     * a besoin tout de suite de son numéro). Une ancienne fiche est relue à la demande.
      */
     private val historyTasks = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
         Thread(task, "digtube-history-tasks").apply { priority = Thread.NORM_PRIORITY - 1 }
@@ -173,6 +171,9 @@ class Library(context: Context) {
             return historyMemory
         }
 
+    private val seenCounts = linkedMapOf<String, Int>()
+    @Volatile private var historyAvailable = false
+
     private fun loadHistory() {
         try {
             if (!prefs.getBoolean("history_in_db", false)) {
@@ -182,10 +183,25 @@ class Library(context: Context) {
                 val positions = parse(prefs.getString("resume_local", null)).mapIndexedNotNull { index, json ->
                     json.optString("id").takeIf(YouTubeLinks::isVideoId)?.let { it to (json.optInt("seconds") to started - index) }
                 }.toMap()
-                timed("history_migration") { historyDb.replaceAll(entries, positions) }
+                timed("history_migration") { historyDb.migrateLegacy(entries, positions) }
                 prefs.edit().remove("watched").remove("resume_local").putBoolean("history_in_db", true).commit()
             }
-            timed("history_load") { historyMemory.load(historyDb.readWatched(), historyDb.readResume()) }
+            runCatching {
+                val legacy = prefs.getString("impressions", null)
+                if (legacy != null) {
+                    val json = JSONObject(legacy)
+                    historyDb.applyImpressions(json.keys().asSequence().associateWith { json.getInt(it) })
+                    prefs.edit().remove("impressions").apply()
+                }
+                seenCounts.putAll(historyDb.impressions())
+            }
+            timed("history_load") {
+                val index = historyDb.summaries()
+                val positions = historyDb.readResume()
+                val ids = index.take(HistoryMemory.WINDOW).map { it.id } + positions.keys
+                historyMemory.load(historyDb.readWatched(ids.distinct()), positions, index)
+                historyAvailable = true
+            }
         } catch (failure: Exception) {
             // Base indisponible : l’historique reste lisible depuis les anciennes données le temps de la session.
             android.util.Log.w("DigTubeHistory", "Base de l’historique indisponible", failure)
@@ -272,10 +288,13 @@ class Library(context: Context) {
     }
 
     /** Historique de visionnage, le plus récent d’abord. Les anciens compteurs restent lisibles. */
-    fun watched(): List<Watched> = historyMemo("watched") { timed("history_read") { history.entries().map { it.watched } } }
+    internal fun watchIndex() = history.summaries()
+    internal fun watchPage(rows: List<WatchSummary>) = history.entries(rows).map { it.watched }
+
+    fun watched(): List<Watched> = historyMemo("watched") { timed("history_read") { history.recent().map { it.watched } } }
 
     /** Identifiants de l’historique (pour « déjà vue », « Nouveau »…), gardés en mémoire comme [watched]. */
-    fun watchedIds(): Set<String> = historyMemo("watchedIds") { watched().mapTo(HashSet()) { it.video.id } }
+    fun watchedIds(): Set<String> = historyMemo("watchedIds") { history.ids() }
 
     fun recordWatch(video: Video, short: Boolean): Int? = timed("history_add") { recordWatchNow(video, short) }
 
@@ -316,9 +335,9 @@ class Library(context: Context) {
     internal fun resumeVideos(): List<Pair<Video, Int>> {
         val positions = history.positions()
         if (positions.isEmpty()) return emptyList()
-        val videos = historyMemo("watchedById") { watched().associateBy { it.video.id } }
+
         return positions.mapNotNull { (id, seconds) ->
-            videos[id]?.takeUnless { it.short }?.takeIf { seconds >= 5 }?.let { it.video to seconds }
+            history.get(id)?.takeUnless { it.short }?.takeIf { seconds >= 5 }?.let { it.video to seconds }
         }
     }
 
@@ -326,25 +345,23 @@ class Library(context: Context) {
 
     fun clearWatched() {
         history.clear()
-        prefs.edit().remove("watched").remove("resume_local").remove("impressions").remove("short_exposures").apply()
+        clearImpressions()
+        prefs.edit().remove("watched").remove("resume_local").apply()
         note("clear_watched", "Historique de visionnage", "")
     }
 
     /** Nombre de sessions où chaque vidéo a été montrée dans le fil, pour ne pas reproposer sans fin les mêmes. */
-    fun impressions(): Map<String, Int> = runCatching { JSONObject(prefs.getString("impressions", null) ?: "{}") }
-        .getOrNull()?.let { json -> json.keys().asSequence().associateWith { json.optInt(it) } }.orEmpty()
+    @Synchronized fun impressions(): Map<String, Int> {
+        if (!historyLoad.isDone) historyLoad.get()
+        return seenCounts.toMap()
+    }
 
-    fun addImpressions(ids: Collection<String>) {
+    @Synchronized fun addImpressions(ids: Collection<String>) {
         if (ids.isEmpty()) return
-        val json = runCatching { JSONObject(prefs.getString("impressions", null) ?: "{}") }.getOrDefault(JSONObject())
-        ids.forEach { id ->
-            val count = json.optInt(id) + 1
-            json.remove(id)
-            json.put(id, count) // réinsérée en fin : les plus anciennes sont en tête
-        }
-        val extra = json.length() - 3000
-        if (extra > 0) json.keys().asSequence().take(extra).toList().forEach(json::remove)
-        prefs.edit().putString("impressions", json.toString()).apply()
+        historyLoad.get()
+        ids.forEach { id -> seenCounts[id] = (seenCounts.remove(id) ?: 0) + 1 }
+        historyDb.saveImpressions(ids.associateWith { seenCounts.getValue(it) })
+        while (seenCounts.size > 3000) seenCounts.remove(seenCounts.keys.first())
     }
 
     fun recentShorts(): Set<String> {
@@ -359,7 +376,12 @@ class Library(context: Context) {
         save("short_exposures", (ids.map { JSONObject().put("id", it).put("at", now) } + previous).take(1000))
     }
 
-    fun clearImpressions() { prefs.edit().remove("impressions").remove("short_exposures").apply() }
+    @Synchronized fun clearImpressions() {
+        historyLoad.get()
+        seenCounts.clear()
+        historyDb.clearImpressions()
+        prefs.edit().remove("impressions").remove("short_exposures").apply()
+    }
 
     /** Journal des dernières actions, la plus récente d’abord. */
     fun activity(): List<ActivityEntry> = objects("activity").map {
@@ -389,6 +411,8 @@ class Library(context: Context) {
         set(value) { prefs.edit().putInt("backup_hash", value).apply() }
 
     /** Contenu sauvegardé, sans la date d’export, pour savoir si une nouvelle sauvegarde est utile. */
+    fun canBackUp(): Boolean = historyLoad.isDone && historyAvailable
+
     fun backupSignature(): Int = listOf("liked", "liked_channels", "channels", "dismissed_channels", "shorts", "tuning", "disliked")
         .joinToString("|") { prefs.getString(it, "").orEmpty() }.hashCode() * 31 + history.signature()
 
@@ -538,7 +562,7 @@ class Library(context: Context) {
             key.indices.all { key[it] === previous[it] }) return cached
         // Les 1 000 vidéos les plus récentes, comme avant : un historique sans limite ne ralentit pas le calcul.
         return Recommender(liked(), likedAt(), likedChannels(), channels().map(Channel::id).toSet(), tuning,
-            disliked(), watched().take(RECOMMENDER_HISTORY), hidden = hiddenChannels().mapTo(HashSet(), Channel::id)).also {
+            disliked(), watched(), hidden = hiddenChannels().mapTo(HashSet(), Channel::id)).also {
             recommenderCache = it
             recommenderKey = key
             recommenderHistory = revision

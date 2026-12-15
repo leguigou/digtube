@@ -14,12 +14,11 @@ import java.security.MessageDigest
 @OptIn(UnstableApi::class)
 internal object DirectMediaCache {
     const val DIRECTORY = "direct_media"
-    private const val MAX_BYTES = 96L * 1024 * 1024
     private var cache: SimpleCache? = null
 
     @Synchronized
     private fun get(context: Context): SimpleCache = cache ?: SimpleCache(
-        File(context.cacheDir, DIRECTORY), LeastRecentlyUsedCacheEvictor(MAX_BYTES),
+        File(context.cacheDir, DIRECTORY), LeastRecentlyUsedCacheEvictor(MediaBudget.current(context).videoBytes),
         StandaloneDatabaseProvider(context)
     ).also { cache = it }
 

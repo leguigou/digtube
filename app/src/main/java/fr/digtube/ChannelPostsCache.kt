@@ -8,7 +8,7 @@ import java.io.File
 
 /** Cache partagé par l’Accueil et l’onglet Posts. Les fichiers contiennent des métadonnées et des URL. */
 internal class ChannelPostsCache(
-    private val directory: File,
+    context: android.content.Context,
     private val fetch: (String) -> List<Post> = Catalog("")::posts,
     private val now: () -> Long = System::currentTimeMillis
 ) {
@@ -24,6 +24,8 @@ internal class ChannelPostsCache(
         }
     }
 
+    private val directory = File(context.cacheDir, "channel_posts")
+    private val database = FeedDatabase(context, FeedDatabase.POSTS)
     private val memory = LruCache<String, Entry>(64)
     private val channelLocks = Array(16) { Any() }
     private var revision = 0
@@ -33,10 +35,20 @@ internal class ChannelPostsCache(
     fun cached(id: String): Entry? {
         require(YouTubeLinks.isChannelId(id))
         memory.get(id)?.let { return it }
-        val atomic = file(id)
+        return runCatching {
+            database.readableDatabase.rawQuery("SELECT payload FROM posts WHERE owner=?", arrayOf(id)).use {
+                if (it.moveToFirst()) decode(JSONObject(it.getString(0))) else null
+            }
+        }.getOrNull()?.also { memory.put(id, it) } ?: migrate(id)
+    }
+
+    private fun migrate(id: String): Entry? {
+        val atomic = AtomicFile(File(directory, "$id.json"))
         if (atomic.baseFile.length() > MAX_ENTRY_BYTES) return null
-        return runCatching { decode(JSONObject(String(atomic.readFully(), Charsets.UTF_8))) }.getOrNull()
-            ?.also { memory.put(id, it) }
+        val entry = runCatching { decode(JSONObject(String(atomic.readFully(), Charsets.UTF_8))) }.getOrNull() ?: return null
+        runCatching { if (persist(id, entry)) atomic.delete() }
+        memory.put(id, entry)
+        return entry
     }
 
     fun load(id: String, force: Boolean = false, relaxed: Boolean = false): Entry = synchronized(channelLocks[(id.hashCode() and Int.MAX_VALUE) % channelLocks.size]) {
@@ -68,10 +80,12 @@ internal class ChannelPostsCache(
     fun clear() {
         revision++
         memory.evictAll()
+        database.writableDatabase.delete("posts", null, null)
+        database.compact()
         directory.listFiles().orEmpty().filter(File::isFile).forEach(File::delete)
     }
 
-    fun size(): Long = Space.size(directory)
+    fun size(): Long = Space.size(directory) + database.size()
 
     /** Supprime les posts gardés depuis plus de [maxAgeMs] (non relus depuis) : ils seraient de toute façon rechargés. */
     @Synchronized
@@ -83,26 +97,24 @@ internal class ChannelPostsCache(
             if (file.delete()) freed += length
             memory.remove(file.nameWithoutExtension)
         }
-        return freed
+        directory.listFiles().orEmpty().filter { it.extension == "json" && YouTubeLinks.isChannelId(it.nameWithoutExtension) }
+            .forEach { cached(it.nameWithoutExtension) }
+        val cutoff = now() - maxAgeMs
+        val before = database.size()
+        val removed = database.writableDatabase.delete("posts", "fetched < ?", arrayOf(cutoff.toString()))
+        memory.snapshot().filterValues { it.fetchedAt < cutoff }.keys.forEach(memory::remove)
+        if (removed > 0) database.compact()
+        return freed + (before - database.size()).coerceAtLeast(0)
     }
 
-    private fun file(id: String) = AtomicFile(File(directory, "$id.json"))
-
-    private fun persist(id: String, entry: Entry) {
-        val bytes = encode(entry).toString().toByteArray(Charsets.UTF_8)
-        if (bytes.size > MAX_ENTRY_BYTES) return
-        val atomic = file(id)
-        val stream = atomic.startWrite()
-        try {
-            stream.write(bytes)
-            atomic.finishWrite(stream)
-        } catch (error: java.io.IOException) {
-            atomic.failWrite(stream)
-            throw error
+    private fun persist(id: String, entry: Entry): Boolean {
+        val payload = encode(entry).toString()
+        if (payload.toByteArray().size > MAX_ENTRY_BYTES) return false
+        database.transaction { db ->
+            db.execSQL("INSERT OR REPLACE INTO posts VALUES(?,?,?)", arrayOf(id, entry.fetchedAt, payload))
+            db.execSQL("DELETE FROM posts WHERE owner NOT IN (SELECT owner FROM posts ORDER BY fetched DESC LIMIT 64)")
         }
-        directory.listFiles().orEmpty().filter { it.extension == "json" }
-            // Dates lues une fois avant le tri (elles peuvent changer pendant le tri si un autre fil écrit).
-            .map { it to it.lastModified() }.sortedByDescending { it.second }.drop(64).forEach { it.first.delete() }
+        return true
     }
 
     private fun encode(entry: Entry): JSONObject = JSONObject().put("fetchedAt", entry.fetchedAt)

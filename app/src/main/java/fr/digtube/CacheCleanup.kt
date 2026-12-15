@@ -9,7 +9,7 @@ import java.io.File
  * - téléchargements de vidéos interrompus (fichiers « .part » de plus de 24 h) ;
  * - posts des chaînes gardés depuis plus de 7 jours ;
  * - images au-delà de la limite de leur famille (miniatures, Shorts, avatars, images de posts).
- * Les morceaux de vidéos ont leur propre limite (96 Mo, les plus anciens partent d’abord).
+ * Les morceaux de vidéos ont leur propre limite (40 % du budget, les plus anciens partent d’abord).
  */
 internal object CacheCleanup {
     private const val DAY = 24 * 60 * 60_000L

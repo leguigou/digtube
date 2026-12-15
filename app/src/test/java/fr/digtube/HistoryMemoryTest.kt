@@ -33,6 +33,30 @@ class HistoryMemoryTest {
         assertEquals("put:${id(1)}:2", sink.log.last())
     }
 
+    @Test fun replayKeepsCaptureSignals() {
+        val video = Video(id(1))
+        memory.capture(video, false)
+        clock++
+        val replay = memory.record(video, false).second
+        assertEquals(1, replay.captures)
+        assertEquals(1000L, replay.capturedAt)
+    }
+
+    @Test fun archivedReplayAndExportKeepAllRows() {
+        val older = HistoryEntry(id(1), at = 1, count = 8, captures = 3)
+        val newer = HistoryEntry(id(2), at = 2)
+        val store = HistoryMemory(sink, { ids -> listOf(older).filter { it.id in ids } }) { clock }
+        store.load(listOf(newer), emptyMap(), listOf(WatchSummary(id(1), 1, false, 8, 3),
+            WatchSummary(id(2), 2, false, 1, 0)))
+        assertEquals(listOf(newer, older), store.entries())
+        val revision = store.revision
+        store.saveResume(id(2), 45)
+        assertEquals(revision, store.revision)
+        val replay = store.record(Video(id(1)), false).second
+        assertEquals(9, replay.count)
+        assertEquals(3, replay.captures)
+    }
+
     @Test fun hasNoSizeLimit() {
         repeat(2_500) { clock++; memory.record(Video(id(it), title = "V$it"), false) }
         assertEquals(2_500, memory.size())

@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
  * ligne, et rien ne bloque l’affichage. [measure] chronomètre chaque écriture (réglage « Mesurer… »).
  */
 internal class HistoryDatabase(context: Context, private val measure: (String, () -> Unit) -> Unit = { _, block -> block() }) :
-    SQLiteOpenHelper(context.applicationContext, NAME, null, 2), HistorySink {
+    SQLiteOpenHelper(context.applicationContext, NAME, null, 3), HistorySink {
 
     companion object {
         const val NAME = "history.db"
@@ -26,6 +26,7 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        createImpressions(db)
         db.execSQL("""CREATE TABLE watched (
             id TEXT PRIMARY KEY NOT NULL,
             channel_id TEXT NOT NULL DEFAULT '',
@@ -44,6 +45,7 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 3) createImpressions(db)
         // Version 2 : captures d’écran par vidéo (les lignes existantes en ont 0).
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE watched ADD COLUMN captures INTEGER NOT NULL DEFAULT 0")
@@ -51,19 +53,63 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
         }
     }
 
+    private fun createImpressions(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE impressions(id TEXT PRIMARY KEY, seen INTEGER NOT NULL)")
+    }
+
+    fun impressions(): LinkedHashMap<String, Int> = readableDatabase.rawQuery(
+        "SELECT id,seen FROM impressions ORDER BY rowid", null
+    ).use { cursor ->
+        val counts = linkedMapOf<String, Int>()
+        while (cursor.moveToNext()) counts[cursor.getString(0)] = cursor.getInt(1)
+        counts
+    }
+
+    fun applyImpressions(counts: Map<String, Int>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            counts.forEach { (id, count) ->
+                db.execSQL("INSERT OR REPLACE INTO impressions VALUES(?,?)", arrayOf(id, count))
+            }
+            db.execSQL("DELETE FROM impressions WHERE rowid NOT IN (SELECT rowid FROM impressions ORDER BY rowid DESC LIMIT 3000)")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun saveImpressions(counts: Map<String, Int>) = write { applyImpressions(counts) }
+    fun clearImpressions() = write { writableDatabase.delete("impressions", null, null) }
+
     // ---------- Lectures (au chargement, sur [writer])
 
-    fun readWatched(): List<HistoryEntry> = readableDatabase.query("watched",
-        arrayOf("id", "channel_id", "title", "channel", "thumbnail", "short", "at", "first", "count", "playback",
-            "captures", "captured_at"),
-        null, null, null, null, "at DESC").use { cursor ->
-        val entries = ArrayList<HistoryEntry>(cursor.count)
-        while (cursor.moveToNext()) {
-            entries += HistoryEntry(cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
-                cursor.getString(4), cursor.getInt(5) != 0, cursor.getLong(6), cursor.getLong(7), cursor.getInt(8),
-                if (cursor.isNull(9)) null else cursor.getString(9), cursor.getInt(10), cursor.getLong(11))
+    fun summaries(): List<WatchSummary> = readableDatabase.rawQuery(
+        "SELECT id, at, short, count, captures, title FROM watched ORDER BY at DESC, id", null
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(WatchSummary(cursor.getString(0), cursor.getLong(1),
+                cursor.getInt(2) != 0, cursor.getInt(3), cursor.getInt(4), cursor.getString(5).hashCode()))
         }
-        entries
+    }
+
+    // Les lectures froides suivent les écritures déjà en file, y compris après un import.
+    fun archived(ids: List<String>): List<HistoryEntry> =
+        writer.submit<List<HistoryEntry>> { readWatched(ids) }.get()
+
+    fun readWatched(ids: List<String>): List<HistoryEntry> = ids.chunked(400).flatMap { batch ->
+        readableDatabase.query("watched",
+            arrayOf("id", "channel_id", "title", "channel", "thumbnail", "short", "at", "first", "count", "playback",
+                "captures", "captured_at"),
+            "id IN (${batch.joinToString { "?" }})", batch.toTypedArray(), null, null, null).use { cursor ->
+            val entries = ArrayList<HistoryEntry>(cursor.count)
+            while (cursor.moveToNext()) {
+                entries += HistoryEntry(cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3),
+                    cursor.getString(4), cursor.getInt(5) != 0, cursor.getLong(6), cursor.getLong(7), cursor.getInt(8),
+                    if (cursor.isNull(9)) null else cursor.getString(9), cursor.getInt(10), cursor.getLong(11))
+            }
+            entries
+        }
     }
 
     fun readResume(): Map<String, Pair<Int, Long>> = readableDatabase.query("resume", arrayOf("id", "seconds", "at"),
@@ -73,16 +119,18 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
         positions
     }
 
-    /** Remplace tout le contenu en une transaction (reprise des anciennes données). */
-    fun replaceAll(entries: List<HistoryEntry>, positions: Map<String, Pair<Int, Long>>) {
+    /** Importe les lignes absentes en une transaction (reprise des anciennes données). */
+    fun migrateLegacy(entries: List<HistoryEntry>, positions: Map<String, Pair<Int, Long>>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("watched", null, null)
-            db.delete("resume", null, null)
-            entries.forEach { db.insertWithOnConflict("watched", null, values(it), SQLiteDatabase.CONFLICT_REPLACE) }
+            // Une interruption entre la transaction et le marqueur de préférences peut laisser les deux copies.
+            entries.forEach { entry ->
+                db.insertWithOnConflict("watched", null, values(entry), SQLiteDatabase.CONFLICT_IGNORE)
+            }
             positions.forEach { (id, position) ->
-                db.insertWithOnConflict("resume", null, resumeValues(id, position.first, position.second), SQLiteDatabase.CONFLICT_REPLACE)
+                db.insertWithOnConflict("resume", null, resumeValues(id, position.first, position.second),
+                    SQLiteDatabase.CONFLICT_IGNORE)
             }
             db.setTransactionSuccessful()
         } finally {
