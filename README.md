@@ -96,6 +96,28 @@ Application Android native en Kotlin. Android 11 (API 30) ou plus récent.
 - **Barre du haut** : elle se cache quand tu fais défiler vers le bas et réapparaît dès que tu remontes.
 - **Lecteur Shorts** affiche la chaîne, le bouton Suivre, le titre et une colonne d’actions : J’aime, Partager et Enregistrer. Enregistrer copie l’image affichée par le lecteur, sans l’interface DigTube, dans `Pictures/DigTube`. Les commandes du lecteur YouTube apparaissent sur la capture si elles sont visibles à ce moment-là.
 
+## À retirer à la fin des migrations
+
+DigTube n’a qu’un utilisateur. Une conversion de données ne sert donc qu’une fois, au premier lancement de la version qui la contient. Quand toutes les migrations seront terminées, une dernière PR de nettoyage retirera le code ci-dessous. Chaque nouvelle migration doit être ajoutée à cette liste.
+
+**Avant le nettoyage**
+1. Ouvrir sur le téléphone la dernière version qui contient chaque conversion.
+2. Vérifier que la conversion a eu lieu (par exemple « Conversion des anciennes données : 1 fois » dans **Réglages → Mes recommandations → Mesures de l’historique**).
+
+**Après le nettoyage**
+- Refaire une sauvegarde (**Réglages → Historique et données**), car les anciens fichiers de sauvegarde pourraient ne plus se relire entièrement.
+
+**À conserver** : l’import de la sauvegarde (réinstallation, changement de téléphone). Ce n’est pas une migration.
+
+| Code | Où | Rôle | Conversion faite sur le téléphone ? |
+|---|---|---|---|
+| Copie de l’historique et des positions de reprise des préférences vers `history.db` (drapeau `history_in_db`), et lecture de secours depuis les préférences si la base est indisponible | `Catalog.kt`, `loadHistory()` | Passage à SQLite (0.6.2) | Oui (mesure « Conversion des anciennes données : 1 fois ») |
+| `HistoryDatabase.replaceAll()` | `HistoryDatabase.kt` | Utilisé seulement par la copie ci-dessus | Avec la ligne précédente |
+| Mesure « Conversion des anciennes données » (`history_migration`) | `Catalog.kt` (`StorageTiming.OPERATIONS`), `StorageTimingTest` | Chronométrer la copie | Avec la ligne précédente |
+| Étape de la base en version 2 (colonnes `captures`, `captured_at`) | `HistoryDatabase.kt`, `onUpgrade()` | Captures d’écran (0.6.4) | Oui, dès que la 0.6.4 a été ouverte une fois. Au nettoyage, garder le numéro de version de la base (on ne peut pas le faire baisser) ; seules les étapes partent, `onCreate()` crée déjà la structure finale |
+| Ancien réglage `shorts_discovery_mode` | `Catalog.kt` (`shortFeedMode`), `ShortRecommendations.kt` (`ShortFeedMode.restore`) | Ancien mode du fil Shorts, converti à la première modification du réglage | À vérifier : le réglage du fil Shorts a-t-il été modifié au moins une fois depuis ? |
+| Complément du titre des J’aime enregistrés sans titre | `MainActivity.kt` (liste des J’aime, « anciens J’aime ») | Anciens J’aime qui ne gardaient que l’identifiant | À vérifier : s’assurer qu’aucun J’aime récent n’est encore enregistré sans titre avant de retirer |
+
 ## Compilation
 
 Utilise Android SDK 35 et JDK 17 ou 21. Depuis ce dossier sous Windows :
