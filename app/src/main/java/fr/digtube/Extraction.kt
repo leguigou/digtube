@@ -10,6 +10,7 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.HttpURLConnection
@@ -42,7 +43,7 @@ internal object Extraction {
         abouts.put(id, VideoAbout(
             description = description?.content.orEmpty(),
             // YouTube renvoie une description HTML (liens, retours à la ligne) ; texte brut sinon.
-            html = description?.content.orEmpty().let { it.contains("<br") || it.contains("<a ") },
+            html = description?.type() == Description.Type.HTML,
             likes = info.likeCount,
             views = info.viewCount,
             uploadedAt = runCatching { info.uploadDate?.offsetDateTime()?.toInstant()?.toEpochMilli() }.getOrNull(),
@@ -104,7 +105,7 @@ internal object Extraction {
             val check = RemovalCheck(id)
             HttpDownloader.checking.set(check)
             try {
-                StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)).also {
+                StreamInfo.getInfo(frenchVideoExtractor(watchUrl(id))).also {
                     remember(id, it)
                     if (warm != null && warm()) warmed.put(id, it)
                 }
@@ -146,7 +147,8 @@ internal object Extraction {
             channel = item.uploaderName.orEmpty(),
             channelId = channelId.takeIf(YouTubeLinks::isChannelId).orEmpty(),
             thumbnail = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty(),
-            published = runCatching { item.uploadDate?.offsetDateTime()?.toString() }.getOrNull().orEmpty(),
+            published = (runCatching { item.uploadDate?.offsetDateTime() }.getOrNull()
+                ?: frenchUploadDate(item.textualUploadDate))?.toString().orEmpty(),
             seconds = item.duration.takeIf { it > 0 },
             explicitShort = item.isShortFormContent || parsed.explicitShort,
             views = item.viewCount.takeIf { it >= 0 }

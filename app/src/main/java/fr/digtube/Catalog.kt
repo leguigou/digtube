@@ -1281,7 +1281,17 @@ class Catalog(private val key: String) {
         )
     }
 
-    private fun publicPage(url: String, limit: Int = 1_500_000, untilInitialData: Boolean = false): String {
+    internal fun postComments(id: String, next: PostCursor?): Pair<List<PublicComment>, PostCursor?> {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val cursor = next ?: PostComments.start(
+            publicPage("https://www.youtube.com/post/$id?hl=fr&gl=FR", 4_000_000, untilInitialData = true)
+        )
+        val data = publicPage("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            limit = 4_000_000, body = cursor.request())
+        return PostComments.parse(JSONObject(data), cursor)
+    }
+
+    private fun publicPage(url: String, limit: Int = 1_500_000, untilInitialData: Boolean = false, body: JSONObject? = null): String {
         YouTubeGuard.pace(url)
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8_000
@@ -1290,6 +1300,12 @@ class Catalog(private val key: String) {
         // Évite la page de consentement aux cookies, sans accepter de suivi.
         connection.setRequestProperty("Cookie", "SOCS=CAI")
         try {
+            if (body != null) {
+                connection.doOutput = true
+                connection.requestMethod = "POST"
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
             val status = Diagnostics.response(connection)
             if (status !in 200..299) throw googleFailure(status, connection).also { YouTubeGuard.report(it) }
             // Lecture progressive (pas de tampon de [limit] octets alloué d’avance). Avec [untilInitialData], on
