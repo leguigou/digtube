@@ -20,6 +20,8 @@ import java.util.concurrent.Executors
 
 internal data class YouTubeProfile(
     val channels: List<Channel>,
+    val avatar: String = "",
+    val banner: String = "",
     val subscriptions: Page<Channel>? = null
 )
 
@@ -143,7 +145,7 @@ internal class YouTubeAccount(private val activity: Activity, private val change
             return
         }
         accessToken = token
-        request(token, { YouTubeProfile(it.channels()) }) { result ->
+        request(token, { it.profile() }) { result ->
             result.onSuccess {
                 profile = it
                 store.edit().putBoolean("linked", true).apply()
@@ -281,8 +283,21 @@ internal class YouTubeAccount(private val activity: Activity, private val change
 }
 
 internal class YouTubeAccountApi(private val token: String) {
-    fun channels(): List<Channel> = items(get("channels", "part" to "snippet", "mine" to "true")).mapNotNull { item ->
-        channel(item.optString("id"), item.optJSONObject("snippet")?.optString("title").orEmpty())
+    fun profile(): YouTubeProfile =
+        parseProfile(get("channels", "part" to "snippet,brandingSettings", "mine" to "true"))
+
+    internal fun parseProfile(data: JSONObject): YouTubeProfile {
+        val channels = items(data).mapNotNull { item ->
+            val snippet = item.optJSONObject("snippet") ?: return@mapNotNull null
+            val channel = channel(item.optString("id"), snippet.optString("title")) ?: return@mapNotNull null
+            channel to item
+        }
+        val main = channels.firstOrNull()?.second
+        return YouTubeProfile(
+            channels.map { it.first },
+            avatar = main?.optJSONObject("snippet")?.let(::avatarOf).orEmpty(),
+            banner = main?.let(::bannerOf).orEmpty()
+        )
     }
 
     fun subscriptions(cursor: String?): Page<Channel> {

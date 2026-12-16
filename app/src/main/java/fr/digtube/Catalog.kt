@@ -35,6 +35,17 @@ data class Video(
 
 data class Channel(val id: String, val name: String)
 
+internal fun avatarOf(snippet: JSONObject): String {
+    val thumbs = snippet.optJSONObject("thumbnails") ?: return ""
+    return (thumbs.optJSONObject("high") ?: thumbs.optJSONObject("medium") ?: thumbs.optJSONObject("default"))
+        ?.optString("url")?.takeIf { it.startsWith("https://") }.orEmpty()
+}
+
+internal fun bannerOf(item: JSONObject): String {
+    val url = item.optJSONObject("brandingSettings")?.optJSONObject("image")?.optString("bannerExternalUrl").orEmpty()
+    return if (url.startsWith("https://")) "$url=w1280-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj" else ""
+}
+
 internal fun channelsByLatestUpload(channels: List<Channel>, videos: Sequence<Video>): List<Channel> {
     val ids = channels.mapTo(HashSet(), Channel::id)
     val latest = HashMap<String, Instant>()
@@ -948,14 +959,13 @@ class Catalog(private val key: String) {
                 ?: error("Chaîne publique introuvable.")
             val snippet = item.getJSONObject("snippet")
             val stats = item.optJSONObject("statistics")
-            val banner = item.optJSONObject("brandingSettings")?.optJSONObject("image")?.optString("bannerExternalUrl").orEmpty()
             return ChannelProfile(
                 id = id,
                 name = decodeEntities(snippet.optString("title")),
                 handle = snippet.optString("customUrl").let { if (it.isNotBlank() && !it.startsWith("@")) "@$it" else it },
                 description = snippet.optString("description"),
                 avatar = avatarOf(snippet),
-                banner = if (banner.startsWith("https://")) "$banner=w1280-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj" else "",
+                banner = bannerOf(item),
                 subscribers = stats?.takeUnless { it.optBoolean("hiddenSubscriberCount") }?.optString("subscriberCount")?.toLongOrNull(),
                 videoCount = stats?.optString("videoCount")?.toLongOrNull()
             )
@@ -1214,12 +1224,6 @@ class Catalog(private val key: String) {
             cursor = data.optString("nextPageToken").ifBlank { null } ?: return ids
         }
         return ids
-    }
-
-    private fun avatarOf(snippet: JSONObject): String {
-        val thumbs = snippet.optJSONObject("thumbnails") ?: return ""
-        return (thumbs.optJSONObject("high") ?: thumbs.optJSONObject("medium") ?: thumbs.optJSONObject("default"))
-            ?.optString("url")?.takeIf { it.startsWith("https://") }.orEmpty()
     }
 
     /**
