@@ -30,7 +30,7 @@ import org.schabi.newpipe.extractor.stream.StreamType
 import org.schabi.newpipe.extractor.stream.VideoStream
 
 internal data class DirectMedia(val source: MediaSource, val quality: String, val captionLanguage: String?,
-                                val info: StreamInfo, val prebuffered: Boolean = false)
+                                val info: StreamInfo, val prebuffered: Boolean = false, val preloadRank: Int? = null)
 
 @OptIn(UnstableApi::class)
 internal class DirectMediaFactory(private val context: Context, private val maxHeight: Int) {

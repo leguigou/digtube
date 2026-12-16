@@ -67,8 +67,8 @@ internal class DirectPreviewSurface(private val player: DirectPlayer) : PreviewS
 
 internal class FeedPreview(
     private val minimumSize: Int,
-    private val warm: (Video, () -> Boolean) -> java.util.concurrent.Future<*>?,
-    private val createSurface: (Video, (Boolean) -> Unit) -> PreviewSurface
+    private val warm: (Video, () -> Boolean) -> PreviewTask?,
+    private val createSurface: (Video, PreviewTask?, (Boolean) -> Unit) -> PreviewSurface
 ) {
     data class Controls(val muted: Boolean = true, val captions: Boolean = false, val captionsAvailable: Boolean = true)
 
@@ -100,7 +100,7 @@ internal class FeedPreview(
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { update() }
     val attached get() = feed != null
     @Volatile private var selection = 0L
-    private var warming: java.util.concurrent.Future<*>? = null
+    private var warming: PreviewTask? = null
     private val prepare = Runnable {
         val candidate = selected ?: return@Runnable
         val ticket = selection
@@ -258,7 +258,7 @@ internal class FeedPreview(
         stop()
         // 1 s immobile sur une vidéo avant de lancer l’aperçu (évite de charger les vidéos qu’on fait défiler).
         if (next != null) {
-            handler.postDelayed(prepare, 400)
+            handler.postDelayed(prepare, 200)
             handler.postDelayed(start, 1_000)
         }
     }
@@ -295,7 +295,9 @@ internal class FeedPreview(
     private fun play(candidate: Candidate) {
         val cover = candidate.cover
         lateinit var surface: PreviewSurface
-        surface = createSurface(candidate.video) { active ->
+        val preparation = warming
+        warming = null
+        surface = createSurface(candidate.video, preparation) { active ->
             handler.post {
                 val current = playing?.takeIf { it.surface === surface } ?: return@post
                 if (active && !current.started) {

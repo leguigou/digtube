@@ -89,9 +89,9 @@ internal object Extraction {
     private fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"
 
     /** Informations complètes de lecture (flux audio et vidéo, direct, vidéos liées). Appel réseau : hors fil principal. */
-    private val warmed = WarmSlots<StreamInfo> { android.os.SystemClock.elapsedRealtime() }
+    private val warmed = WarmSlots<StreamInfo>(capacity = 6) { android.os.SystemClock.elapsedRealtime() }
     fun clearWarmups() = warmed.clear()
-    fun reusePreview(id: String, info: StreamInfo) = warmed.put(id, info)
+    fun reuseStream(id: String, info: StreamInfo) = warmed.put(id, info)
 
     fun stream(id: String, warm: (() -> Boolean)? = null): StreamInfo {
         val cached = warmed.take(id)
@@ -120,6 +120,7 @@ internal object Extraction {
         try {
             // Un Short sélectionné pendant son préchargement reprend la requête du même identifiant.
             if (active === request) request.run()
+            else if (warm == null) Diagnostics.count("streamJoined")
             val result = active.get()
             if (warm == null && active !== request) warmed.take(id)
             return result
