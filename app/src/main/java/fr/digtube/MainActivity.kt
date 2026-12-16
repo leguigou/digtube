@@ -139,6 +139,10 @@ class MainActivity : Activity() {
     private var refreshRound = 0
     private var suggestedChannels: List<ChannelLead> = emptyList()
     private lateinit var account: YouTubeAccount
+    private val profileStorage by lazy { ProfileStorage(this) }
+    private var profileOwner = "guest"
+    private var profilePictures = ProfilePictures()
+    private var pickerOwner: String? = null
     private lateinit var updatePanel: UpdatePanel
     private lateinit var frame: FrameLayout
     private lateinit var body: LinearLayout
@@ -360,6 +364,17 @@ class MainActivity : Activity() {
         loadAvatarCache()
         updatePanel = UpdatePanel(this)
         account = YouTubeAccount(this) {
+            val channel = account.profile?.channels?.firstOrNull()
+            val owner = channel?.id ?: "guest"
+            if (owner != profileOwner) {
+                profileOwner = owner
+                profilePictures = ProfilePictures()
+                capsuleBar = null
+                loadProfilePictures()
+            }
+            account.profile?.avatar?.takeIf { it.isNotBlank() && channel != null }?.let {
+                rememberAvatar(owner, it)
+            }
             if (screen == Screen.LIBRARY || screen == Screen.CHANNELS) {
                 show(screen, readingOrigin?.scrollY ?: 0)
             } else refreshRail()
@@ -380,11 +395,13 @@ class MainActivity : Activity() {
         setContentView(frame)
         if (savedInstanceState == null) showLaunchArt()
         val localVideo = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
+        pickerOwner = savedInstanceState?.getString("profile_picker")
+        loadProfilePictures()
         val awaitingConsent = savedInstanceState?.getBoolean("youtube_consent_pending") == true
         val returningFromInstallPermission = updatePanel.consumePermissionReturn()
         show(when {
             localVideo != null -> Screen.STUDIO
-            awaitingConsent -> Screen.LIBRARY
+            awaitingConsent || pickerOwner != null -> Screen.LIBRARY
             returningFromInstallPermission -> Screen.SETTINGS.also { settingsPage = SettingsPage.UPDATES }
             reopenAppearance -> Screen.SETTINGS.also { settingsPage = SettingsPage.APPEARANCE; reopenAppearance = false }
             else -> Screen.HOME
@@ -1137,7 +1154,7 @@ class MainActivity : Activity() {
         }
         val parts = ArrayList<CapsuleTab>()
         for ((destination, glyph) in tabs) {
-            val avatarTab = destination == Screen.LIBRARY && me != null
+            val avatarTab = destination == Screen.LIBRARY && (me != null || profilePictures.avatar != null)
             val tab = row().apply {
                 gravity = Gravity.CENTER
                 minimumHeight = dp(52)
@@ -1150,7 +1167,7 @@ class MainActivity : Activity() {
             if (avatarTab) {
                 ring = FrameLayout(this).apply {
                     setPadding(dp(2), dp(2), dp(2), dp(2))
-                    addView(avatar(me!!.id, me.name, 28, clickable = false), FrameLayout.LayoutParams(-1, -1))
+                    addView(personalAvatar(me, 28), FrameLayout.LayoutParams(-1, -1))
                 }
                 tab.addView(ring, LinearLayout.LayoutParams(dp(32), dp(32)))
             } else {
@@ -1186,6 +1203,7 @@ class MainActivity : Activity() {
      * (adresse apprise depuis, ou première lecture ratée), on la reprend ici, au plus une fois par minute.
      */
     private fun refreshCapsuleAvatar(ring: FrameLayout) {
+        if (profilePictures.avatar != null) return
         val id = capsuleAccount ?: return
         val picture = ((ring.getChildAt(0) as? FrameLayout)?.getChildAt(1) as? ImageView) ?: return
         if (picture.drawable != null) return
@@ -1294,9 +1312,8 @@ class MainActivity : Activity() {
             }
             val pill = FrameLayout(this).apply {
                 if (active) background = rounded(accentSurface, 18)
-                // Connecté : l’onglet Vous montre l’avatar de la chaîne YouTube à la place de l’icône.
                 val me = if (destination == Screen.LIBRARY) account.profile?.channels?.firstOrNull() else null
-                if (me != null) {
+                if (me != null || (destination == Screen.LIBRARY && profilePictures.avatar != null)) {
                     addView(FrameLayout(context).apply {
                         background = GradientDrawable().apply {
                             shape = GradientDrawable.OVAL
@@ -1304,7 +1321,7 @@ class MainActivity : Activity() {
                             setStroke(dp(2), if (active) accent else Color.TRANSPARENT)
                         }
                         setPadding(dp(2), dp(2), dp(2), dp(2))
-                        addView(avatar(me.id, me.name, 24, clickable = false), FrameLayout.LayoutParams(-1, -1))
+                        addView(personalAvatar(me, 24), FrameLayout.LayoutParams(-1, -1))
                     }, FrameLayout.LayoutParams(dp(29), dp(29), Gravity.CENTER))
                 } else addView(icon(glyph, ink), FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
             }
@@ -3137,6 +3154,77 @@ class MainActivity : Activity() {
     }
 
     /** Carte profil : bandeau dégradé, avatar, statut de connexion, chiffres clés et actions. */
+    private fun loadProfilePictures() {
+        val owner = profileOwner
+        profileStorage.load(owner) { pictures ->
+            runOnUiThread {
+                if (isDestroyed || owner != profileOwner || pictures == profilePictures) return@runOnUiThread
+                profilePictures = pictures
+                capsuleBar = null
+                if (screen == Screen.LIBRARY) show(screen, readingOrigin?.scrollY ?: 0) else refreshRail()
+            }
+        }
+    }
+
+    private fun changeProfileImage(owner: String, kind: ProfileImage, uri: Uri?) {
+        profileStorage.change(owner, kind, uri) { success ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (!success) notice("Modification impossible. Réessaie avec une autre image.")
+                else if (owner == profileOwner) {
+                    loadProfilePictures()
+                    notice(if (uri == null) "Image par défaut rétablie." else "Image enregistrée uniquement dans DigTube.", true)
+                }
+            }
+        }
+    }
+
+    private fun editProfilePictures() {
+        val owner = profileOwner
+        fun pick(kind: ProfileImage) {
+            pickerOwner = owner
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+            }
+            runCatching { startActivityForResult(intent, kind.request) }.onFailure {
+                pickerOwner = null
+                notice("Impossible d’ouvrir le sélecteur d’images.")
+            }
+        }
+        val origin = if (owner == "guest") "par défaut" else "YouTube"
+        optionSheet("Profil local · DigTube", buildList {
+            add(Triple(Glyph.PORTRAIT, "Choisir mon avatar") { pick(ProfileImage.AVATAR) })
+            add(Triple(Glyph.IMAGE, "Choisir mon arrière-plan") { pick(ProfileImage.BANNER) })
+            if (profilePictures.avatar != null) add(Triple(Glyph.REFRESH, "Rétablir l’avatar $origin") {
+                changeProfileImage(owner, ProfileImage.AVATAR, null)
+            })
+            if (profilePictures.banner != null) add(Triple(Glyph.REFRESH, "Rétablir l’arrière-plan $origin") {
+                changeProfileImage(owner, ProfileImage.BANNER, null)
+            })
+        })
+    }
+
+    private fun personalAvatar(channel: Channel?, size: Int, clickable: Boolean = false): View {
+        val local = profilePictures.avatar
+        if (local != null) return ImageView(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
+            clipToOutline = true
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageBitmap(local)
+            if (clickable && channel != null) {
+                contentDescription = "Ouvrir la chaîne ${channel.name}"
+                setOnClickListener { openChannel(channel) }
+            }
+        }
+        if (channel != null) return avatar(channel.id, channel.name, size, clickable)
+        return FrameLayout(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(surface, accentSurface))
+                .apply { shape = GradientDrawable.OVAL }
+            addView(icon(Glyph.LIBRARY, muted), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        }
+    }
+
     private fun youtubeAccountPanel() {
         val panel = column().apply {
             background = rounded(card, 24)
@@ -3148,7 +3236,12 @@ class MainActivity : Activity() {
         val main = profile?.channels?.firstOrNull()
         // En-tête : bandeau aux quatre coins arrondis, avatar posé à cheval dessus (dessiné après le bandeau).
         val header = FrameLayout(this)
-        header.addView(View(this).apply {
+        header.addView(ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            clipToOutline = true
+            val local = profilePictures.banner
+            if (local != null) setImageBitmap(local)
+            else profile?.banner?.takeIf { it.isNotBlank() }?.let { loadImage(it, this) }
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(accent, accentEnd, (accentEnd and 0xFFFFFF) or 0x99000000.toInt())).apply { cornerRadius = dp(18).toFloat() }
         }, FrameLayout.LayoutParams(-1, dp(76)).apply { setMargins(dp(6), dp(6), dp(6), 0) })
@@ -3160,15 +3253,18 @@ class MainActivity : Activity() {
         val ring = FrameLayout(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(card) }
             setPadding(dp(4), dp(4), dp(4), dp(4))
-            addView(if (main != null) avatar(main.id, main.name, 68)
-                else FrameLayout(context).apply {
-                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(surface, accentSurface))
-                        .apply { shape = GradientDrawable.OVAL }
-                    addView(icon(Glyph.LIBRARY, muted), FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
-                }, FrameLayout.LayoutParams(-1, -1))
+            addView(personalAvatar(main, 68, clickable = true), FrameLayout.LayoutParams(-1, -1))
         }
         ring.elevation = dp(3).toFloat()
         header.addView(ring, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(16) })
+
+        header.addView(button("Personnaliser", false, Glyph.CAMERA) { editProfilePictures() }.apply {
+            isEnabled = !account.loading || main != null
+        }, FrameLayout.LayoutParams(-2, dp(48), Gravity.END or Gravity.BOTTOM).apply {
+            marginStart = dp(100)
+            marginEnd = dp(14)
+            bottomMargin = dp(1)
+        })
 
         val name = when {
             profile != null -> profile.channels.joinToString(" · ", transform = Channel::name).ifBlank { "Compte YouTube" }
@@ -9887,6 +9983,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("profile_picker", pickerOwner)
         outState.putBoolean("youtube_consent_pending", account.resolving)
         super.onSaveInstanceState(outState)
     }
@@ -9894,6 +9991,12 @@ class MainActivity : Activity() {
     @Deprecated("Activity result is used for system authorization and the document provider")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        ProfileImage.entries.firstOrNull { it.request == requestCode }?.let { kind ->
+            val owner = pickerOwner
+            pickerOwner = null
+            if (owner != null && resultCode == RESULT_OK) data?.data?.let { changeProfileImage(owner, kind, it) }
+            return
+        }
         if (requestCode == YouTubeAccount.AUTHORIZE) account.receive(resultCode, data)
         if (requestCode == Studio.OPEN_VIDEO && resultCode == RESULT_OK) data?.data?.let { studio.open(it) }
         if (resultCode == RESULT_OK) data?.data?.let { uri ->
