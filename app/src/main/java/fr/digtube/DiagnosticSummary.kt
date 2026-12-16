@@ -31,6 +31,19 @@ internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
     if (frames > 0) info("${counts.optLong("slowUiFrames")} images lentes sur $frames · ${counts.optLong("frozenUiFrames")} blocages de 700 ms ou plus")
     if (counts.has("scrollFrames")) info("Défilement · ${counts.optLong("slowScrollFrames")} images lentes sur ${counts.getLong("scrollFrames")}")
     if (counts.has("peakPssKiB")) info("Pic de RAM observé · ${Space.label(counts.getLong("peakPssKiB") * 1024)}")
+    counts.keys().asSequence().filter { it.startsWith("peakPssKiB_") }
+        .sortedByDescending { counts.optLong(it) }.take(4).forEach { key ->
+            val location = key.removePrefix("peakPssKiB_")
+            val page = MainActivity.Screen.entries.firstOrNull { location == it.name || location.startsWith(it.name + "_") }
+            val mode = when {
+                location.endsWith("_PREVIEW_DIRECT") -> " · aperçu direct"
+                location.endsWith("_PREVIEW_WEB") -> " · aperçu web"
+                location.endsWith("_DIRECT") -> " · lecteur direct"
+                location.endsWith("_WEB") -> " · lecteur web"
+                else -> ""
+            }
+            info("${page?.title ?: location}$mode · ${Space.label(counts.optLong(key) * 1024)} au maximum")
+        }
     if (frames == 0L) info("Navigue entre quelques écrans puis actualise les mesures.")
     timing("activityStart", "Ouverture de DigTube")
     timing("feedCards", "Premières cartes du fil")
@@ -41,7 +54,12 @@ internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
     heading("Lecture")
     timing("firstFrame_WATCH", "Première image vidéo")
     timing("firstFrame_SHORT", "Première image Short")
+    timing("shortFirst_ready", "Short préchargé")
+    timing("shortFirst_partial", "Short partiellement chargé")
+    timing("shortFirst_cold", "Short sans préchargement vidéo")
     timing("firstFrame_PREVIEW", "Première image d’aperçu")
+    timing("source_PREVIEW", "Préparation de la source de l’aperçu")
+    timing("decoder_PREVIEW", "De la source à la première image")
     if (counts.has("shortPreloadRequested")) {
         info("Shorts préchargés et ouverts · ${counts.optLong("shortPreloadReady")} prêts, " +
             "${counts.optLong("shortPreloadPartial")} partiels sur ${counts.optLong("shortPreloadRequested")} demandes")
@@ -59,6 +77,14 @@ internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
 
     heading("Réseau et cache")
     info("${counts.optLong("youtubeRequests")} requêtes YouTube observées par DigTube · ${counts.optLong("http429")} erreurs 429")
+    val families = mapOf("image" to "miniatures", "api" to "API", "rss" to "flux RSS",
+        "player" to "lecteur", "catalog" to "catalogue", "page" to "pages")
+    counts.keys().asSequence().filter { it.startsWith("http_") }
+        .sortedByDescending { counts.optLong(it) }.take(6).forEach { key ->
+            val code = key.substringAfter('_').substringBefore('_')
+            info("HTTP $code · ${families[key.substringAfterLast('_')]} · ${counts.optLong(key)} erreurs")
+        }
+    if (counts.has("networkErrors")) info("Erreurs réseau · ${counts.optLong("networkErrors")}")
     if (report.has("imageHitPercent")) info(String.format(Locale.FRANCE, "%.1f %% des images servies depuis le cache", report.getDouble("imageHitPercent")))
     info("Les requêtes internes du lecteur web et les flux vidéo sont exclus du compteur réseau.")
 

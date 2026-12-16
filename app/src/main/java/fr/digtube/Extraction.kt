@@ -88,18 +88,40 @@ internal object Extraction {
     private fun watchUrl(id: String) = "https://www.youtube.com/watch?v=$id"
 
     /** Informations complètes de lecture (flux audio et vidéo, direct, vidéos liées). Appel réseau : hors fil principal. */
-    fun stream(id: String): StreamInfo {
+    private val warmed = WarmSlots<StreamInfo> { android.os.SystemClock.elapsedRealtime() }
+    fun clearWarmups() = warmed.clear()
+    fun reusePreview(id: String, info: StreamInfo) = warmed.put(id, info)
+
+    fun stream(id: String, warm: (() -> Boolean)? = null): StreamInfo {
+        val cached = warmed.take(id)
+        if (cached != null) {
+            if (warm != null && warm()) warmed.put(id, cached)
+            else Diagnostics.count("streamWarmHit")
+            return cached
+        }
         init()
         val request = FutureTask {
-            runCatching { StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)) }
-                .onFailure { YouTubeGuard.report(it) }.getOrThrow()
-                .also { remember(id, it) }
+            val check = RemovalCheck(id)
+            HttpDownloader.checking.set(check)
+            try {
+                StreamInfo.getInfo(ServiceList.YouTube, watchUrl(id)).also {
+                    remember(id, it)
+                    if (warm != null && warm()) warmed.put(id, it)
+                }
+            } catch (error: Exception) {
+                if (!YouTubeGuard.report(error) && check.confirmed(error)) throw RemovedVideo(error)
+                throw error
+            } finally {
+                HttpDownloader.checking.remove()
+            }
         }
         val active = streamsInFlight.putIfAbsent(id, request) ?: request
         try {
             // Un Short sélectionné pendant son préchargement reprend la requête du même identifiant.
             if (active === request) request.run()
-            return active.get()
+            val result = active.get()
+            if (warm == null && active !== request) warmed.take(id)
+            return result
         } catch (failure: ExecutionException) {
             throw failure.cause ?: failure
         } finally {
@@ -201,6 +223,7 @@ internal object Extraction {
 
 /** Téléchargeur HTTP minimal exigé par NewPipeExtractor. */
 private object HttpDownloader : Downloader() {
+    val checking = ThreadLocal<RemovalCheck>()
     private const val AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
     override fun execute(request: Request): Response {
@@ -224,7 +247,10 @@ private object HttpDownloader : Downloader() {
             val body = (if (code in 200..399) connection.inputStream else connection.errorStream)
                 ?.use { it.readBytes().toString(Charsets.UTF_8) }
             // Au passage, sans requête en plus : mention « Inclut une promotion rémunérée » du lecteur YouTube.
-            if (code in 200..299) PaidPromotions.inspect(request.url(), body)
+            if (code in 200..299) {
+                PaidPromotions.inspect(request.url(), body)
+                if (request.url().contains("/youtubei/v1/player")) checking.get()?.inspect(request.dataToSend(), body)
+            }
             return Response(code, connection.responseMessage, connection.headerFields.entries.filter { it.key != null }.associate { it.key!! to it.value },
                 body, connection.url.toString())
         } finally {

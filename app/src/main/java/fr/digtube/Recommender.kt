@@ -172,9 +172,8 @@ class Recommender(
         evidence.filterValues { it.first >= 2 }.mapValues { (_, value) -> (value.second / 3).coerceAtMost(1.0) }
     }
 
-    private fun skimPenalty(video: Video): Double {
+    private fun skimPenalty(video: Video, tokens: Set<String>): Double {
         if (!video.explicitShort || tuning.history == 0) return 0.0
-        val tokens = words(video.title)
         if (tokens.isEmpty()) return 0.0
         val skipped = tokens.sumOf { skimmedTopics[it] ?: 0.0 }
         val liked = tokens.sumOf { interests[it] ?: 0.0 }
@@ -210,9 +209,8 @@ class Recommender(
             }
     }
 
-    private fun currentInterest(title: String): Double {
+    private fun currentInterest(tokens: Set<String>): Double {
         if (currentTopics.isEmpty()) return 0.0
-        val tokens = words(title)
         return (tokens.sumOf { currentTopics[it] ?: 0.0 } / sqrt(tokens.size.coerceAtLeast(1).toDouble()))
             .coerceAtMost(1.5) * tuning.history / 100.0 * .55
     }
@@ -279,7 +277,7 @@ class Recommender(
      */
     fun relevant(video: Video): Boolean {
         if (knows(video.channelId)) return true
-        if (dislikeScore(video.title) >= .5) return false
+        if (dislikeScore(words(video.title)) >= .5) return false
         if (tuning.relevance == 0 || interests.size < 5) return true
         val topic = keywordScore("${video.title} ${video.channel}")
         return topic >= .15 * tuning.relevance / 100.0
@@ -309,7 +307,7 @@ class Recommender(
         if (video.id in likedIds) return true
         if (video.channelId in skippedShortChannels) return false
         if (knows(video.channelId)) return true
-        if (dislikeScore(video.title) >= .35) return false
+        if (dislikeScore(words(video.title)) >= .35) return false
         if (tuning.history > 0) {
             val tokens = words(video.title)
             val skipped = tokens.sumOf { skimmedTopics[it] ?: 0.0 }
@@ -328,9 +326,8 @@ class Recommender(
     }
 
     /** Proximité du titre avec les vidéos marquées « Pas pour moi » (0 à 1). */
-    private fun dislikeScore(title: String): Double {
+    private fun dislikeScore(tokens: Set<String>): Double {
         if (tuning.dislikes == 0 || disliked.isEmpty()) return 0.0
-        val tokens = words(title)
         if (tokens.isEmpty()) return 0.0
         val overlap = mutableMapOf<Int, Int>()
         tokens.forEach { word ->
@@ -345,30 +342,32 @@ class Recommender(
         } ?: 0.0
     }
 
-    fun keywordScore(title: String): Double {
+    fun keywordScore(title: String): Double = keywordScore(words(title))
+
+    private fun keywordScore(tokens: Set<String>): Double {
         if (interests.isEmpty()) return 0.0
-        val tokens = words(title)
         if (tokens.isEmpty()) return 0.0
         return (tokens.sumOf { interests[it] ?: 0.0 } / sqrt(tokens.size.toDouble())).coerceAtMost(1.0)
     }
 
-    private fun score(video: Video, topicPenalty: Double): Double {
+    private fun score(video: Video, topicPenalty: Double, tokens: Set<String>): Double {
         val fresh = age(video.published)?.let { exp(-it / 10.0) } ?: 0.0
         // Une vidéo déjà vue laisse la place aux nouveautés (légèrement, selon le poids « Historique »).
         val already = if (video.id in watchedIds) .35 * tuning.history / 100.0 else 0.0
         return channelScore(video.channelId) +
-            tuning.keywords / 100.0 * keywordScore(video.title) + currentInterest(video.title) +
+            tuning.keywords / 100.0 * keywordScore(tokens) + currentInterest(tokens) +
             tuning.freshness / 100.0 * fresh -
             topicPenalty - already
     }
 
     /** Explication courte affichée sous une vidéo recommandée. */
     fun reason(video: Video): String? {
+        val tokens = words(video.title)
         val parts = listOf(
             "Chaîne que tu aimes" to tuning.channelLikes * (channelLove[video.channelId] ?: 0.0),
             "Tu as aimé ses vidéos" to tuning.videoLikes * ((videoLove[video.channelId] ?: 0.0) / 3.0).coerceAtMost(1.0),
-            "Sujet regardé récemment" to 100.0 * currentInterest(video.title),
-            "Sujet qui te plaît" to tuning.keywords * keywordScore(video.title),
+            "Sujet regardé récemment" to 100.0 * currentInterest(tokens),
+            "Sujet qui te plaît" to tuning.keywords * keywordScore(tokens),
             "Chaîne que tu regardes souvent" to tuning.history * (watchLove[video.channelId] ?: 0.0),
             "Tu fais des captures de ses vidéos" to tuning.history * (captureLove[video.channelId] ?: 0.0)
         ).filter { it.second > 5 }
@@ -376,8 +375,8 @@ class Recommender(
             ?: if (tuning.discovery > 0 && !knows(video.channelId)) "Découverte" else null
     }
 
-    private fun mixed(video: Video, topicPenalty: Double): Double {
-        val base = score(video, topicPenalty)
+    private fun mixed(video: Video, topicPenalty: Double, tokens: Set<String>): Double {
+        val base = score(video, topicPenalty, tokens)
         if (shuffleSeed == 0L) return base
         val noise = java.util.Random(video.id.hashCode().toLong() xor shuffleSeed).nextDouble()
         return base * (0.75 + 0.5 * noise)
@@ -396,9 +395,10 @@ class Recommender(
         val ranked = videos.distinctBy(Video::id).mapNotNull { video ->
             val liked = video.id in likedIds
             if (video.id in dislikedIds || (tuning.hideLiked && liked) || video.channelId in hidden) return@mapNotNull null
-            val penalty = if (liked) 0.0 else tuning.dislikes / 100.0 * dislikeScore(video.title)
+            val tokens = words(video.title)
+            val penalty = if (liked) 0.0 else tuning.dislikes / 100.0 * dislikeScore(tokens)
             if (penalty >= .45 && filterSimilar(video)) return@mapNotNull null
-            video to mixed(video, penalty + if (liked) 0.0 else skimPenalty(video)) + tuning.related / 100.0 * (boost[video.id] ?: 0.0)
+            video to mixed(video, penalty + if (liked) 0.0 else skimPenalty(video, tokens), tokens) + tuning.related / 100.0 * (boost[video.id] ?: 0.0)
         }.sortedWith(compareByDescending<Pair<Video, Double>> { it.second }.thenByDescending { it.first.published })
             .map { it.first }
         if (tuning.discovery == 0) return spreadChannels(ranked)

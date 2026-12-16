@@ -54,7 +54,7 @@ internal class DirectPreviewSurface(private val player: DirectPlayer) : PreviewS
     override val view: View get() = player.view
     override val captionsAvailable get() = player.captionsAvailable
     override fun load() = player.start()
-    override fun position(done: (Double) -> Unit) = done(player.position)
+    override fun position(done: (Double) -> Unit) = done(player.openPreviewPosition())
     override fun mute(muted: Boolean, done: (Boolean) -> Unit) { player.muted = muted; done(true) }
     override fun captions(enabled: Boolean, done: (Boolean) -> Unit) {
         if (player.captionsAvailable) player.captions = enabled
@@ -67,6 +67,7 @@ internal class DirectPreviewSurface(private val player: DirectPlayer) : PreviewS
 
 internal class FeedPreview(
     private val minimumSize: Int,
+    private val warm: (Video, () -> Boolean) -> java.util.concurrent.Future<*>?,
     private val createSurface: (Video, (Boolean) -> Unit) -> PreviewSurface
 ) {
     data class Controls(val muted: Boolean = true, val captions: Boolean = false, val captionsAvailable: Boolean = true)
@@ -88,11 +89,33 @@ internal class FeedPreview(
     private var resumed = false
     private var focused = false
     private var selected: Candidate? = null
-    private var playing: Playback? = null
+    @Volatile private var playing: Playback? = null
+    val diagnosticMode: String get() = when (playing?.surface) {
+        is DirectPreviewSurface -> "_PREVIEW_DIRECT"
+        is WebPreviewSurface -> "_PREVIEW_WEB"
+        else -> ""
+    }
     private var opening: Runnable? = null
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener { update() }
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { update() }
     val attached get() = feed != null
+    @Volatile private var selection = 0L
+    private var warming: java.util.concurrent.Future<*>? = null
+    private val prepare = Runnable {
+        val candidate = selected ?: return@Runnable
+        val ticket = selection
+        if (opening == null && candidate == visibleCandidate()) {
+            warming = warm(candidate.video) { selection == ticket }
+        }
+    }
+
+    private fun cancelWarmup() {
+        selection++
+        handler.removeCallbacks(prepare)
+        warming?.cancel(false)
+        warming = null
+    }
+
     private val start = Runnable {
         val candidate = selected ?: return@Runnable
         if (visibleCandidate() != candidate || opening != null) {
@@ -146,6 +169,7 @@ internal class FeedPreview(
         }
         feed = null
         header = null
+        cancelWarmup()
         candidates.clear()
         selected = null
         opening?.let(handler::removeCallbacks)
@@ -228,11 +252,15 @@ internal class FeedPreview(
         }
         val next = visibleCandidate()
         if (next == selected) return
+        cancelWarmup()
         selected = next
         handler.removeCallbacks(start)
         stop()
         // 1 s immobile sur une vidéo avant de lancer l’aperçu (évite de charger les vidéos qu’on fait défiler).
-        if (next != null) handler.postDelayed(start, 1_000)
+        if (next != null) {
+            handler.postDelayed(prepare, 400)
+            handler.postDelayed(start, 1_000)
+        }
     }
 
     private fun visibleCandidate(): Candidate? {
@@ -300,6 +328,7 @@ internal class FeedPreview(
     private fun stop() {
         val current = playing ?: return
         playing = null
+        handler.removeCallbacks(ticker)
         current.candidate.renderControls(null)
         current.candidate.cover.removeView(current.surface.view)
         current.candidate.cover.foreground = current.foreground

@@ -177,7 +177,15 @@ internal class DirectPlayer(
                 firstFrame = false
                 val elapsed = android.os.SystemClock.elapsedRealtime() - (selectedAt ?: startTime)
                 Diagnostics.duration("firstFrame_${mode.name}", elapsed.toDouble())
+                Diagnostics.duration("source_${mode.name}", (sourceReadyTime - startTime).toDouble())
+                Diagnostics.duration("decoder_${mode.name}", (android.os.SystemClock.elapsedRealtime() - sourceReadyTime).toDouble())
                 if (mode == Mode.SHORT) {
+                    val state = when (prepared?.prebuffered) {
+                        true -> "ready"
+                        false -> "partial"
+                        null -> "cold"
+                    }
+                    Diagnostics.duration("shortFirst_$state", elapsed.toDouble())
                     val now = android.os.SystemClock.elapsedRealtime()
                     android.util.Log.d("DigTubePlayback",
                         "Short staged=${prepared != null} buffered=${prepared?.prebuffered == true} " +
@@ -205,14 +213,16 @@ internal class DirectPlayer(
     }
 
     val isPlaying get() = !released && exo.isPlaying
+    var removed = false
+        private set
     val hasRenderedFrame get() = !released && !firstFrame
     val hasEnded get() = !released && exo.playbackState == Player.STATE_ENDED
     /** Lecture demandée, même si l’image n’avance pas encore (chargement) : base des boutons lecture / pause. */
     val wantsToPlay get() = !released && exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
-    fun preloadNext(id: String, quality: Int) {
+    fun preloadNext(id: String, quality: Int, second: String?) {
         if (released || firstFrame || !exo.isPlaying || exo.duration <= 0) return
         val current = exo.currentPosition
-        shortPreload?.prepare(id, quality, exo.bufferedPosition - current, exo.duration - current)
+        shortPreload?.prepare(id, quality, exo.bufferedPosition - current, exo.duration - current, second)
     }
 
     fun setAutoAdvance(enabled: Boolean) {
@@ -223,6 +233,14 @@ internal class DirectPlayer(
     /** Mêmes chapitres, avec leur miniature (fenêtre « Chapitres »). */
     var chapterItems: List<Chapter> = emptyList()
         private set
+
+    /** L’ouverture de la fiche garde les URL récentes, le lecteur principal choisit sa propre qualité. */
+    fun openPreviewPosition(): Double {
+        if (mode == Mode.PREVIEW && android.os.SystemClock.elapsedRealtime() - startTime < 45_000) {
+            info?.let { Extraction.reusePreview(video.id, it) }
+        }
+        return position
+    }
 
     private var startTime = 0L
     private var sourceReadyTime = 0L
@@ -239,7 +257,8 @@ internal class DirectPlayer(
             a.runOnUiThread {
                 if (released) return@runOnUiThread
                 outcome.onSuccess(::startMedia).onFailure {
-                    fail(if (YouTubeGuard.isBotCheck(it)) YouTubeGuard.MESSAGE
+                    removed = it is RemovedVideo
+                    fail(if (removed) "Vidéo supprimée ou privée." else if (YouTubeGuard.isBotCheck(it)) YouTubeGuard.MESSAGE
                         else "YouTube n’a pas fourni les flux (${it.javaClass.simpleName}).")
                 }
             }
