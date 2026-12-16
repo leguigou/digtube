@@ -15,7 +15,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.PlayerView
 
-/** Petit cache de prévisualisations autour de la pause. La capture PNG attend la surface originale. */
+/** Copie indépendante du cache, détenue par la capture jusqu’à son enregistrement. */
+internal data class FrozenFrame(val bitmap: Bitmap, val timeUs: Long, val useImmediately: Boolean)
+
+/** Cache autour de la pause. Une recherche spéculative laisse l’image sélectionnée en surimpression. */
 @OptIn(UnstableApi::class)
 internal class PausedFrames(private val exo: ExoPlayer, private val view: PlayerView) {
     private data class Seek(val ms: Long, val originUs: Long, val direction: Int, val refinement: Int = 0,
@@ -28,6 +31,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     @Volatile private var renderDelayMs = 20L
     private fun updateRenderDelay() { renderDelayMs = (1000.0 / (view.display?.refreshRate ?: 60f)).toLong().coerceIn(8L, 34L) + 2 }
     private var overlay: ImageView? = null
+    private var overlayUs: Long? = null
     private var selectedUs = -1L
     private var settledUs = -1L
     @Volatile private var seek: Seek? = null
@@ -203,11 +207,13 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         }, 34)
     }
 
-    fun whenSettled(done: (Boolean) -> Unit) {
+    fun whenSettled(hasBackup: Boolean = false, done: (Boolean) -> Unit) {
         allowWarm = false
         main.removeCallbacks(warmNeighbor)
         cancelWaiter()
         waiter = done
+        // Une restauration lente ne doit bloquer ni le PNG ni une demande de lecture ultérieure.
+        if (hasBackup) main.postDelayed({ if (waiter === done) cancelWaiter() }, 500)
         if (seek?.speculative == true && selectedUs >= 0) {
             seekTo(Seek(times.atMs(selectedUs), selectedUs, 0))
             return
@@ -299,12 +305,30 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
             host.addView(this, host.indexOfChild(surface) + 1, FrameLayout.LayoutParams(-1, -1))
             this@PausedFrames.overlay = this
         }
+        overlayUs = us
         still.setImageBitmap(picture)
         still.visibility = View.VISIBLE
         return true
     }
 
+    /** Sur le fil principal, avant tout nouveau seek. Ne jamais emprunter la miniature d’une voisine. */
+    fun freezeVisible(): FrozenFrame? {
+        if (closed || exo.playWhenReady) return null
+        val visible = times.visibleUs(overlayUs, settledUs, seeking = seek != null) ?: return null
+        val picture = bitmaps[visible] ?: return null
+        val copy = try {
+            picture.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        } catch (_: OutOfMemoryError) {
+            return null // La copie native reste possible.
+        }
+        val native = exo.videoSize
+        val original = copy.width == native.width && copy.height == native.height
+        val moving = queuedSteps != 0 || seek?.speculative == false
+        return FrozenFrame(copy, visible, original || moving)
+    }
+
     private fun hideCached() {
+        overlayUs = null
         overlay?.visibility = View.GONE
         overlay?.setImageDrawable(null)
     }
@@ -324,11 +348,20 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         val surface = view.videoSurfaceView as? SurfaceView ?: return
         val longest = maxOf(surface.width, surface.height)
         if (surface.width <= 0 || surface.height <= 0 || !surface.holder.surface.isValid) return
+        // Les petits flux peuvent être conservés à leur définition native dans le même budget.
+        val native = exo.videoSize
+        val original = native.width > 0 && native.height > 0 &&
+            native.width.toLong() * native.height * 4 <= cacheBudget / 4
         val scale = minOf(1.0, 960.0 / longest,
             kotlin.math.sqrt(cacheBudget / (4.0 * 6 * surface.width * surface.height)))
         val token = revision
-        val bitmap = Bitmap.createBitmap((surface.width * scale).toInt().coerceAtLeast(1),
-            (surface.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val width = if (original) native.width else (surface.width * scale).toInt().coerceAtLeast(1)
+        val height = if (original) native.height else (surface.height * scale).toInt().coerceAtLeast(1)
+        val bitmap = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            return
+        }
         snapshotPending = token
         runCatching {
             PixelCopy.request(surface, bitmap, { result ->

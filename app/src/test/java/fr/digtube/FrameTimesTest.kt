@@ -6,6 +6,18 @@ import org.junit.Test
 
 class FrameTimesTest {
     @Test
+    fun captureKeepsVisibleFrameWhileDecoderPreloadsAnother() {
+        val frames = FrameTimes()
+        assertNull(frames.visibleUs(null, -1, false))
+        frames.observe(6_756_750)
+        assertEquals(6_756_750L, frames.visibleUs(null, 6_756_750, false))
+        assertNull(frames.visibleUs(null, 6_756_750, true))
+        frames.observe(6_798_458)
+        assertEquals(6_756_750L, frames.visibleUs(6_756_750, 6_756_750, true))
+        assertNull(frames.visibleUs(null, 6_756_750, false))
+    }
+
+    @Test
     fun usesActualTimesForVariableRateFrames() {
         val frames = FrameTimes()
         listOf(2_001_122L, 2_031_500L, 2_104_688L, 2_121_012L).forEach(frames::observe)

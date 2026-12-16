@@ -557,7 +557,6 @@ class MainActivity : Activity() {
                     else -> next.title
                 }
                 header.addView(label(title, 20, textColor, true).apply {
-                    if (next == Screen.SETTINGS) gradientText(this)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -5114,13 +5113,30 @@ class MainActivity : Activity() {
             return
         }
         val crop = directPlayer.zoom?.crop()
-        directPlayer.whenCaptureReady { revision ->
-            if (revision == null || direct !== directPlayer || isDestroyed) {
+        val frozen = directPlayer.freezeVisible()
+        fun saveFrozen() {
+            if (isDestroyed || direct !== directPlayer || frozen == null) {
+                frozen?.bitmap?.recycle()
                 capturePending = false
                 restoreControls()
-                if (direct === directPlayer && !isDestroyed) notice("La capture attendait une image qui a changé.", short = true)
+                if (direct === directPlayer && !isDestroyed) {
+                    notice("Image indisponible. Mets la vidéo en pause et réessaie.", short = true)
+                }
+                return
+            }
+            Diagnostics.count(if (frozen.useImmediately) "captureFromCache" else "captureFallback")
+            saveVideoFrame(web, video, frozen.bitmap, crop, frozen.timeUs / 1000, restoreControls)
+        }
+        trigger?.let(CameraEffect::shutter)
+        if (frozen?.useImmediately == true) {
+            saveFrozen()
+            return
+        }
+        directPlayer.whenCaptureReady(frozen != null) { revision ->
+            if (revision == null || direct !== directPlayer || isDestroyed) {
+                saveFrozen()
             } else {
-                copyVideoFrame(web, video, trigger, restoreControls, crop) {
+                copyVideoFrame(web, video, null, restoreControls, crop, frozen, ::saveFrozen) {
                     direct === directPlayer && directPlayer.isCaptureCurrent(revision)
                 }
             }
@@ -5129,9 +5145,11 @@ class MainActivity : Activity() {
 
     @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     private fun copyVideoFrame(web: View, video: Video, trigger: View?, restoreControls: () -> Unit,
-                               crop: FrameCrop? = null, stillCurrent: () -> Boolean) {
+                               crop: FrameCrop? = null, frozen: FrozenFrame? = null,
+                               fallback: (() -> Unit)? = null, stillCurrent: () -> Boolean) {
         trigger?.let(CameraEffect::shutter)
         if (web.width == 0 || web.height == 0) {
+            if (frozen != null && fallback != null) return fallback()
             capturePending = false
             notice("Attends que la vidéo soit visible avant de capturer.")
             restoreControls()
@@ -5151,6 +5169,7 @@ class MainActivity : Activity() {
         val bitmap = try {
             android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
+            if (frozen != null && fallback != null) return fallback()
             capturePending = false
             restoreControls()
             notice("Mémoire insuffisante pour capturer cette image.")
@@ -5159,38 +5178,10 @@ class MainActivity : Activity() {
         val handler = android.os.Handler(mainLooper)
         fun fail(message: String) {
             bitmap.recycle()
+            if (frozen != null && fallback != null) return fallback()
             capturePending = false
             restoreControls()
             if (!isDestroyed && web.isAttachedToWindow) notice(message)
-        }
-        fun save() {
-            restoreControls()
-            CameraEffect.flash(web)
-            val time = direct?.takeIf { it.view === web }?.position ?: lastWebPosition
-            val source = CaptureSource(System.currentTimeMillis(), (knownVideos.get(video.id) ?: video)
-                .copy(explicitShort = screen == Screen.SHORT_PLAYER || video.explicitShort), time?.let { (it * 1000).toLong() })
-            images.execute {
-                val framed = runCatching { crop?.extract(bitmap) ?: bitmap }
-                if (framed.getOrNull() !== bitmap) bitmap.recycle()
-                val saved = framed.mapCatching { savePicture(it, "DigTube-${video.id}-${source.created}.png", source) }
-                val preview = saved.getOrNull()?.let {
-                    val picture = framed.getOrThrow()
-                    val height = dp(56)
-                    runCatching {
-                        android.graphics.Bitmap.createScaledBitmap(picture, maxOf(1, picture.width * height / picture.height), height, true)
-                    }.getOrNull()
-                }
-                framed.getOrNull()?.takeUnless { it === preview }?.recycle()
-                runOnUiThread {
-                    capturePending = false
-                    val uri = saved.getOrNull()
-                    if (uri != null) library.recordCapture(knownVideos.get(video.id) ?: video)
-                    if (isDestroyed) preview?.recycle()
-                    else if (uri != null && preview != null) captureBanner(preview, uri)
-                    else if (uri != null) notice("Capture enregistrée.")
-                    else notice("Enregistrement impossible. Vérifie le dossier et l’espace disponible.")
-                }
-            }
         }
         fun copy(attempt: Int) {
             if (isDestroyed || !stillCurrent()) return fail("L’image a changé avant la capture.")
@@ -5203,8 +5194,12 @@ class MainActivity : Activity() {
                     isDestroyed || !stillCurrent() -> fail("L’image a changé avant la capture.")
                     (temporary || blank) && attempt < 2 -> handler.postDelayed({ copy(attempt + 1) }, 60L * (attempt + 1))
                     !success -> fail("Image indisponible (code $result). Réessaie une fois la vidéo stabilisée.")
-                    blank && videoSurface == null -> fail("Image noire. La capture du lecteur intégré est indisponible.")
-                    else -> save()
+                    blank && (videoSurface == null || frozen != null) -> fail("Image noire. La capture du lecteur intégré est indisponible.")
+                    else -> {
+                        frozen?.bitmap?.recycle()
+                        val time = direct?.takeIf { it.view === web }?.position ?: lastWebPosition
+                        saveVideoFrame(web, video, bitmap, crop, frozen?.timeUs?.div(1000) ?: time?.let { (it * 1000).toLong() }, restoreControls)
+                    }
                 }
             }
             try {
@@ -5217,6 +5212,36 @@ class MainActivity : Activity() {
             }
         }
         copy(0)
+    }
+
+    private fun saveVideoFrame(web: View, video: Video, bitmap: android.graphics.Bitmap, crop: FrameCrop?,
+                               timeMs: Long?, restoreControls: () -> Unit) {
+        restoreControls()
+        CameraEffect.flash(web)
+        val source = CaptureSource(System.currentTimeMillis(), (knownVideos.get(video.id) ?: video)
+            .copy(explicitShort = screen == Screen.SHORT_PLAYER || video.explicitShort), timeMs)
+        images.execute {
+            val framed = runCatching { crop?.extract(bitmap) ?: bitmap }
+            if (framed.getOrNull() !== bitmap) bitmap.recycle()
+            val saved = framed.mapCatching { savePicture(it, "DigTube-${video.id}-${source.created}.png", source) }
+            val preview = saved.getOrNull()?.let {
+                val picture = framed.getOrThrow()
+                val height = dp(56)
+                runCatching {
+                    android.graphics.Bitmap.createScaledBitmap(picture, maxOf(1, picture.width * height / picture.height), height, true)
+                }.getOrNull()
+            }
+            framed.getOrNull()?.takeUnless { it === preview }?.recycle()
+            runOnUiThread {
+                capturePending = false
+                val uri = saved.getOrNull()
+                if (uri != null) library.recordCapture(knownVideos.get(video.id) ?: video)
+                if (isDestroyed) preview?.recycle()
+                else if (uri != null && preview != null) captureBanner(preview, uri)
+                else if (uri != null) notice("Capture enregistrée.")
+                else notice("Enregistrement impossible. Vérifie le dossier et l’espace disponible.")
+            }
+        }
     }
 
     private fun isBlank(bitmap: android.graphics.Bitmap): Boolean {
@@ -6282,36 +6307,6 @@ class MainActivity : Activity() {
         else -> accent
     }
 
-    private fun illustratedSetting(page: SettingsPage, summary: String, art: Int, open: () -> Unit): View {
-        val tint = settingTint(page)
-        val base = if (night) accentSurface else card
-        val compact = resources.configuration.screenWidthDp < 360 || resources.configuration.fontScale > 1.3f
-        return row().apply {
-            isFocusable = true
-            contentDescription = "${page.title}, $summary"
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(
-                androidx.core.graphics.ColorUtils.blendARGB(card, tint, if (night) .12f else .04f),
-                androidx.core.graphics.ColorUtils.blendARGB(base, tint, if (night) .26f else .17f)
-            )).apply { cornerRadius = dp(18).toFloat() }
-            foreground = ripple(Color.TRANSPARENT, 18)
-            setPadding(dp(16), dp(6), dp(10), dp(6))
-            addView(column().apply {
-                setPadding(0, dp(6), 0, dp(6))
-                addView(label(page.title, 16, textColor, true))
-                addView(label(summary, 13, if (night) 0xffdad6eb.toInt() else 0xff515268.toInt()).apply {
-                    setPadding(0, dp(3), 0, 0)
-                })
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(ImageView(context).apply {
-                setImageResource(art)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, LinearLayout.LayoutParams(dp(if (compact) 62 else 96), dp(68)))
-            addView(icon(Glyph.CHEVRON, tint), LinearLayout.LayoutParams(dp(18), dp(18)))
-            setOnClickListener { open() }
-            pressable(this, .98f)
-        }
-    }
-
     private fun settingsMenu() {
         val version = packageManager.getPackageInfo(packageName, 0).versionName
         val theme = when (library.appearance) { 1 -> "clair"; 2 -> "sombre"; else -> "automatique" }
@@ -6319,7 +6314,7 @@ class MainActivity : Activity() {
         val budget = MediaBudget.current(this)
         val summaries = mapOf(
             SettingsPage.RECOMMENDATIONS to "Accueil, Shorts et centres d’intérêt",
-            SettingsPage.PLAYBACK to "$playback · cadrage des Shorts",
+            SettingsPage.PLAYBACK to "$playback · Shorts et captures",
             SettingsPage.APPEARANCE to "Thème $theme · animations",
             SettingsPage.DATA to "Visionnages, sauvegarde et import",
             SettingsPage.STORAGE to "Limite du cache multimédia · ${budget.mb} Mo",
@@ -6330,9 +6325,9 @@ class MainActivity : Activity() {
             SettingsPage.ERASE to "Vidéos et chaînes aimées"
         )
         val keywords = mapOf(
-            SettingsPage.RECOMMENDATIONS to "algorithme découverte abonnements aperçus chaînes masquées durée shorts",
+            SettingsPage.RECOMMENDATIONS to "fil algorithme découverte abonnements aperçus chaînes masquées durée shorts",
             SettingsPage.PLAYBACK to "shorts cadrage vidéo entière recadrage zoom remplir plein écran sponsorblock qualité capture captures image résolution pip miniature fenêtre flottante dossier",
-            SettingsPage.APPEARANCE to "clair lumineux sombre nuit couleurs largeur arrondis mouvement automatique auto",
+            SettingsPage.APPEARANCE to "affichage clair lumineux sombre nuit couleurs largeur arrondis mouvement automatique auto",
             SettingsPage.DATA to "export restaurer favoris j’aime sauvegarder supprimer historique",
             SettingsPage.STORAGE to "espace mémoire vider nettoyage budget",
             SettingsPage.PERFORMANCE to "mesurer affichage écrans diagnostic lenteur historique sqlite ram réseau cache json rapport",
@@ -6340,13 +6335,8 @@ class MainActivity : Activity() {
             SettingsPage.UPDATES to "apk téléchargement installer",
             SettingsPage.ERASE to "suppression supprimer likes favoris"
         )
-        val illustrations = mapOf(
-            SettingsPage.RECOMMENDATIONS to R.drawable.settings_picks,
-            SettingsPage.PLAYBACK to R.drawable.settings_playback,
-            SettingsPage.APPEARANCE to R.drawable.settings_appearance
-        )
         val groups = listOf(
-            "Ton expérience" to illustrations.keys.toList(),
+            "Ton expérience" to listOf(SettingsPage.RECOMMENDATIONS, SettingsPage.PLAYBACK, SettingsPage.APPEARANCE),
             "Données et performances" to listOf(SettingsPage.DATA, SettingsPage.STORAGE, SettingsPage.PERFORMANCE),
             "Services et application" to listOf(SettingsPage.AI, SettingsPage.API, SettingsPage.UPDATES),
             "Suppression" to listOf(SettingsPage.ERASE)
@@ -6386,14 +6376,6 @@ class MainActivity : Activity() {
                     isAccessibilityHeading = true
                     setPadding(dp(8), dp(20), 0, dp(8))
                 })
-                if (query.isBlank() && pages.all { it in illustrations }) {
-                    matches.forEachIndexed { index, page ->
-                        val tile = illustratedSetting(page, summaries.getValue(page), illustrations.getValue(page)) { open(page) }
-                        results.addView(tile, LinearLayout.LayoutParams(-1, -2).apply { if (index > 0) topMargin = dp(8) })
-                        if (query.isEmpty()) cascade(tile)
-                    }
-                    return@forEach
-                }
                 val group = column().apply {
                     background = rounded(card, 18)
                     clipToOutline = true
@@ -6426,7 +6408,6 @@ class MainActivity : Activity() {
                     group.addView(item)
                 }
                 results.addView(group)
-                if (query.isEmpty()) cascade(group)
             }
             if (results.childCount == 0) results.addView(label("Aucun réglage trouvé. Essaie un autre mot.", 14, muted)
                 .apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(24), dp(12), dp(24)) })
@@ -6835,41 +6816,58 @@ class MainActivity : Activity() {
         setStroke(dp(if (selected) 2 else 1), if (selected) accent else line)
     }
 
+    /** Un même aperçu d’interface, partagé en deux pour le mode automatique. */
+    private fun themeSample(mode: Int) = FrameLayout(this).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        val light = Color.WHITE
+        val dark = 0xff171723.toInt()
+        fun tones(day: Int, night: Int, radius: Int) = when (mode) {
+            1 -> rounded(day, radius)
+            2 -> rounded(night, radius)
+            else -> GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, null).apply {
+                setColors(intArrayOf(day, day, night, night), floatArrayOf(0f, .499f, .501f, 1f))
+                cornerRadius = dp(radius).toFloat()
+            }
+        }
+        background = tones(light, dark, 12).apply { setStroke(dp(1), 0x30777799) }
+        fun bar(width: Int, height: Int, top: Int, drawable: GradientDrawable) {
+            addView(View(context).apply { background = drawable },
+                FrameLayout.LayoutParams(dp(width), dp(height), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                    .apply { topMargin = dp(top) })
+        }
+        bar(40, 4, 9, tones(dark, light, 6))
+        bar(40, 4, 17, tones(0xffccceda.toInt(), 0xff656578.toInt(), 6))
+        bar(26, 8, 27, GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
+            .apply { cornerRadius = dp(6).toFloat() })
+    }
+
     private fun appearanceControls(box: LinearLayout) {
         val choices = row().apply { setPadding(0, dp(4), 0, dp(4)); gravity = Gravity.TOP }
-        listOf(Triple(0, "Auto", "Comme le\ntéléphone"), Triple(1, "Clair", "Fond lumineux"), Triple(2, "Sombre", "Nuit violette"))
-            .forEach { (mode, name, hint) ->
-                val selected = library.appearance == mode
-                val tile = column().apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    setPadding(dp(8), dp(10), dp(8), dp(10))
-                    background = choiceBackground(selected)
-                    isFocusable = true
-                    contentDescription = "$name, $hint"
-                    setOnClickListener {
-                        if (library.appearance == mode) return@setOnClickListener
-                        library.appearance = mode
-                        reopenAppearance = true
-                        recreate()
-                    }
+        listOf("Auto", "Clair", "Sombre").forEachIndexed { mode, name ->
+            val selected = library.appearance == mode
+            val tile = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                background = choiceBackground(selected)
+                isFocusable = true
+                contentDescription = if (mode == 0) "Thème automatique du téléphone" else "Thème $name"
+                setOnClickListener {
+                    if (library.appearance == mode) return@setOnClickListener
+                    library.appearance = mode
+                    reopenAppearance = true
+                    recreate()
                 }
-                tile.addView(ImageView(this).apply {
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    setImageResource(when (mode) {
-                        1 -> R.drawable.settings_light
-                        2 -> R.drawable.settings_dark
-                        else -> R.drawable.settings_appearance
-                    })
-                }, LinearLayout.LayoutParams(dp(64), dp(48)))
-                tile.isSelected = selected
-                tile.addView(label(name, 16, if (selected) accent else textColor, true).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(8), 0, 0)
-                })
-                tile.addView(label(hint, 12, muted).apply { gravity = Gravity.CENTER })
-                choices.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
             }
+            tile.addView(themeSample(mode), LinearLayout.LayoutParams(dp(62), dp(44)))
+            tile.isSelected = selected
+            tile.addView(label(name, 16, if (selected) accent else textColor, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, 0)
+            })
+            choices.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
         box.addView(choices, LinearLayout.LayoutParams(-1, -2))
+        box.addView(label("En mode Auto, DigTube suit le thème du téléphone.", 13, muted).apply { setPadding(dp(4), dp(4), dp(4), 0) })
         box.addView(label("Affichage", 16, textColor, true).apply { setPadding(0, dp(20), 0, dp(4)) })
         box.addView(settingSwitch("Vidéos en pleine largeur", library.wideVideos) { library.wideVideos = it })
         box.addView(label("Les vidéos du fil occupent toute la largeur, avec des coins droits.", 13, muted))
@@ -7147,15 +7145,20 @@ class MainActivity : Activity() {
                 contentDescription = "$name. $hint"
             }
             val preview = FrameLayout(this)
-            preview.addView(ImageView(this).apply {
+            preview.addView(FrameLayout(this).apply {
                 background = rounded(Color.BLACK, 12)
                 clipToOutline = true
-                scaleType = if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
-                setImageResource(R.drawable.short_framing)
-            }, FrameLayout.LayoutParams(dp(60), dp(120), Gravity.CENTER))
+                val height = if (fill) 104 else 72
+                addView(View(context).apply {
+                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                        intArrayOf(0xff8a82cc.toInt(), 0xff403b73.toInt()))
+                }, FrameLayout.LayoutParams(-1, dp(height), Gravity.CENTER))
+                val size = dp(if (fill) 26 else 18)
+                addView(icon(Glyph.PLAY, Color.WHITE), FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+            }, FrameLayout.LayoutParams(dp(54), dp(104), Gravity.CENTER))
             val check = icon(Glyph.CHECK, accent)
             preview.addView(check, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END))
-            tile.addView(preview, LinearLayout.LayoutParams(-1, dp(120)))
+            tile.addView(preview, LinearLayout.LayoutParams(-1, dp(104)))
             val title = label(name, 14, textColor, true).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(8), 0, dp(3))
@@ -7178,7 +7181,6 @@ class MainActivity : Activity() {
                 if (library.shortsFillHeight == fill) return@setOnClickListener
                 library.shortsFillHeight = fill
                 select(fill)
-                if (!motionOff()) pop(choice.first.getChildAt(0))
             }
         }
         select(library.shortsFillHeight)
