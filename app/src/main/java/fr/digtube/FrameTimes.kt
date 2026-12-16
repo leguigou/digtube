@@ -29,5 +29,9 @@ internal class FrameTimes {
     fun next(us: Long, frameIntervalUs: Long): Long? =
         recent.asSequence().filter { it > us && it - us <= frameIntervalUs * 3 / 2 }.minOrNull()
 
+    /** Pendant le préchargement, le cache affiché prime sur la position du décodeur. */
+    fun visibleUs(overlayUs: Long?, settledUs: Long, seeking: Boolean): Long? =
+        overlayUs ?: latest.takeIf { it >= 0 && !seeking && it == settledUs }
+
     fun atMs(us: Long): Long = us.coerceAtLeast(0) / 1_000
 }

@@ -298,9 +298,11 @@ internal class DirectPlayer(
         }
     }
 
-    fun whenCaptureReady(done: (Long?) -> Unit) {
+    fun freezeVisible() = if (released) null else frames?.freezeVisible()
+
+    fun whenCaptureReady(hasBackup: Boolean, done: (Long?) -> Unit) {
         if (frames == null) done(if (released) null else 0L)
-        else frames.whenSettled { ready -> done(if (ready && !released) frames.revision else null) }
+        else frames.whenSettled(hasBackup) { ready -> done(if (ready && !released) frames.revision else null) }
     }
 
     fun isCaptureCurrent(revision: Long): Boolean =
