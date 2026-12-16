@@ -6307,6 +6307,36 @@ class MainActivity : Activity() {
         else -> accent
     }
 
+    private fun illustratedSetting(page: SettingsPage, summary: String, art: Int, open: () -> Unit): View {
+        val tint = settingTint(page)
+        val base = if (night) accentSurface else card
+        val compact = resources.configuration.screenWidthDp < 360 || resources.configuration.fontScale > 1.3f
+        return row().apply {
+            isFocusable = true
+            contentDescription = "${page.title}, $summary"
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(
+                androidx.core.graphics.ColorUtils.blendARGB(card, tint, if (night) .12f else .04f),
+                androidx.core.graphics.ColorUtils.blendARGB(base, tint, if (night) .26f else .17f)
+            )).apply { cornerRadius = dp(18).toFloat() }
+            foreground = ripple(Color.TRANSPARENT, 18)
+            setPadding(dp(16), dp(6), dp(10), dp(6))
+            addView(column().apply {
+                setPadding(0, dp(6), 0, dp(6))
+                addView(label(page.title, 16, textColor, true))
+                addView(label(summary, 13, if (night) 0xffdad6eb.toInt() else 0xff515268.toInt()).apply {
+                    setPadding(0, dp(3), 0, 0)
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ImageView(context).apply {
+                setImageResource(art)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(if (compact) 62 else 96), dp(68)))
+            addView(icon(Glyph.CHEVRON, tint), LinearLayout.LayoutParams(dp(18), dp(18)))
+            setOnClickListener { open() }
+            pressable(this, .98f)
+        }
+    }
+
     private fun settingsMenu() {
         val version = packageManager.getPackageInfo(packageName, 0).versionName
         val theme = when (library.appearance) { 1 -> "clair"; 2 -> "sombre"; else -> "automatique" }
@@ -6314,7 +6344,7 @@ class MainActivity : Activity() {
         val budget = MediaBudget.current(this)
         val summaries = mapOf(
             SettingsPage.RECOMMENDATIONS to "Accueil, Shorts et centres d’intérêt",
-            SettingsPage.PLAYBACK to "$playback · Shorts et captures",
+            SettingsPage.PLAYBACK to "$playback · cadrage des Shorts",
             SettingsPage.APPEARANCE to "Thème $theme · animations",
             SettingsPage.DATA to "Visionnages, sauvegarde et import",
             SettingsPage.STORAGE to "Limite du cache multimédia · ${budget.mb} Mo",
@@ -6335,8 +6365,13 @@ class MainActivity : Activity() {
             SettingsPage.UPDATES to "apk téléchargement installer",
             SettingsPage.ERASE to "suppression supprimer likes favoris"
         )
+        val illustrations = mapOf(
+            SettingsPage.RECOMMENDATIONS to R.drawable.settings_picks,
+            SettingsPage.PLAYBACK to R.drawable.settings_playback,
+            SettingsPage.APPEARANCE to R.drawable.settings_appearance
+        )
         val groups = listOf(
-            "Ton expérience" to listOf(SettingsPage.RECOMMENDATIONS, SettingsPage.PLAYBACK, SettingsPage.APPEARANCE),
+            "Ton expérience" to illustrations.keys.toList(),
             "Données et performances" to listOf(SettingsPage.DATA, SettingsPage.STORAGE, SettingsPage.PERFORMANCE),
             "Services et application" to listOf(SettingsPage.AI, SettingsPage.API, SettingsPage.UPDATES),
             "Suppression" to listOf(SettingsPage.ERASE)
@@ -6376,6 +6411,13 @@ class MainActivity : Activity() {
                     isAccessibilityHeading = true
                     setPadding(dp(8), dp(20), 0, dp(8))
                 })
+                if (query.isBlank() && pages.all { it in illustrations }) {
+                    matches.forEachIndexed { index, page ->
+                        val tile = illustratedSetting(page, summaries.getValue(page), illustrations.getValue(page)) { open(page) }
+                        results.addView(tile, LinearLayout.LayoutParams(-1, -2).apply { if (index > 0) topMargin = dp(8) })
+                    }
+                    return@forEach
+                }
                 val group = column().apply {
                     background = rounded(card, 18)
                     clipToOutline = true
@@ -6816,29 +6858,72 @@ class MainActivity : Activity() {
         setStroke(dp(if (selected) 2 else 1), if (selected) accent else line)
     }
 
-    /** Un même aperçu d’interface, partagé en deux pour le mode automatique. */
-    private fun themeSample(mode: Int) = FrameLayout(this).apply {
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        val light = Color.WHITE
-        val dark = 0xff171723.toInt()
-        fun tones(day: Int, night: Int, radius: Int) = when (mode) {
-            1 -> rounded(day, radius)
-            2 -> rounded(night, radius)
-            else -> GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, null).apply {
-                setColors(intArrayOf(day, day, night, night), floatArrayOf(0f, .499f, .501f, 1f))
-                cornerRadius = dp(radius).toFloat()
+    /** Carte en relief avec la même scène dans les deux palettes. */
+    private fun themeSample(mode: Int) = object : View(this@MainActivity) {
+        private val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val landscape = requireNotNull(context.getDrawable(R.drawable.short_framing)).apply {
+            setBounds(7, -15, 81, 84)
+        }
+        private val cover = android.graphics.Path().apply {
+            addRoundRect(7f, 7f, 81f, 63f, 8f, 8f, android.graphics.Path.Direction.CW)
+        }
+        private val split = android.graphics.Path().apply {
+            moveTo(54f, 0f)
+            lineTo(88f, 0f)
+            lineTo(88f, 90f)
+            lineTo(34f, 90f)
+            close()
+        }
+        private fun shade(top: Int, bottom: Int) = android.graphics.LinearGradient(
+            20f, 0f, 68f, 90f, top, bottom, android.graphics.Shader.TileMode.CLAMP
+        )
+        private val lightFace = shade(Color.WHITE, 0xffecebf7.toInt())
+        private val darkFace = shade(0xff39364d.toInt(), 0xff151321.toInt())
+        private val rim = shade(0x99ffffff.toInt(), 0x210f0827)
+
+        init {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            background = rounded(if (mode == 2) 0xff100f19.toInt() else 0xffcac7db.toInt(), 12)
+            clipToOutline = true
+            elevation = dp(4).toFloat()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = resolveSize(dp(88), widthMeasureSpec)
+            setMeasuredDimension(w, resolveSize(w * 90 / 88, heightMeasureSpec))
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            canvas.scale(width / 88f, height / 90f)
+            fun palette(dark: Boolean) {
+                ink.color = if (dark) 0xff100f19.toInt() else 0xffcac7db.toInt()
+                canvas.drawPaint(ink)
+                ink.shader = if (dark) darkFace else lightFace
+                canvas.drawRoundRect(0f, 0f, 88f, 87f, 12f, 12f, ink)
+                ink.shader = null
+                ink.color = if (dark) 0xfff0effb.toInt() else 0xff302d46.toInt()
+                canvas.drawRoundRect(9f, 69f, 75f, 73f, 2f, 2f, ink)
+                ink.color = if (dark) 0xff8e89a6.toInt() else 0xffaaa6c1.toInt()
+                canvas.drawRoundRect(9f, 77f, 53f, 80f, 1.5f, 1.5f, ink)
             }
+            palette(mode == 2)
+            if (mode == 0) {
+                canvas.save()
+                canvas.clipPath(split)
+                palette(true)
+                canvas.restore()
+            }
+            canvas.save()
+            canvas.clipPath(cover)
+            landscape.draw(canvas)
+            canvas.restore()
+            ink.style = android.graphics.Paint.Style.STROKE
+            ink.strokeWidth = 1f
+            ink.shader = rim
+            canvas.drawRoundRect(.5f, .5f, 87.5f, 86.5f, 12f, 12f, ink)
+            ink.shader = null
+            ink.style = android.graphics.Paint.Style.FILL
         }
-        background = tones(light, dark, 12).apply { setStroke(dp(1), 0x30777799) }
-        fun bar(width: Int, height: Int, top: Int, drawable: GradientDrawable) {
-            addView(View(context).apply { background = drawable },
-                FrameLayout.LayoutParams(dp(width), dp(height), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-                    .apply { topMargin = dp(top) })
-        }
-        bar(40, 4, 9, tones(dark, light, 6))
-        bar(40, 4, 17, tones(0xffccceda.toInt(), 0xff656578.toInt(), 6))
-        bar(26, 8, 27, GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
-            .apply { cornerRadius = dp(6).toFloat() })
     }
 
     private fun appearanceControls(box: LinearLayout) {
@@ -6858,7 +6943,7 @@ class MainActivity : Activity() {
                     recreate()
                 }
             }
-            tile.addView(themeSample(mode), LinearLayout.LayoutParams(dp(62), dp(44)))
+            tile.addView(themeSample(mode), LinearLayout.LayoutParams(-2, -2))
             tile.isSelected = selected
             tile.addView(label(name, 16, if (selected) accent else textColor, true).apply {
                 gravity = Gravity.CENTER
@@ -7145,20 +7230,15 @@ class MainActivity : Activity() {
                 contentDescription = "$name. $hint"
             }
             val preview = FrameLayout(this)
-            preview.addView(FrameLayout(this).apply {
+            preview.addView(ImageView(this).apply {
                 background = rounded(Color.BLACK, 12)
                 clipToOutline = true
-                val height = if (fill) 104 else 72
-                addView(View(context).apply {
-                    background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                        intArrayOf(0xff8a82cc.toInt(), 0xff403b73.toInt()))
-                }, FrameLayout.LayoutParams(-1, dp(height), Gravity.CENTER))
-                val size = dp(if (fill) 26 else 18)
-                addView(icon(Glyph.PLAY, Color.WHITE), FrameLayout.LayoutParams(size, size, Gravity.CENTER))
-            }, FrameLayout.LayoutParams(dp(54), dp(104), Gravity.CENTER))
+                scaleType = if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                setImageResource(R.drawable.short_framing)
+            }, FrameLayout.LayoutParams(dp(60), dp(120), Gravity.CENTER))
             val check = icon(Glyph.CHECK, accent)
             preview.addView(check, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END))
-            tile.addView(preview, LinearLayout.LayoutParams(-1, dp(104)))
+            tile.addView(preview, LinearLayout.LayoutParams(-1, dp(120)))
             val title = label(name, 14, textColor, true).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(8), 0, dp(3))
