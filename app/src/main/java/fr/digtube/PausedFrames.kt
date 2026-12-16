@@ -37,6 +37,14 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     private var snapshotPending: Long? = null
     private var allowWarm = true
     private var warmDirection = 1
+    private var stepStarted = 0L
+    private var speculativeBudget = 0
+
+    private fun displayed() {
+        if (stepStarted == 0L) return
+        Diagnostics.duration("frameStep", (android.os.SystemClock.elapsedRealtime() - stepStarted).toDouble())
+        stepStarted = 0L
+    }
     var revision = 0L
         private set
     val selectedPosition: Double? get() = selectedUs.takeIf { it >= 0 }?.div(1_000_000.0)
@@ -50,7 +58,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         // Le décodeur peut finir après le relâchement. Garder l’image visible et
         // traiter le résultat tardif comme un préchargement, sans avancer le curseur.
         val pending = seek ?: return
-        if (pending.direction != 0 && waiter == null && showCached(pending.originUs)) {
+        if (!pending.speculative && pending.direction != 0 && waiter == null && showCached(pending.originUs)) {
             selectedUs = pending.originUs
             pending.speculative = true
         }
@@ -60,6 +68,8 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (closed || count == 0) return
         revision++
         allowWarm = true
+        speculativeBudget = 2
+        stepStarted = android.os.SystemClock.elapsedRealtime()
         warmDirection = count.compareTo(0)
         main.removeCallbacks(warmNeighbor)
         cancelWaiter()
@@ -68,7 +78,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (queuedSteps.compareTo(0) != warmDirection) queuedSteps = 0
         queuedSteps = (queuedSteps + count).coerceIn(-2, 2)
         val pending = seek
-        if (pending?.speculative == true && pending.direction != warmDirection) {
+        if (pending?.speculative == true && (pending.direction != warmDirection || pending.originUs != selectedUs)) {
             main.removeCallbacks(timeout)
             seek = null
             settledUs = -1
@@ -96,6 +106,8 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (nearby != null && showCached(nearby)) {
             Diagnostics.count("frameCacheHits")
             selectedUs = nearby
+            displayed()
+            main.postDelayed(warmNeighbor, 120)
             return
         }
         val ms = if (direction > 0) times.afterMs(origin)
@@ -168,13 +180,14 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (!request.speculative && request.direction != 0) {
             android.util.Log.d("DigTubePlayback", "Frame displayed pts_us=$us")
         }
-        val usesSpeculation = request.speculative && queuedSteps.compareTo(0) == request.direction
+        val usesSpeculation = request.speculative && selectedUs == request.originUs && queuedSteps.compareTo(0) == request.direction
         if (!request.speculative || usesSpeculation) {
             if (usesSpeculation) queuedSteps -= request.direction
             selectedUs = us
+            if (request.direction != 0) displayed()
             hideCached()
         }
-        snapshot(us, prepareNeighbor = !request.speculative && request.direction != 0)
+        snapshot(us, prepareNeighbor = request.direction != 0)
         drainSteps()
         if (seek == null) completeWaiter()
     }
@@ -182,6 +195,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     fun paused() {
         if (closed || seek != null || selectedUs >= 0) return
         allowWarm = true
+        speculativeBudget = 2
         val us = times.latest.takeIf { it >= 0 } ?: return
         settledUs = us
         main.postDelayed({
@@ -217,6 +231,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         queuedSteps = 0
         seek = null
         selectedUs = -1
+        stepStarted = 0L
         settledUs = -1
         main.removeCallbacks(warmNeighbor)
         main.removeCallbacks(timeout)
@@ -241,21 +256,29 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     }
 
     private val warmNeighbor = Runnable {
-        if (closed || !allowWarm || !view.hasWindowFocus() || exo.playWhenReady ||
+        if (closed || speculativeBudget <= 0 || !allowWarm || !view.hasWindowFocus() || exo.playWhenReady ||
             seek != null || waiter != null || queuedSteps != 0) return@Runnable
-        val us = selectedUs.takeIf { it >= 0 } ?: settledUs
-        if (us < 0 || us != settledUs || exo.playbackState != Player.STATE_READY) return@Runnable
+        val visible = selectedUs.takeIf { it >= 0 } ?: settledUs
+        if (visible < 0 || exo.playbackState != Player.STATE_READY || visible !in bitmaps) return@Runnable
         val interval = (1_000_000.0 / (exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f)).toLong()
-        val nextMs = if (warmDirection > 0) {
-            if (times.next(us, interval)?.let { it in bitmaps } == true) return@Runnable
-            times.afterMs(us)
-        } else {
+        // Deux voisins dans le sens du geste, sans déplacer l’image visible ni franchir un trou.
+        var us = visible
+        var distance = 0
+        while (distance < 2) {
+            val neighbor = if (warmDirection > 0) times.next(us, interval) else times.previous(us, interval)
+            if (neighbor == null || neighbor !in bitmaps || kotlin.math.abs(neighbor - us) > interval * 3 / 2) break
+            us = neighbor
+            distance++
+        }
+        if (distance == 2) return@Runnable
+        val nextMs = if (warmDirection > 0) times.afterMs(us) else {
             val previousUs = times.previous(us, interval) ?: return@Runnable
-            if (previousUs in bitmaps || us - previousUs > interval * 3 / 2) return@Runnable
+            if (us - previousUs > interval * 3 / 2) return@Runnable
             times.atMs(previousUs)
         }
-        if (exo.duration <= nextMs || exo.bufferedPosition - nextMs < 350 || !showCached(us)) return@Runnable
-        selectedUs = us
+        if (exo.duration <= nextMs || exo.bufferedPosition - nextMs < 350 || !showCached(visible)) return@Runnable
+        selectedUs = visible
+        speculativeBudget--
         revision++
         seekTo(Seek(nextMs, us, warmDirection, speculative = true))
     }
@@ -291,7 +314,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         fun scheduleNeighbor() {
             if (prepareNeighbor && allowWarm && seek == null && waiter == null && queuedSteps == 0) {
                 main.removeCallbacks(warmNeighbor)
-                main.postDelayed(warmNeighbor, 180)
+                main.postDelayed(warmNeighbor, 120)
             }
         }
         if (us in bitmaps) {

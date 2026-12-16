@@ -57,12 +57,28 @@ internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
     timing("shortFirst_ready", "Short préchargé")
     timing("shortFirst_partial", "Short partiellement chargé")
     timing("shortFirst_cold", "Short sans préchargement vidéo")
+    timing("source_SHORT", "Préparation de la source du Short")
+    timing("decoder_SHORT", "De la source à la première image du Short")
+    timing("frameStep", "Pas image par image jusqu’à la sélection")
     timing("firstFrame_PREVIEW", "Première image d’aperçu")
     timing("source_PREVIEW", "Préparation de la source de l’aperçu")
     timing("decoder_PREVIEW", "De la source à la première image")
     if (counts.has("shortPreloadRequested")) {
         info("Shorts préchargés et ouverts · ${counts.optLong("shortPreloadReady")} prêts, " +
             "${counts.optLong("shortPreloadPartial")} partiels sur ${counts.optLong("shortPreloadRequested")} demandes")
+    }
+    val reasons = listOf("First" to "première ouverture", "Resume" to "reprise", "Back" to "retour",
+        "InFlight" to "préparation en cours", "Failed" to "échec", "Blocked" to "limitation réseau",
+        "Rapid" to "balayage rapide", "NotPrepared" to "autre")
+    val misses = reasons.mapNotNull { (key, label) ->
+        counts.optLong("shortMiss$key").takeIf { it > 0 }?.let { "$label : $it" }
+    }
+    if (misses.isNotEmpty()) info("Shorts sans source prête · " + misses.joinToString(" · "))
+    if (counts.has("shortMetadataRequested") || counts.has("shortSecondRequested")) {
+        info("Anticipation · deuxième vidéo : ${counts.optLong("shortSecondRequested")} · fiches seules : ${counts.optLong("shortMetadataRequested")}")
+    }
+    if (counts.has("previewPrepared") || counts.has("previewJoined")) {
+        info("Aperçus · ${counts.optLong("previewPrepared")} préparés · ${counts.optLong("previewJoined")} en préparation")
     }
     if (counts.has("frameCacheHits") || counts.has("frameDecoderRequests")) {
         info("Image par image · ${counts.optLong("frameCacheHits")} depuis le cache, " +

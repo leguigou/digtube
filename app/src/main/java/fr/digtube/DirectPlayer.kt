@@ -8,12 +8,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.schabi.newpipe.extractor.stream.StreamInfo
+
+internal typealias PreviewTask = java.util.concurrent.FutureTask<Result<DirectMedia>>
 
 /**
  * Lecteur « flux direct » : récupère les fichiers audio et vidéo de YouTube avec NewPipeExtractor et les lit
@@ -40,6 +41,7 @@ internal class DirectPlayer(
     private val onPlayingChanged: (Boolean) -> Unit = {},
     private val shortPreload: ShortPreload? = null,
     private val prepared: DirectMedia? = null,
+    private val previewTask: PreviewTask? = null,
     private val selectedAt: Long? = null
 ) {
     enum class Mode { WATCH, SHORT, PREVIEW }
@@ -58,10 +60,10 @@ internal class DirectPlayer(
         // Pas d’apparition automatique des commandes (et du voile noir) à chaque recherche image par image.
         controllerAutoShow = false
         setBackgroundColor(android.graphics.Color.BLACK)
+        resizeMode = videoResizeMode(mode, mode == Mode.SHORT && a.library.shortsFillHeight)
         if (mode != Mode.WATCH) {
             useController = false
             setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         }
         if (mode == Mode.PREVIEW) setBackgroundColor(android.graphics.Color.TRANSPARENT)
     }
@@ -200,15 +202,6 @@ internal class DirectPlayer(
                 if (mode == Mode.SHORT && duration > 0) onTick("ENDED|$position|$duration|${exo.playbackParameters.speed}")
                 onEnded()
             }
-            override fun onVideoSizeChanged(size: VideoSize) {
-                if (mode == Mode.SHORT && size.width > 0 && size.height > 0) {
-                    val width = size.width * size.pixelWidthHeightRatio
-                    val viewWidth = view.width.takeIf { it > 0 } ?: a.resources.displayMetrics.widthPixels
-                    val viewHeight = view.height.takeIf { it > 0 } ?: a.resources.displayMetrics.heightPixels
-                    view.resizeMode = if (shortFillsScreen(width, size.height.toFloat(), viewWidth, viewHeight, a.library.shortsFillHeight))
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-            }
         })
     }
 
@@ -219,10 +212,10 @@ internal class DirectPlayer(
     val hasEnded get() = !released && exo.playbackState == Player.STATE_ENDED
     /** Lecture demandée, même si l’image n’avance pas encore (chargement) : base des boutons lecture / pause. */
     val wantsToPlay get() = !released && exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
-    fun preloadNext(id: String, quality: Int, second: String?) {
+    fun preloadNext(ids: List<String>, quality: Int) {
         if (released || firstFrame || !exo.isPlaying || exo.duration <= 0) return
         val current = exo.currentPosition
-        shortPreload?.prepare(id, quality, exo.bufferedPosition - current, exo.duration - current, second)
+        shortPreload?.prepare(ids, quality, exo.bufferedPosition - current, exo.duration - current)
     }
 
     fun setAutoAdvance(enabled: Boolean) {
@@ -237,7 +230,7 @@ internal class DirectPlayer(
     /** L’ouverture de la fiche garde les URL récentes, le lecteur principal choisit sa propre qualité. */
     fun openPreviewPosition(): Double {
         if (mode == Mode.PREVIEW && android.os.SystemClock.elapsedRealtime() - startTime < 45_000) {
-            info?.let { Extraction.reusePreview(video.id, it) }
+            info?.let { Extraction.reuseStream(video.id, it) }
         }
         return position
     }
@@ -253,7 +246,15 @@ internal class DirectPlayer(
             return
         }
         Thread {
-            val outcome = runCatching { mediaFactory.build(Extraction.stream(video.id), withSubtitles) }
+            val outcome = runCatching {
+                if (previewTask == null) mediaFactory.build(Extraction.stream(video.id), withSubtitles)
+                else {
+                    Diagnostics.count(if (previewTask.isDone) "previewPrepared" else "previewJoined")
+                    // Si le pool est occupé, le lecteur peut exécuter lui-même la tâche, une seule fois.
+                    previewTask.run()
+                    previewTask.get().getOrThrow()
+                }
+            }
             a.runOnUiThread {
                 if (released) return@runOnUiThread
                 outcome.onSuccess(::startMedia).onFailure {
@@ -318,6 +319,9 @@ internal class DirectPlayer(
                 Diagnostics.count("videoFramesRendered", counters.renderedOutputBufferCount.toLong())
             }
         }
+        if (!failed && !firstFrame && mode == Mode.SHORT) {
+            info?.let { shortPreload?.rememberPrevious(video.id, it) }
+        }
         exo.release()
         prepared?.let { shortPreload?.release(it) }
     }
@@ -330,16 +334,9 @@ internal class DirectPlayer(
 
 }
 
-/**
- * Cadrage d’un Short : plein écran rogné (comme YouTube) seulement si la vidéo est presque aussi haute que l’écran,
- * c’est-à-dire si au moins 80 % de sa largeur reste visible. Une vidéo carrée ou horizontale occupe toute la largeur,
- * sans zoom. [forceHeight] (réglage « Remplir l’écran en hauteur ») rogne toute vidéo carrée ou verticale.
- */
-internal fun shortFillsScreen(videoWidth: Float, videoHeight: Float, viewWidth: Int, viewHeight: Int, forceHeight: Boolean): Boolean {
-    if (videoWidth <= 0f || videoHeight <= 0f) return true
-    if (forceHeight) return videoHeight >= videoWidth
-    if (viewWidth <= 0 || viewHeight <= 0) return videoHeight / videoWidth >= 1.6f
-    val video = videoHeight / videoWidth
-    val screen = viewHeight.toFloat() / viewWidth
-    return video >= screen || video / screen >= 0.8f
-}
+/** Media3 centre la surface et recalcule son rapport à chaque changement de taille. */
+@OptIn(UnstableApi::class)
+internal fun videoResizeMode(mode: DirectPlayer.Mode, fillShorts: Boolean): Int =
+    if (mode == DirectPlayer.Mode.PREVIEW || (mode == DirectPlayer.Mode.SHORT && fillShorts))
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    else AspectRatioFrameLayout.RESIZE_MODE_FIT

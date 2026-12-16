@@ -305,15 +305,23 @@ class MainActivity : Activity() {
         FeedPreview(dp(200), warm = { video, valid ->
             val network = getSystemService(android.net.ConnectivityManager::class.java)
             if (!library.directPlayback || network?.isActiveNetworkMetered != false || YouTubeGuard.blocked) null
-            else netPool.submit {
-                if (valid() && !YouTubeGuard.blocked) runCatching { Extraction.stream(video.id, valid) }
+            else {
+                val quality = minOf(library.directQuality, 480)
+                PreviewTask {
+                    runCatching {
+                        check(valid() && !YouTubeGuard.blocked)
+                        val info = Extraction.stream(video.id, valid)
+                        check(valid())
+                        DirectMediaFactory(applicationContext, quality).build(info, false)
+                    }
+                }.also { netPool.execute(it) }
             }
-        }) { video, active ->
+        }) { video, preparation, active ->
             if (library.directPlayback) {
                 // Flux direct : la vidéo seule, sans titre, logo ni bandeau YouTube par-dessus.
                 DirectPreviewSurface(DirectPlayer(this, video, 0.0, minOf(library.directQuality, 480),
                     onFailure = { active(false) }, onTick = {}, onRelated = { list -> RelatedFeed.remember(video.id, list); remember(list) },
-                    mode = DirectPlayer.Mode.PREVIEW, onStarted = { active(true) }, onEnded = { active(false) }))
+                    mode = DirectPlayer.Mode.PREVIEW, previewTask = preparation, onStarted = { active(true) }, onEnded = { active(false) }))
             } else {
                 val url = playerUrl(video.id, preview = true)
                 WebPreviewSurface(createPlayer(url, active)) { web -> loadPlayer(web, url) }
@@ -549,10 +557,16 @@ class MainActivity : Activity() {
                     else -> next.title
                 }
                 header.addView(label(title, 20, textColor, true).apply {
+                    if (next == Screen.SETTINGS) gradientText(this)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (next == Screen.SETTINGS) settingsPage?.let { page ->
+                    header.addView(icon(page.glyph, settingTint(page)).apply {
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { setMargins(dp(6), 0, dp(12), 0) })
+                }
                 if (next == Screen.LIBRARY)
                     header.addView(iconButton(Glyph.CAMERA, "Galerie des captures") { show(Screen.CAPTURES) })
                 if (next == Screen.LIBRARY || next == Screen.CHANNELS)
@@ -4267,15 +4281,9 @@ class MainActivity : Activity() {
     private fun prepareNextShort(current: Video, playing: DirectPlayer) {
         if (!inForeground || screen != Screen.SHORT_PLAYER || direct !== playing) return
         val queue = shortPlayerSession?.items ?: shortPlaylist
-        val index = adjacentShort(queue, shortIndex, 1, unavailableShorts)
-        val next = queue.getOrNull(index) ?: return
-        if (next.id == current.id || !YouTubeLinks.isVideoId(next.id) ||
-            next.channelId in hiddenIds || next.id in library.dislikedIds()) return
-        val second = queue.getOrNull(adjacentShort(queue, index, 1, unavailableShorts))?.takeIf {
-            it.id != next.id && it.id != current.id && YouTubeLinks.isVideoId(it.id) &&
-                it.channelId !in hiddenIds && it.id !in library.dislikedIds()
-        }
-        playing.preloadNext(next.id, library.directQuality, second?.id)
+        val disliked = library.dislikedIds()
+        val ids = upcomingShorts(queue, shortIndex, current.id, unavailableShorts, hiddenIds, disliked)
+        playing.preloadNext(ids, library.directQuality)
     }
 
     internal fun watch(video: Video, from: Screen, short: Boolean = false, startAt: Double = 0.0) {
@@ -4860,7 +4868,7 @@ class MainActivity : Activity() {
         // Avatar avec la pastille « + » dessous tant que la chaîne n’est pas suivie (comme TikTok).
         val channelHolder = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
         channelHolder.addView(channelSlot, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        rail.addView(channelHolder, LinearLayout.LayoutParams(dp(48), dp(60)).apply { topMargin = dp(18) })
+        rail.addView(channelHolder, LinearLayout.LayoutParams(dp(48), dp(68)).apply { topMargin = dp(18) })
         val info = column().apply { setPadding(dp(16), dp(4), dp(8), dp(8)) }
         val creator = row()
         val handle = label("", 16, white, true).apply {
@@ -4931,7 +4939,7 @@ class MainActivity : Activity() {
             for (i in channelHolder.childCount - 1 downTo 0) {
                 if (channelHolder.getChildAt(i) !== channelSlot) channelHolder.removeViewAt(i)
             }
-            followBadge(id, current.channel, glyphSize = 13, ring = white) { paintChannel() }?.let { badge ->
+            followBadge(id, current.channel, glyphSize = 18) { paintChannel() }?.let { badge ->
                 channelHolder.addView(badge, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             }
             val followed = library.isFollowed(id)
@@ -5877,6 +5885,16 @@ class MainActivity : Activity() {
     }
 
     private fun applyPlayerSystemBars() {
+        // Android peut réserver la bande de la caméra même avec la barre d’état masquée.
+        // La vidéo se centre sur la dalle entière, les boutons gardent leurs marges de sécurité.
+        val cutout = if (screen == Screen.SHORT_PLAYER)
+            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        val params = window.attributes
+        if (params.layoutInDisplayCutoutMode != cutout) {
+            params.layoutInDisplayCutoutMode = cutout
+            window.attributes = params
+        }
         val controller = window.insetsController ?: return
         val immersive = screen == Screen.SHORT_PLAYER || fullscreen != null || lifted != null
         val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
@@ -6255,14 +6273,53 @@ class MainActivity : Activity() {
         java.security.MessageDigest.getInstance("SHA-1").digest(signer.toByteArray()).joinToString("") { "%02X".format(it) }
     }.getOrNull()
 
+    private fun settingTint(page: SettingsPage): Int = when (page) {
+        SettingsPage.ERASE -> if (night) heart else 0xffba174d.toInt()
+        SettingsPage.PLAYBACK, SettingsPage.STORAGE, SettingsPage.UPDATES ->
+            if (night) 0xff66d9c4.toInt() else 0xff087766.toInt()
+        SettingsPage.APPEARANCE, SettingsPage.AI -> if (night) accentEnd else 0xffb32c79.toInt()
+        SettingsPage.DATA -> if (night) 0xff8fbfff.toInt() else 0xff295ec4.toInt()
+        else -> accent
+    }
+
+    private fun illustratedSetting(page: SettingsPage, summary: String, art: Int, open: () -> Unit): View {
+        val tint = settingTint(page)
+        val base = if (night) accentSurface else card
+        val compact = resources.configuration.screenWidthDp < 360 || resources.configuration.fontScale > 1.3f
+        return row().apply {
+            isFocusable = true
+            contentDescription = "${page.title}, $summary"
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(
+                androidx.core.graphics.ColorUtils.blendARGB(card, tint, if (night) .12f else .04f),
+                androidx.core.graphics.ColorUtils.blendARGB(base, tint, if (night) .26f else .17f)
+            )).apply { cornerRadius = dp(18).toFloat() }
+            foreground = ripple(Color.TRANSPARENT, 18)
+            setPadding(dp(16), dp(6), dp(10), dp(6))
+            addView(column().apply {
+                setPadding(0, dp(6), 0, dp(6))
+                addView(label(page.title, 16, textColor, true))
+                addView(label(summary, 13, if (night) 0xffdad6eb.toInt() else 0xff515268.toInt()).apply {
+                    setPadding(0, dp(3), 0, 0)
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(ImageView(context).apply {
+                setImageResource(art)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(if (compact) 62 else 96), dp(68)))
+            addView(icon(Glyph.CHEVRON, tint), LinearLayout.LayoutParams(dp(18), dp(18)))
+            setOnClickListener { open() }
+            pressable(this, .98f)
+        }
+    }
+
     private fun settingsMenu() {
         val version = packageManager.getPackageInfo(packageName, 0).versionName
         val theme = when (library.appearance) { 1 -> "clair"; 2 -> "sombre"; else -> "automatique" }
         val playback = if (library.directPlayback) "Lecture directe · ${library.directQuality}p" else "Lecteur YouTube"
         val budget = MediaBudget.current(this)
         val summaries = mapOf(
-            SettingsPage.RECOMMENDATIONS to "Fil d’accueil, Shorts et centres d’intérêt",
-            SettingsPage.PLAYBACK to "$playback · captures",
+            SettingsPage.RECOMMENDATIONS to "Accueil, Shorts et centres d’intérêt",
+            SettingsPage.PLAYBACK to "$playback · cadrage des Shorts",
             SettingsPage.APPEARANCE to "Thème $theme · animations",
             SettingsPage.DATA to "Visionnages, sauvegarde et import",
             SettingsPage.STORAGE to "Limite du cache multimédia · ${budget.mb} Mo",
@@ -6274,8 +6331,8 @@ class MainActivity : Activity() {
         )
         val keywords = mapOf(
             SettingsPage.RECOMMENDATIONS to "algorithme découverte abonnements aperçus chaînes masquées durée shorts",
-            SettingsPage.PLAYBACK to "shorts plein écran sponsorblock qualité capture image résolution pip miniature fenêtre flottante dossier",
-            SettingsPage.APPEARANCE to "clair sombre nuit couleurs largeur arrondis mouvement",
+            SettingsPage.PLAYBACK to "shorts cadrage vidéo entière recadrage zoom remplir plein écran sponsorblock qualité capture captures image résolution pip miniature fenêtre flottante dossier",
+            SettingsPage.APPEARANCE to "clair lumineux sombre nuit couleurs largeur arrondis mouvement automatique auto",
             SettingsPage.DATA to "export restaurer favoris j’aime sauvegarder supprimer historique",
             SettingsPage.STORAGE to "espace mémoire vider nettoyage budget",
             SettingsPage.PERFORMANCE to "mesurer affichage écrans diagnostic lenteur historique sqlite ram réseau cache json rapport",
@@ -6283,8 +6340,13 @@ class MainActivity : Activity() {
             SettingsPage.UPDATES to "apk téléchargement installer",
             SettingsPage.ERASE to "suppression supprimer likes favoris"
         )
+        val illustrations = mapOf(
+            SettingsPage.RECOMMENDATIONS to R.drawable.settings_picks,
+            SettingsPage.PLAYBACK to R.drawable.settings_playback,
+            SettingsPage.APPEARANCE to R.drawable.settings_appearance
+        )
         val groups = listOf(
-            "Ton expérience" to listOf(SettingsPage.RECOMMENDATIONS, SettingsPage.PLAYBACK, SettingsPage.APPEARANCE),
+            "Ton expérience" to illustrations.keys.toList(),
             "Données et performances" to listOf(SettingsPage.DATA, SettingsPage.STORAGE, SettingsPage.PERFORMANCE),
             "Services et application" to listOf(SettingsPage.AI, SettingsPage.API, SettingsPage.UPDATES),
             "Suppression" to listOf(SettingsPage.ERASE)
@@ -6309,6 +6371,11 @@ class MainActivity : Activity() {
             clear.visibility = if (query.isEmpty()) View.GONE else View.VISIBLE
             results.removeAllViews()
             val terms = normalize(query).split(' ').filter(String::isNotEmpty)
+            fun open(page: SettingsPage) {
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    .hideSoftInputFromWindow(search.windowToken, 0)
+                openSettings(page)
+            }
             groups.forEach { (heading, pages) ->
                 val matches = pages.filter { page ->
                     val text = normalize("$heading ${page.title} ${summaries[page]} ${keywords[page].orEmpty()}")
@@ -6319,6 +6386,14 @@ class MainActivity : Activity() {
                     isAccessibilityHeading = true
                     setPadding(dp(8), dp(20), 0, dp(8))
                 })
+                if (query.isBlank() && pages.all { it in illustrations }) {
+                    matches.forEachIndexed { index, page ->
+                        val tile = illustratedSetting(page, summaries.getValue(page), illustrations.getValue(page)) { open(page) }
+                        results.addView(tile, LinearLayout.LayoutParams(-1, -2).apply { if (index > 0) topMargin = dp(8) })
+                        if (query.isEmpty()) cascade(tile)
+                    }
+                    return@forEach
+                }
                 val group = column().apply {
                     background = rounded(card, 18)
                     clipToOutline = true
@@ -6326,27 +6401,20 @@ class MainActivity : Activity() {
                 matches.forEachIndexed { index, page ->
                     if (index > 0) group.addView(View(this).apply { setBackgroundColor(line) },
                         LinearLayout.LayoutParams(-1, 1).apply { setMargins(dp(68), 0, dp(16), 0) })
-                    val tint = when (page) {
-                        SettingsPage.ERASE -> if (night) heart else 0xffba174d.toInt()
-                        SettingsPage.PLAYBACK, SettingsPage.STORAGE, SettingsPage.UPDATES ->
-                            if (night) 0xff66d9c4.toInt() else 0xff087766.toInt()
-                        SettingsPage.APPEARANCE, SettingsPage.AI -> if (night) accentEnd else 0xffb32c79.toInt()
-                        else -> accent
-                    }
+                    val tint = settingTint(page)
                     val summary = summaries.getValue(page)
                     val item = row().apply {
                         setPadding(dp(14), dp(12), dp(12), dp(12))
                         background = ripple(Color.TRANSPARENT, 12)
                         isFocusable = true
                         contentDescription = "${page.title}, $summary"
-                        setOnClickListener {
-                            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-                                .hideSoftInputFromWindow(search.windowToken, 0)
-                            openSettings(page)
-                        }
+                        setOnClickListener { open(page) }
                     }
                     item.addView(FrameLayout(this).apply {
-                        background = rounded(androidx.core.graphics.ColorUtils.setAlphaComponent(tint, if (night) 42 else 26), 12)
+                        val soft = androidx.core.graphics.ColorUtils.setAlphaComponent(tint, if (night) 67 else 43)
+                        background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                            intArrayOf(soft, androidx.core.graphics.ColorUtils.setAlphaComponent(tint, 14)))
+                            .apply { cornerRadius = dp(12).toFloat() }
                         addView(icon(page.glyph, tint), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
                     }, LinearLayout.LayoutParams(dp(40), dp(40)))
                     item.addView(column().apply {
@@ -6358,6 +6426,7 @@ class MainActivity : Activity() {
                     group.addView(item)
                 }
                 results.addView(group)
+                if (query.isEmpty()) cascade(group)
             }
             if (results.childCount == 0) results.addView(label("Aucun réglage trouvé. Essaie un autre mot.", 14, muted)
                 .apply { gravity = Gravity.CENTER; setPadding(dp(12), dp(24), dp(12), dp(24)) })
@@ -6396,6 +6465,7 @@ class MainActivity : Activity() {
                     MediaBudget.choose(this, budget)
                     images.execute {
                         ImageKind.entries.forEach(imageStore::trim)
+                        DirectMediaCache.trim(applicationContext)
                         runOnUiThread {
                             if (!isDestroyed && box.isAttachedToWindow) {
                                 box.removeAllViews()
@@ -6759,6 +6829,12 @@ class MainActivity : Activity() {
             "Les adresses http:// permettent de joindre un serveur local.", 12, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) })
     }
 
+    private fun choiceBackground(selected: Boolean) = GradientDrawable().apply {
+        setColor(if (selected) accentSurface else surface)
+        cornerRadius = dp(18).toFloat()
+        setStroke(dp(if (selected) 2 else 1), if (selected) accent else line)
+    }
+
     private fun appearanceControls(box: LinearLayout) {
         val choices = row().apply { setPadding(0, dp(4), 0, dp(4)); gravity = Gravity.TOP }
         listOf(Triple(0, "Auto", "Comme le\ntéléphone"), Triple(1, "Clair", "Fond lumineux"), Triple(2, "Sombre", "Nuit violette"))
@@ -6767,11 +6843,7 @@ class MainActivity : Activity() {
                 val tile = column().apply {
                     gravity = Gravity.CENTER_HORIZONTAL
                     setPadding(dp(8), dp(10), dp(8), dp(10))
-                    background = GradientDrawable().apply {
-                        setColor(if (selected) accentSurface else surface)
-                        cornerRadius = dp(18).toFloat()
-                        setStroke(dp(if (selected) 2 else 1), if (selected) accent else line)
-                    }
+                    background = choiceBackground(selected)
                     isFocusable = true
                     contentDescription = "$name, $hint"
                     setOnClickListener {
@@ -6781,19 +6853,13 @@ class MainActivity : Activity() {
                         recreate()
                     }
                 }
-                // Aperçu miniature du thème : fond, carte et pastille dégradée.
-                val (back, front) = when (mode) { 1 -> 0xFFF6F6FB.toInt() to Color.WHITE; 2 -> 0xFF07070C.toInt() to 0xFF1B1B24.toInt()
-                    else -> 0xFFF6F6FB.toInt() to 0xFF1B1B24.toInt() }
-                tile.addView(FrameLayout(this).apply {
-                    background = if (mode == 0) GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                        intArrayOf(0xFFF6F6FB.toInt(), 0xFFF6F6FB.toInt(), 0xFF07070C.toInt(), 0xFF07070C.toInt()))
-                        .apply { cornerRadius = dp(12).toFloat() } else rounded(back, 12)
-                    addView(View(context).apply { background = rounded(front, 6) },
-                        FrameLayout.LayoutParams(dp(44), dp(14), Gravity.CENTER).apply { topMargin = -dp(8) })
-                    addView(View(context).apply { background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                        intArrayOf(if (mode == 1) 0xFF5B3FE6.toInt() else 0xFFB77CFF.toInt(), if (mode == 1) 0xFFE8457F.toInt()
-                        else 0xFFF160B5.toInt())).apply { cornerRadius = dp(PILL).toFloat() } },
-                        FrameLayout.LayoutParams(dp(28), dp(10), Gravity.CENTER).apply { topMargin = dp(10) })
+                tile.addView(ImageView(this).apply {
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setImageResource(when (mode) {
+                        1 -> R.drawable.settings_light
+                        2 -> R.drawable.settings_dark
+                        else -> R.drawable.settings_appearance
+                    })
                 }, LinearLayout.LayoutParams(dp(64), dp(48)))
                 tile.isSelected = selected
                 tile.addView(label(name, 16, if (selected) accent else textColor, true).apply {
@@ -7068,7 +7134,61 @@ class MainActivity : Activity() {
         }, 5_000)
     }
 
+    private fun shortFramingControls(box: LinearLayout) {
+        box.addView(label("Cadrage des Shorts", 16, textColor, true))
+        val choices = row().apply { gravity = Gravity.TOP }
+        val tiles = listOf(false, true).associateWith { fill ->
+            val name = if (fill) "Remplir l’écran" else "Vidéo entière"
+            val hint = if (fill) "Les bords peuvent être coupés" else "Image centrée, sans recadrage"
+            val tile = column().apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(6), dp(12), dp(6), dp(12))
+                isFocusable = true
+                contentDescription = "$name. $hint"
+            }
+            val preview = FrameLayout(this)
+            preview.addView(ImageView(this).apply {
+                background = rounded(Color.BLACK, 12)
+                clipToOutline = true
+                scaleType = if (fill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                setImageResource(R.drawable.short_framing)
+            }, FrameLayout.LayoutParams(dp(60), dp(120), Gravity.CENTER))
+            val check = icon(Glyph.CHECK, accent)
+            preview.addView(check, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END))
+            tile.addView(preview, LinearLayout.LayoutParams(-1, dp(120)))
+            val title = label(name, 14, textColor, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(3))
+            }
+            tile.addView(title)
+            tile.addView(label(hint, 12, muted).apply { gravity = Gravity.CENTER })
+            choices.addView(tile, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+            tile to { selected: Boolean ->
+                tile.isSelected = selected
+                tile.background = choiceBackground(selected)
+                check.visibility = if (selected) View.VISIBLE else View.INVISIBLE
+                title.setTextColor(if (selected) accent else textColor)
+            }
+        }
+        fun select(fill: Boolean) {
+            tiles.forEach { (mode, choice) -> choice.second(fill == mode) }
+        }
+        tiles.forEach { (fill, choice) ->
+            choice.first.setOnClickListener {
+                if (library.shortsFillHeight == fill) return@setOnClickListener
+                library.shortsFillHeight = fill
+                select(fill)
+                if (!motionOff()) pop(choice.first.getChildAt(0))
+            }
+        }
+        select(library.shortsFillHeight)
+        box.addView(choices, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        box.addView(label("La lecture directe conserve les proportions dans les deux modes. Le lecteur YouTube intégré gère son propre cadrage.",
+            12, muted).apply { setPadding(dp(4), dp(8), dp(4), dp(12)) })
+    }
+
     private fun playbackControls(box: LinearLayout) {
+        shortFramingControls(box)
         box.addView(settingSwitch("Lecture directe des fichiers vidéo (expérimental)", library.directPlayback) {
             library.directPlayback = it
             show(Screen.SETTINGS, readingOrigin?.scrollY ?: 0)
@@ -7119,12 +7239,6 @@ class MainActivity : Activity() {
                 "permet de les revoir. Seul un fragment anonymisé de l’identifiant de la vidéo est envoyé. Une vidéo que personne " +
                 "n’a encore signalée n’a aucun passage marqué.", 12, muted).apply { setPadding(dp(4), dp(2), dp(4), dp(4)) })
         }
-        box.addView(settingSwitch("Shorts : remplir l’écran en hauteur", library.shortsFillHeight) {
-            library.shortsFillHeight = it
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        box.addView(label("Désactivé (conseillé) : un Short carré ou horizontal prend toute la largeur, sans zoom ; seuls " +
-            "les Shorts presque aussi hauts que l’écran le remplissent. Activé : tout Short carré ou vertical remplit la hauteur, " +
-            "quitte à couper les côtés.", 12, muted).apply { setPadding(dp(4), 0, dp(4), dp(4)) })
         box.addView(settingSwitch("Picture-in-picture en quittant l’appli", library.pictureInPicture) {
             library.pictureInPicture = it
             updatePictureInPicture()
@@ -7762,7 +7876,7 @@ class MainActivity : Activity() {
             gravity = Gravity.TOP
             setPadding(0, dp(10), 0, dp(2))
         }
-        info.addView(followAvatar(video.channelId, video.channel, 38), LinearLayout.LayoutParams(dp(38), dp(38 + 10)).apply {
+        info.addView(FollowAvatar(video.channelId, video.channel, 38), LinearLayout.LayoutParams(dp(38), dp(38 + 10)).apply {
             marginEnd = dp(12); topMargin = dp(2)
         })
         val copy = column().apply {
@@ -8237,6 +8351,41 @@ class MainActivity : Activity() {
         parent.addView(line, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
     }
 
+    /** Même pied de vignette dans les grilles et les carrousels. */
+    private inner class ShortFooter(private var video: Video, private val title: TextView) : FrameLayout(this@MainActivity) {
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            bind(video)
+        }
+
+        fun refresh(channelId: String) {
+            if (video.channelId == channelId) bind(video)
+        }
+
+        fun bind(info: Video) {
+            video = info
+            removeAllViews()
+            val badge = followBadge(info.channelId, info.channel, glyphSize = 22, shortTile = true)
+            title.text = info.label
+            addView(title, LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                val bottom = if (badge != null) 38 else if (info.views != null) 30 else 11
+                setMargins(dp(10), 0, dp(10), dp(bottom))
+            })
+            info.views?.let { count ->
+                addView(label(viewsLabel(count), 13, Color.WHITE, true).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                    marginStart = dp(10)
+                    marginEnd = dp(if (badge != null) 44 else 10)
+                    bottomMargin = dp(if (badge != null) 13 else 9)
+                })
+            }
+            badge?.let { addView(it, LayoutParams(dp(44), dp(44), Gravity.BOTTOM or Gravity.END)) }
+        }
+    }
+
     internal fun shortTile(video: Video, play: () -> Unit): View {
         val tile = MediaFrame(9f / 16f).apply {
             // Fond sombre de la palette (celui des vidéos) en clair comme en sombre : le cœur et le titre blancs
@@ -8276,14 +8425,8 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        tile.addView(title, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            setMargins(dp(10), 0, dp(10), if (video.views != null) dp(30) else dp(11))
-        })
-        video.views?.let { views ->
-            tile.addView(label(viewsLabel(views), 13, Color.WHITE, true).apply {
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(10), 0, 0, dp(9)) })
-        }
+        val footer = ShortFooter(video, title)
+        tile.addView(footer, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         tile.addView(FrameLayout(this).apply {
             val liked = library.isLiked(video.id)
             addView(icon(if (liked) Glyph.HEART_FILLED else Glyph.HEART, if (liked) heart else Color.WHITE),
@@ -8304,7 +8447,7 @@ class MainActivity : Activity() {
                     knownVideos.put(info.id, info)
                     runOnUiThread {
                         if (tile.isAttachedToWindow) {
-                            title.text = info.label
+                            footer.bind(info)
                             tile.contentDescription = info.label
                         }
                     }
@@ -8351,6 +8494,7 @@ class MainActivity : Activity() {
             }) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PLUS, "Suivre la chaîne ${video.channel}".trim()) {
                 // Chaîne ni suivie ni aimée : on peut s’y abonner (localement) sans quitter le fil.
                 library.follow(Channel(video.channelId, video.channel.ifBlank { video.channelId }))
+                refreshFollowBadges(video.channelId)
                 notice("Tu suis maintenant ${video.channel.ifBlank { "cette chaîne" }}.", short = true)
             }.takeIf {
                 YouTubeLinks.isChannelId(video.channelId) && !library.isFollowed(video.channelId) &&
@@ -8774,55 +8918,57 @@ class MainActivity : Activity() {
      * le « + » suit la chaîne : il tourne et devient une coche avec une gerbe de confettis, puis s’efface (sur toutes
      * les cartes de la chaîne affichées). Le reste de l’avatar ouvre toujours la chaîne.
      */
-    private fun followAvatar(channelId: String, name: String, size: Int): FrameLayout {
-        val holder = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
-        holder.addView(avatar(channelId, name, size), FrameLayout.LayoutParams(dp(size), dp(size)))
-        followBadge(channelId, name)?.let { badge ->
-            holder.addView(badge, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+    private inner class FollowAvatar(private val idChannel: String, private val name: String, size: Int) :
+        FrameLayout(this@MainActivity) {
+        init {
+            clipChildren = false
+            clipToPadding = false
+            addView(avatar(idChannel, name, size), LayoutParams(dp(size), dp(size)))
+            refresh(idChannel)
         }
-        return holder
+
+        fun refresh(channelId: String) {
+            if (channelId != idChannel) return
+            if (childCount > 1) removeViewAt(1)
+            followBadge(channelId, name, glyphSize = 18, feedAvatar = true)?.let {
+                addView(it, LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+            }
+        }
     }
 
     /**
      * Pastille « + » d’une chaîne pas encore suivie (nulle si elle l’est déjà). Un appui suit la chaîne avec l’effet ;
-     * [onFollowed] est appelé une fois la pastille effacée. [ring] : couleur du liseré (blanc sur une vidéo).
+     * [onFollowed] est appelé une fois la pastille effacée.
      */
-    private fun followBadge(channelId: String, name: String, glyphSize: Int = 12, ring: Int = if (night) 0xFF0B0C12.toInt() else Color.WHITE,
-                            onFollowed: () -> Unit = {}): FrameLayout? {
+    private fun followBadge(channelId: String, name: String, glyphSize: Int,
+                            shortTile: Boolean = false, feedAvatar: Boolean = false, onFollowed: () -> Unit = {}): FrameLayout? {
         if (!YouTubeLinks.isChannelId(channelId) || library.isFollowed(channelId)) return null
         val badge = FrameLayout(this).apply {
             tag = "follow-badge:$channelId"
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(heart)
-                setStroke(dp(2), ring)
-            }
-            elevation = dp(2).toFloat()
             isFocusable = true
             contentDescription = "Suivre ${name.ifBlank { "la chaîne" }}"
         }
-        val glyph = ImageView(this).apply { setImageDrawable(GlyphDrawable(Glyph.PLUS, Color.WHITE, dp(glyphSize))) }
+        val glyph = ImageView(this).apply {
+            setImageDrawable(GlyphDrawable(Glyph.PLUS, if (feedAvatar && !night) textColor else Color.WHITE, dp(glyphSize)))
+        }
         badge.addView(glyph, FrameLayout.LayoutParams(dp(glyphSize), dp(glyphSize), Gravity.CENTER))
         badge.setOnClickListener {
             if (library.isFollowed(channelId)) return@setOnClickListener
             library.follow(Channel(channelId, name.ifBlank { channelId }))
             badge.isClickable = false
             followBurst(badge, true)
-            notice("Tu suis maintenant ${name.ifBlank { "cette chaîne" }}.", short = true)
+            val undoable = shortTile || feedAvatar
+            if (!undoable) notice("Tu suis maintenant ${name.ifBlank { "cette chaîne" }}.", short = true)
             var swapped = false
             LikeEffect.runFrames(if (LikeEffect.animate()) 1100 else 1, { t ->
                 when {
                     // 1. Le « + » tourne d’un quart de tour en gonflant…
                     t < .3f -> { val k = t / .3f; badge.rotation = 90f * k; badge.scaleX = 1f + .35f * k; badge.scaleY = badge.scaleX }
-                    // 2. …devient une coche sur fond dégradé et revient à sa taille…
+                    // 2. …devient une coche et revient à sa taille…
                     t < .6f -> {
                         if (!swapped) {
                             swapped = true
-                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, Color.WHITE, dp(glyphSize)))
-                            badge.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply {
-                                shape = GradientDrawable.OVAL
-                                setStroke(dp(2), ring)
-                            }
+                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, if (feedAvatar && !night) textColor else Color.WHITE, dp(glyphSize)))
                         }
                         val k = (t - .3f) / .3f
                         badge.rotation = 90f * (1f - k); badge.scaleX = 1.35f - .35f * k; badge.scaleY = badge.scaleX
@@ -8831,16 +8977,32 @@ class MainActivity : Activity() {
                     // 3. …puis s’efface.
                     else -> { val k = (t - .8f) / .2f; badge.alpha = 1f - k; badge.scaleX = 1f - .6f * k; badge.scaleY = badge.scaleX }
                 }
-            }) { removeFollowBadges(channelId); onFollowed() }
+            }) {
+                val visible = badge.isAttachedToWindow
+                refreshFollowBadges(channelId)
+                onFollowed()
+                if (undoable && visible && library.isFollowed(channelId) && !isDestroyed) {
+                    actionBanner("Abonnement ajouté", name.ifBlank { "Chaîne suivie" }, "Annuler", Glyph.BACK, {
+                        library.unfollow(channelId)
+                        refreshFollowBadges(channelId)
+                    }, bottom = 88 + (frame.paddingBottom / resources.displayMetrics.density).roundToInt(), lifetime = 5000)
+                }
+            }
         }
         return badge
     }
 
-    /** Retire les pastilles « + » d’une chaîne désormais suivie, sur tout l’écran. */
-    private fun removeFollowBadges(channelId: String) {
+    /** Synchronise toutes les vignettes de la chaîne sans reconstruire le fil. */
+    private fun refreshFollowBadges(channelId: String) {
+        val followed = library.isFollowed(channelId)
         val wanted = "follow-badge:$channelId"
         fun walk(view: View) {
-            if (view.tag == wanted) { (view.parent as? android.view.ViewGroup)?.removeView(view); return }
+            if (view is FollowAvatar) { view.refresh(channelId); return }
+            if (view is ShortFooter) { view.refresh(channelId); return }
+            if (view.tag == wanted) {
+                view.visibility = if (followed) View.GONE else View.VISIBLE
+                return
+            }
             if (view is android.view.ViewGroup) for (i in view.childCount - 1 downTo 0) walk(view.getChildAt(i))
         }
         findViewById<View>(android.R.id.content)?.let(::walk)

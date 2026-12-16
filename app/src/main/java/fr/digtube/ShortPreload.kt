@@ -27,7 +27,7 @@ internal fun directLoadControl(backBuffer: Boolean): DefaultLoadControl = Defaul
     }
     .build()
 
-/** Une source spéculative au plus. Les sources données au lecteur restent détenues jusqu'à sa fermeture. */
+/** Deux sources spéculatives au plus sur Wi-Fi. Les sources données au lecteur restent détenues jusqu'à sa fermeture. */
 @OptIn(UnstableApi::class)
 internal class ShortPreload(private val context: Context, private val onRemoved: (String) -> Unit) {
     private data class Target(val id: String, val quality: Int)
@@ -38,130 +38,194 @@ internal class ShortPreload(private val context: Context, private val onRemoved:
         Thread(runnable, "digtube-short-preload").apply { isDaemon = true }
     }
     private val network = context.getSystemService(android.net.ConnectivityManager::class.java)
-    @Volatile private var targetMs = 1_500
+    private val durations = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     private val builder = DefaultPreloadManager.Builder(context) {
-        DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, targetMs.toLong())
+        DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, durations[it] ?: 1_000L)
     }.setLoadControl(directLoadControl(true))
     private val manager = builder.build()
-    private var requested: Target? = null
-    private var queued: Future<*>? = null
-    private var staged: Entry? = null
-    @Volatile private var generation = 0
+    private val staged = linkedMapOf<Target, Entry>()
+    private val attempted = mutableSetOf<Target>()
+    private val resolved = mutableSetOf<String>()
+    // L’ancien lecteur est libéré avant take() : garder aussi celui qu’on vient de quitter
+    // le temps de vérifier si le geste revient sur son prédécesseur.
+    private val previous = WarmSlots<org.schabi.newpipe.extractor.stream.StreamInfo>(2) {
+        android.os.SystemClock.elapsedRealtime()
+    }
     private var lastSelection = 0L
     private var rapid = false
-    private var secondId: String? = null
-    @Volatile private var promoted: String? = null
-    private var secondTask: Future<*>? = null
+    private var nextRank = 0
+    private var pending: Target? = null
+    private var queued: Future<*>? = null
+    @Volatile private var generation = 0
+    @Volatile private var selected: String? = null
     private var closed = false
 
     init {
         manager.addListener(object : BasePreloadManager.Listener {
             override fun onCompleted(mediaItem: MediaItem) {
-                staged?.takeIf { it.media.source.mediaItem == mediaItem }?.complete = true
+                staged.values.find { it.media.source.mediaItem == mediaItem }?.complete = true
             }
 
             override fun onError(exception: PreloadException) {
-                val failed = staged?.takeIf { it.media.source.mediaItem == exception.mediaItem } ?: return
-                staged = null
-                manager.remove(failed.media.source)
+                val failed = staged.values.find { it.media.source.mediaItem == exception.mediaItem } ?: return
+                staged.remove(failed.target)
+                Diagnostics.count("shortPreloadError")
+                release(failed.media)
             }
         })
     }
 
     fun player(): ExoPlayer = builder.buildExoPlayer()
 
-    fun prepare(id: String, quality: Int, bufferedMs: Long, remainingMs: Long, second: String?) {
-        val target = Target(id, quality)
-        if (closed || YouTubeGuard.blocked) return
+    private fun wifi() = network?.getNetworkCapabilities(network.activeNetwork)
+        ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+
+    fun prepare(ids: List<String>, quality: Int, bufferedMs: Long, remainingMs: Long) {
+        if (closed || pending != null || ids.isEmpty() || YouTubeGuard.blocked) return
         val metered = network?.isActiveNetworkMetered != false
-        if (requested == target) {
-            if (second != null && secondId == null && staged?.complete == true &&
-                canWarmSecond(metered, rapid, bufferedMs, remainingMs)) {
-                secondId = second
-                val ticket = generation
-                Diagnostics.count("shortSecondRequested")
-                secondTask = worker.submit {
-                    if (ticket != generation || YouTubeGuard.blocked) return@submit
-                    val result = runCatching { Extraction.stream(second) { ticket == generation || promoted == second } }
-                    main.post {
-                        if (ticket != generation) return@post
-                        if (result.exceptionOrNull() is RemovedVideo) onRemoved(second)
-                    }
+        if (rapid && android.os.SystemClock.elapsedRealtime() - lastSelection >= 3_000) rapid = false
+        val duration = shortBufferTarget(bufferedMs, remainingMs, metered,
+            network?.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED, rapid)
+        val unmeteredWifi = !metered && wifi()
+        val extended = unmeteredWifi && canWarmSecond(metered, rapid, bufferedMs, remainingMs)
+        val targets = ids.take(if (extended) 2 else 1).map { Target(it, quality) }
+        // Une source déjà préparée pour le deuxième rang devient la première au balayage.
+        for (old in staged.keys.toList()) {
+            if (old !in targets && (old.id !in ids.take(2) || old.quality != quality || !unmeteredWifi)) {
+                release(staged.remove(old)!!.media)
+                attempted.remove(old)
+            }
+        }
+        if (duration == 0) return
+        val target = targets.firstOrNull { it !in staged && it !in attempted }
+        val ticket = generation
+        if (target == null) {
+            if (!extended) return
+            val id = ids.firstOrNull { it !in resolved && Target(it, quality) !in attempted && Target(it, quality) !in staged } ?: return
+            resolved.add(id)
+            pending = Target(id, quality)
+            Diagnostics.count("shortMetadataRequested")
+            queued = worker.submit {
+                if (ticket != generation) return@submit
+                val result = runCatching {
+                    check(!YouTubeGuard.blocked && network?.isActiveNetworkMetered == false && wifi())
+                    Extraction.stream(id) { ticket == generation || selected == id }
+                }
+                main.post {
+                    if (ticket != generation) return@post
+                    pending = null
+                    if (result.exceptionOrNull() is RemovedVideo) onRemoved(id)
+                    else if (result.isFailure) Diagnostics.count("shortMetadataError")
                 }
             }
             return
         }
-        val duration = shortBufferTarget(bufferedMs, remainingMs, metered,
-            network?.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED, rapid)
-        if (duration == 0) return
-        discard()
-        promoted = id
-        targetMs = duration
-        requested = target
+        val second = target != targets.first()
+        if (second && staged[targets.first()]?.complete == false) return
+        attempted.add(target)
+        pending = target
         Diagnostics.count("shortPreloadRequested")
-        val request = generation
+        if (second) Diagnostics.count("shortSecondRequested")
         queued = worker.submit {
-            val result = runCatching { DirectMediaFactory(context, quality).build(Extraction.stream(id), false) }
+            if (ticket != generation) return@submit
+            val result = runCatching {
+                check(!YouTubeGuard.blocked && (!second || (network?.isActiveNetworkMetered == false && wifi())))
+                val info = Extraction.stream(target.id) { ticket == generation || selected == target.id }
+                if (ticket != generation) return@submit
+                DirectMediaFactory(context, quality).build(info, false)
+            }
             main.post {
-                if (closed || request != generation) return@post
-                queued = null
+                if (closed || ticket != generation) return@post
+                pending = null
                 if (result.exceptionOrNull() is RemovedVideo) {
-                    onRemoved(id)
+                    onRemoved(target.id)
                     return@post
                 }
                 val media = result.getOrNull()
-                if (media == null || media.quality == "Direct" || YouTubeGuard.blocked) return@post
-                manager.add(media.source, 1)
-                val wrapper = manager.getMediaSource(media.source.mediaItem) ?: run {
-                    manager.remove(media.source)
+                if (media == null || media.quality == "Direct" || YouTubeGuard.blocked || (second && (network?.isActiveNetworkMetered != false || !wifi()))) {
+                    Diagnostics.count("shortPreloadError")
                     return@post
                 }
-                staged = Entry(target, media.copy(source = wrapper))
+                val rank = ++nextRank
+                durations[rank] = if (second) 1_000L else duration.toLong()
+                manager.add(media.source, rank)
+                val wrapper = manager.getMediaSource(media.source.mediaItem) ?: run {
+                    durations.remove(rank)
+                    manager.remove(media.source)
+                    Diagnostics.count("shortPreloadError")
+                    return@post
+                }
+                staged[target] = Entry(target, media.copy(source = wrapper, preloadRank = rank))
                 manager.invalidate()
             }
         }
     }
 
-    /** Un balayage ne bloque jamais sur la résolution spéculative d'une autre vidéo. */
+    fun rememberPrevious(id: String, info: org.schabi.newpipe.extractor.stream.StreamInfo) {
+        if (!closed) previous.put(id, info)
+    }
+
     fun take(id: String, quality: Int, fromStart: Boolean): DirectMedia? {
         val now = android.os.SystemClock.elapsedRealtime()
         rapid = lastSelection != 0L && now - lastSelection < 1_500
+        val first = lastSelection == 0L
         lastSelection = now
-        val match = staged?.takeIf { fromStart && it.target == Target(id, quality) }
+        val key = Target(id, quality)
+        val match = if (fromStart) staged.remove(key) else null
+        val back = previous.take(id)
         if (match != null) {
             Diagnostics.count(if (match.complete) "shortPreloadReady" else "shortPreloadPartial")
-            staged = null
+        } else {
+            if (back != null) Extraction.reuseStream(id, back)
+            val reason = when {
+                first -> "First"
+                !fromStart -> "Resume"
+                back != null -> "Back"
+                pending == key -> "InFlight"
+                key in attempted -> "Failed"
+                YouTubeGuard.blocked -> "Blocked"
+                rapid -> "Rapid"
+                else -> "NotPrepared"
+            }
+            Diagnostics.count("shortMiss$reason")
         }
-        val promote = secondId
-        discard()
-        promoted = promote
+        selected = id
+        cancelPending()
+        if (match == null) clearStaged()
         return match?.let { it.media.copy(prebuffered = it.complete) }
     }
 
     fun release(media: DirectMedia) {
+        media.preloadRank?.let { durations.remove(it) }
         manager.remove(media.source)
     }
 
-    fun discard() {
+    private fun cancelPending() {
         generation++
-        promoted = null
-        // Une lecture ouverte peut partager la requête déjà en cours pour ce même Short.
-        // On ignore son résultat spéculatif et on annule les tâches qui n’ont pas encore démarré.
-        secondTask?.cancel(false)
-        secondTask = null
-        secondId = null
         queued?.cancel(false)
         queued = null
-        requested = null
-        staged?.let { manager.remove(it.media.source) }
-        staged = null
+        pending = null
+        attempted.clear()
+        resolved.clear()
+    }
+
+    private fun clearStaged() {
+        staged.values.forEach { release(it.media) }
+        staged.clear()
+    }
+
+    fun discard() {
+        selected = null
+        cancelPending()
+        clearStaged()
+        previous.clear()
     }
 
     fun close() {
         if (closed) return
         closed = true
         discard()
-        worker.shutdownNow()
+        worker.shutdown()
         manager.release()
     }
 }
