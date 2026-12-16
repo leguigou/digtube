@@ -112,10 +112,9 @@ class MainActivity : Activity() {
     private val postWorker = Executors.newFixedThreadPool(2)
     private val channelPosts by lazy { ChannelPostsCache(applicationContext) }
     private val images = Executors.newFixedThreadPool(3)
-    // Images en mémoire vive : 1/6 de la mémoire de l’appli, entre 28 et 96 Mo (les premières cartes du fil n’en sont
-    // plus chassées par les suivantes, ce qui les faisait recharger et clignoter).
+    // Le cache disque prend le relais au-delà du budget bitmap.
     private val thumbnails = object : android.util.LruCache<String, android.graphics.Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 6).coerceIn(28L * 1024 * 1024, 96L * 1024 * 1024).toInt()) {
+        (Runtime.getRuntime().maxMemory() / 8).coerceIn(16L * 1024 * 1024, 56L * 1024 * 1024).toInt()) {
         override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount
     }
     private val knownVideos = android.util.LruCache<String, Video>(70)
@@ -145,7 +144,7 @@ class MainActivity : Activity() {
     private lateinit var body: LinearLayout
     private var readingOrigin: ScrollView? = null
     private var restoreScrollY = 0
-    private var screen = Screen.HOME
+    @Volatile private var screen = Screen.HOME
     private var generation = 0
     private var feedCache: List<Video>? = null
     private var homeChannelStrip: LinearLayout? = null
@@ -164,7 +163,9 @@ class MainActivity : Activity() {
      * après coup (sinon la première vidéo changeait sous les yeux quelques secondes après l’ouverture).
      */
     private var feedHead: List<String> = emptyList()
-    private val FEED_HEAD = 6
+    private val rankingWorker = Executors.newSingleThreadExecutor()
+    private var rankingJob: java.util.concurrent.Future<*>? = null
+    private var rankingTicket = 0
     private var onNearBottom: (() -> Unit)? = null
     private var feedPosts: List<Pair<Channel, Post>>? = null
     private var feedPostOwners = emptyList<Channel>()
@@ -236,10 +237,12 @@ class MainActivity : Activity() {
     private var shortPlayerSession: ShortSession? = null
     private var pendingShortAdvance: Int? = null
     private var shortPlaylist = emptyList<Video>()
+    // Session de l’activité uniquement, sans modifier les favoris ni les préférences.
+    private val unavailableShorts = mutableSetOf<String>()
     private var shortIndex = 0
-    private var player: WebView? = null
+    @Volatile private var player: WebView? = null
     /** Lecteur « flux direct » (ExoPlayer), utilisé à la place de la WebView quand l’option est activée. */
-    private var direct: DirectPlayer? = null
+    @Volatile private var direct: DirectPlayer? = null
     private var directFullscreen = false
     /** Vue vidéo sortie de la page (plein écran direct ou picture-in-picture) et sa place d’origine. */
     private var lifted: Triple<View, android.view.ViewGroup, android.view.ViewGroup.LayoutParams>? = null
@@ -281,7 +284,7 @@ class MainActivity : Activity() {
     private var playerPaused = false
     private var shortActions: View? = null
     private var shortChrome: View? = null
-    private var shortFallback: View? = null
+    private var showShortError: ((Boolean) -> Unit)? = null
     /** Lecteur Short en flux direct : position/durée toutes les secondes et nombre de J’aime YouTube. */
     private var shortTick: ((Double, Double) -> Unit)? = null
     /** Affiche (pause) ou cache (lecture) la barre image par image du lecteur direct. */
@@ -299,7 +302,13 @@ class MainActivity : Activity() {
             (if (preview) "&preview=1" else if (startAt > 0) "&start=$startAt" else "")
 
     private val feedPreview by lazy {
-        FeedPreview(dp(200)) { video, active ->
+        FeedPreview(dp(200), warm = { video, valid ->
+            val network = getSystemService(android.net.ConnectivityManager::class.java)
+            if (!library.directPlayback || network?.isActiveNetworkMetered != false || YouTubeGuard.blocked) null
+            else netPool.submit {
+                if (valid() && !YouTubeGuard.blocked) runCatching { Extraction.stream(video.id, valid) }
+            }
+        }) { video, active ->
             if (library.directPlayback) {
                 // Flux direct : la vidéo seule, sans titre, logo ni bandeau YouTube par-dessus.
                 DirectPreviewSurface(DirectPlayer(this, video, 0.0, minOf(library.directQuality, 480),
@@ -443,6 +452,14 @@ class MainActivity : Activity() {
         }
         homeChannelStrip = null
         homeFeedShelf = null
+        rankingJob?.cancel(false)
+        rankingJob = null
+        homeCardsPrevious.clear()
+        homePostBoxesPrevious.clear()
+        if (next != Screen.HOME) {
+            homeCards.clear()
+            homePostBoxes.clear()
+        }
         feedPreview.detach()
         onNearBottom = null
         homePostsChanged = null
@@ -523,6 +540,8 @@ class MainActivity : Activity() {
                     header.addView(iconButton(Glyph.BACK, "Retour") { onBackPressed() })
                 }
                 val title = when {
+                    next == Screen.LIBRARY -> account.profile?.channels?.firstOrNull()?.name
+                        ?.takeIf { it.isNotBlank() } ?: next.title
                     next == Screen.CHANNEL -> channelPage.title
                     next == Screen.SETTINGS -> settingsPage?.title ?: next.title
                     next == Screen.LOCAL_PLAYLIST -> localPlaylists.get(localPlaylistId)?.name ?: next.title
@@ -534,6 +553,8 @@ class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
+                if (next == Screen.LIBRARY)
+                    header.addView(iconButton(Glyph.CAMERA, "Galerie des captures") { show(Screen.CAPTURES) })
                 if (next == Screen.LIBRARY || next == Screen.CHANNELS)
                     header.addView(iconButton(Glyph.SETTINGS, "Réglages") { openSettings() })
                 if (next == Screen.SHORTS) {
@@ -1710,11 +1731,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun savedShorts(videos: List<Video>): List<Video> {
-        val saved = library.shorts().map { knownVideos.get(it.id)?.copy(explicitShort = true) ?: it }
-        val savedIds = saved.mapTo(HashSet(), Video::id)
-        return library.recommender().rank(videos.filter(Video::explicitShort) + saved) { it.id !in savedIds }
-    }
+    private fun savedClips() = library.shorts().map { knownVideos.get(it.id)?.copy(explicitShort = true) ?: it }
+
+    private fun savedShorts(videos: List<Video>) =
+        rankSavedShorts(library.recommender(), videos, savedClips(), unavailableShorts)
 
     /**
      * Fil infini : d’abord les vidéos jamais vues ni déjà proposées trois fois, puis, en approchant du bas,
@@ -1724,6 +1744,33 @@ class MainActivity : Activity() {
     private var feedDiagnosticStart: Long? = null
 
     private fun renderFeed(list: LinearLayout, source: List<Video>) {
+        if (homeFeedShelf !== list || isDestroyed) return
+        val ticket = ++rankingTicket
+        val expected = generation
+        val inputs = HomeRanking(library.recommender(), library.watchedIds(), feedImpressions,
+            library.shortMaxSeconds.toLong(), library.verticalIds(), savedClips(), unavailableShorts.toSet(),
+            source.toList(), discoveryCache.orEmpty().toList(), feedExtra.toList(), relatedCache.orEmpty().toList(),
+            feedHead, library.channels().mapTo(HashSet(), Channel::id), recentShortExposures)
+        rankingJob?.cancel(false)
+        rankingJob = rankingWorker.submit {
+            val order = inputs.compute()
+            runOnUiThread {
+                if (ticket != rankingTicket || generation != expected || isDestroyed || homeFeedShelf !== list) return@runOnUiThread
+                if (feedExtra.size != inputs.feedExtra.size || inputs.recommender !== library.recommender()) {
+                    renderFeed(list, source)
+                    return@runOnUiThread
+                }
+                val first = list.childCount == 0
+                onNearBottom = null
+                displayFeed(list, source, order)
+                homeCardsPrevious.clear()
+                homePostBoxesPrevious.clear()
+                if (first) restorePosition()
+            }
+        }
+    }
+
+    private fun displayFeed(list: LinearLayout, source: List<Video>, order: RankedHome) {
         if (source.isNotEmpty()) feedDiagnosticStart?.let { started ->
             feedDiagnosticStart = null
             list.postOnAnimation {
@@ -1738,6 +1785,7 @@ class MainActivity : Activity() {
         list.removeAllViews()
         homeCardsPrevious = homeCards
         homeCards = HashMap()
+        val renderCards = homeCards
         homePostBoxesPrevious = homePostBoxes
         homePostBoxes = HashMap()
         feedRenders++
@@ -1750,65 +1798,16 @@ class MainActivity : Activity() {
                 "reconstruites $feedCardsBuilt, posts reconstruits $homePostBoxesBuilt")
             homePostBoxesBuilt = 0
         }
-        val recommender = library.recommender()
-        val watchedIds = library.watchedIds()
-        val seen = feedImpressions
-        // Vidéos très courtes (≤ 60 s) ou marquées #shorts : ce sont des Shorts, rangés avec les Shorts et pas en grande carte.
-        val shortLimit = library.shortMaxSeconds.toLong()
-        val vertical = library.verticalIds()
-        // Vidéo verticale déjà repérée et de 3 min au plus : c’est un Short même si YouTube ne le signale pas.
-        fun likelyShort(video: Video) = (video.seconds?.let { it in 1L..shortLimit } ?: false) ||
-            (video.id in vertical && (video.seconds ?: 0L) <= 180) ||
-            video.title.contains("#short", ignoreCase = true)
-        fun classify(list: List<Video>) = list.map { if (!it.explicitShort && likelyShort(it)) it.copy(explicitShort = true) else it }
-        val videos = classify(source)
-        val all = videos + classify(discoveryCache.orEmpty()) + classify(feedExtra)
-        val shortIds = all.filter(Video::explicitShort).mapTo(HashSet(), Video::id)
-        library.shorts().mapTo(shortIds, Video::id)
-        val related = relatedCache.orEmpty()
-        val topRelated = related.maxOfOrNull { it.score } ?: 1.0
-        val relatedBoost = related.associate { it.video.id to it.score / topRelated }
-        val relatedReasons = related.associate { it.video.id to it.reason }
-        // Raison précise (« Parce que tu as regardé … ») pour les découvertes, sinon la raison de l’algorithme.
+        val (recommender, watchedIds, seen, shortIds, known, stream, later, clips, rediscovery, relatedReasons, headIds) = order
+        feedHead = headIds
         fun why(video: Video) = relatedReasons[video.id]?.takeIf { !recommender.knows(video.channelId) || recommender.reason(video) == null }
             ?: recommender.reason(video)
-        val pool = (videos + discoveryCache.orEmpty() + related.map { it.video }).filterNot { it.id in shortIds }
-        val ranked = recommender.rank(pool.sortedByDescending(Video::published), boost = relatedBoost).withIndex()
-            .sortedBy { (index, video) -> index + 3 * (seen[video.id] ?: 0).coerceIn(0, 3) }
-            .map { it.value }
-        fun isFresh(video: Video) = video.id !in watchedIds && (seen[video.id] ?: 0) < 3
-        val (fresh, stale) = ranked.partition(::isFresh)
-        // Pas assez de nouveautés : on garde les vidéos déjà proposées (pas celles déjà vues) dans le fil principal.
-        val (keep, later) = if (fresh.size >= 8) fresh to stale else
-            (fresh + stale.filterNot { it.id in watchedIds }) to stale.filter { it.id in watchedIds }
-        val known = keep.map(Video::id).toHashSet()
-        val stream = ArrayList(keep)
-        recommender.rank(feedExtra.filterNot { it.id in shortIds }).forEach { if (known.add(it.id)) stream += it }
-        // Le tri par affichages déjà vus peut regrouper une chaîne : on les espace une dernière fois.
-        spreadChannels(stream.toList()).let { stream.clear(); stream.addAll(it) }
-        val pinned = feedHead.mapNotNull { id -> stream.firstOrNull { it.id == id } }
-        if (pinned.isNotEmpty()) {
-            stream.removeAll(pinned.toSet())
-            stream.addAll(0, pinned)
-        } else {
-            // Tête du fil : uniquement des chaînes que tu suis (pas de découverte ni de vidéo liée en premier).
-            // Ces cartes restent ensuite en place pendant que le reste du fil finit de charger.
-            val followed = library.channels().mapTo(HashSet(), Channel::id)
-            val head = stream.filter { it.channelId in followed }.take(FEED_HEAD).ifEmpty { stream.take(FEED_HEAD) }
-            stream.removeAll(head.toSet())
-            stream.addAll(0, head)
-            feedHead = head.map(Video::id)
-        }
-        val clips = rotateShorts(savedShorts(all), watchedIds, seen, recentShortExposures).toMutableList()
         if (!feedFromSnapshot && (stream.isNotEmpty() || clips.isNotEmpty())) {
             val head = stream.take(14) + clips.take(6)
             val top = (head + stream.take(20) + clips.take(20)).distinctBy(Video::id).take(20)
             worker.execute { channelIndex.rememberHead(top) }
         }
         val clipIds = clips.mapTo(HashSet(), Video::id)
-        val rediscovery = if (stream.size > 7) recommender.rediscover(known + shortIds + vertical)?.takeUnless(::likelyShort)
-            else null
-        rediscovery?.let { known.add(it.id) }
         // Enregistrement des seules impressions nouvelles de cette session.
         fun impress(items: List<Video>) {
             val ids = items.map(Video::id).filter(impressedThisSession::add)
@@ -1997,12 +1996,10 @@ class MainActivity : Activity() {
             val apiKey = library.apiKey
             val all = feedSources
             val rss = all.drop(feedSourceOffset).take(6)
-            feedSourceOffset += rss.size
             val older = if (rss.isEmpty() && apiKey.isNotBlank()) all.filter { feedOlder[it] != FEED_END }.take(3) else emptyList()
             val cursors = older.associateWith { feedOlder[it] }
             val topic = if (rss.isEmpty() && apiKey.isNotBlank() && feedSearches < 4 && (older.isEmpty() || feedOlder.size % 2 == 0))
                 recommender.topInterests(8).let { list -> list.getOrNull(feedSearches % maxOf(list.size, 1)) } else null
-            if (topic != null) feedSearches++
             if (rss.isEmpty() && older.isEmpty() && topic == null) { feedExhausted = true; end(); return }
             loading = true
             footer.removeAllViews()
@@ -2029,15 +2026,21 @@ class MainActivity : Activity() {
                     }.onFailure { nextCursors[id] = FEED_END }
                 }
                 topic?.let { term -> runCatching { catalog.search(term, false, null).items }.onSuccess(found::addAll) }
+                val incomingShorts = found.filter(Video::explicitShort)
+                val incomingIds = incomingShorts.mapTo(HashSet(), Video::id)
+                val rankedClips = library.rank(incomingShorts)
+                val rankedVideos = library.rank(found.distinctBy(Video::id).filterNot {
+                    it.id in watchedIds || it.id in incomingIds
+                })
                 runOnUiThread {
-                    if (isDestroyed || round != refreshRound) return@runOnUiThread
+                    if (isDestroyed || round != refreshRound || homeCards !== renderCards || homeFeedShelf !== list) return@runOnUiThread
+                    feedSourceOffset += rss.size
+                    if (topic != null) feedSearches++
                     feedOlder.putAll(nextCursors)
                     found.filter(Video::explicitShort).mapTo(shortIds, Video::id)
-                    val newClips = library.rank(found.filter(Video::explicitShort)).filter { clipIds.add(it.id) }
+                    val newClips = rankedClips.filter { clipIds.add(it.id) }
                     clips += rotateShorts(newClips, watchedIds, seen, recentShortExposures)
-                    val batch = library.rank(found.distinctBy(Video::id).filter { video ->
-                        video.id !in shortIds && video.id !in watchedIds && video.id !in known
-                    })
+                    val batch = rankedVideos.filter { it.id !in shortIds && it.id !in known }
                     remember(newClips)
                     batch.forEach { knownVideos.put(it.id, it); known += it.id }
                     feedExtra += batch
@@ -2579,7 +2582,15 @@ class MainActivity : Activity() {
         val subscriptionIds = if (mode == ShortFeedMode.SUBSCRIPTIONS) followed.mapTo(HashSet(), Channel::id) - hiddenIds
             else emptySet()
         shortSession?.takeIf { it.mode == mode &&
-            (mode != ShortFeedMode.SUBSCRIPTIONS || it.knownChannels == subscriptionIds) }?.let { return it }
+            (mode != ShortFeedMode.SUBSCRIPTIONS || it.knownChannels == subscriptionIds) }?.let { session ->
+            if (shortPlayerSession == null && unavailableShorts.isNotEmpty()) {
+                fun adjusted(index: Int) = index - session.items.take(index + 1).count { it.id in unavailableShorts }
+                shortsTabResume = adjusted(shortsTabResume)
+                shortsReturnIndex = adjusted(shortsReturnIndex)
+                session.items.removeAll { it.id in unavailableShorts }
+            }
+            return session
+        }
         shortsTabResume = -1
         val discoveryOnly = mode == ShortFeedMode.DISCOVERY
         val channels: List<Channel>
@@ -2611,7 +2622,7 @@ class MainActivity : Activity() {
             related, exploration, discoveryOnly), seeds, channels.mapTo(HashSet(), Channel::id), recentShortExposures,
             mode).also {
             shortSession = it
-            publishShorts(it, limit = 2)
+            if (it.pending.isNotEmpty()) publishShorts(it, shortOrder(it).invoke(), limit = 2)
         }
     }
 
@@ -2781,35 +2792,40 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun publishShorts(session: ShortSession, limit: Int? = null) {
-        if (session.pending.isEmpty() || limit == 0) return
-        val ordered = if (session.mode == ShortFeedMode.SUBSCRIPTIONS) {
+    /** Capture les collections modifiables sur le fil principal avant de trier sur le worker. */
+    private fun shortOrder(session: ShortSession): () -> List<Video> {
+        val pending = session.pending.values.filterNot { it.id in unavailableShorts }
+        val hidden = hiddenIds.toSet()
+        val disliked = library.dislikedIds()
+        if (session.mode == ShortFeedMode.SUBSCRIPTIONS) {
             val followed = followedChannels().mapTo(HashSet(), Channel::id)
-            subscriptionShorts(session.pending.values.toList(), followed, hiddenIds, library.dislikedIds())
-        } else recommendedShorts(session)
-        val next = if (limit == null) ordered else ordered.take(limit)
+            return { subscriptionShorts(pending, followed, hidden, disliked) }
+        }
+        val previous = session.items.toList()
+        val discovered = session.discoveryIds.toSet()
+        val impressions = feedImpressions
+        val savedIds = library.shorts().mapTo(HashSet(), Video::id)
+        val rec = library.recommender()
+        val watched = library.watchedIds()
+        val discoveryOnly = session.mode == ShortFeedMode.DISCOVERY
+        return {
+            val candidates = pending.filter {
+                !(discoveryOnly && (it.id in disliked || it.channelId in hidden)) &&
+                    (it.id in savedIds || rec.shortFits(it, it.id in discovered || it.channelId in session.knownChannels))
+            }
+            if (discoveryOnly) arrangeDiscoveredShorts(candidates, previous, watched,
+                session.recent, session.knownChannels)
+            else arrangeShorts(rec.rank(candidates) { it.id !in savedIds }, previous, watched, session.recent,
+                discovered, session.knownChannels, impressions, rec.tuning.discovery)
+        }
+    }
+
+    private fun publishShorts(session: ShortSession, ordered: List<Video>, limit: Int?) {
+        val available = ordered.filterNot { it.id in unavailableShorts || it.channelId in hiddenIds || library.isDisliked(it.id) }
+        val next = if (limit == null) available else available.take(limit)
         session.items += next
         next.mapTo(session.published, Video::id)
         if (limit == null) session.pending.clear() else next.forEach { session.pending.remove(it.id) }
-    }
-
-    private fun recommendedShorts(session: ShortSession): List<Video> {
-        val savedIds = library.shorts().mapTo(HashSet(), Video::id)
-        val rec = library.recommender()
-        // Même exigence que l’accueil : les Shorts de chaînes inconnues hors de tes centres d’intérêt sont écartés.
-        val discoveryOnly = session.mode == ShortFeedMode.DISCOVERY
-        val dislikedIds = if (discoveryOnly) library.dislikedIds() else emptySet()
-        session.pending.values.removeAll {
-            (discoveryOnly && (it.id in dislikedIds || it.channelId in hiddenIds)) ||
-                (it.id !in savedIds && !rec.shortFits(it, it.id in session.discoveryIds || it.channelId in session.knownChannels))
-        }
-        if (session.pending.isEmpty()) return emptyList()
-        val watched = library.watchedIds()
-        val candidates = session.pending.values.toList()
-        return if (discoveryOnly) arrangeDiscoveredShorts(candidates, session.items, watched,
-            session.recent, session.knownChannels)
-        else arrangeShorts(rec.rank(candidates) { it.id !in savedIds }, session.items, watched, session.recent,
-            session.discoveryIds, session.knownChannels, feedImpressions, rec.tuning.discovery)
     }
 
     private fun loadShortPage(session: ShortSession, retry: Boolean = false, preferBuffered: Boolean = false) {
@@ -2829,55 +2845,69 @@ class MainActivity : Activity() {
             val result = session.source.load(useBuffered)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                session.loading = false
                 session.failure = result.failure
                 session.hasMore = result.hasMore
                 val http = result.failure as? GoogleHttpFailure
                 if (http?.status == 429) session.retryAt = http.retryAt ?: (System.currentTimeMillis() + 60_000)
                 if (http?.status != 429) session.sourcesRead++
-                val retrying = result.failure != null && scheduleShortRetry(session)
-                if (result.failure == null) session.autoRetries = 0
                 result.videos.filterNot { it.id in session.published }.forEach { session.pending.putIfAbsent(it.id, it) }
                 session.discoveryIds.addAll(result.exploration)
                 val warmUp = session.warmingUp && session.hasMore && http?.status != 429
-                // Deux Shorts peuvent déjà être montrés pendant que les autres sources alimentent la première dizaine.
-                publishShorts(session, limit = if (warmUp) (2 - session.items.size).coerceAtLeast(0) else null)
-                if (shortSession === session) shortSessionChanged?.invoke()
-                if (shortsAutoOpen && screen == Screen.SHORTS && shortSession === session && session.items.isNotEmpty()) {
-                    session.loading = false
-                    playShortsTab(session)
+                val limit = if (warmUp) (2 - session.items.size).coerceAtLeast(0) else null
+                if (limit == 0 || session.pending.isEmpty()) {
+                    finishShortPage(session, warmUp)
                     return@runOnUiThread
                 }
-                val activeGrid = screen == Screen.SHORTS && shortSession === session && !shortSearching
-                val activePlayer = screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
-                if (warmUp && (activeGrid || activePlayer)) {
-                    loadShortPage(session, retry = true)
-                    return@runOnUiThread
-                }
-                if (screen == Screen.SHORT_PLAYER && shortPlayerSession == null && shortTail === session) {
-                    extendShortPlaylist()
-                    if (pendingShortAdvance == shortIndex && shortIndex + 1 in shortPlaylist.indices) {
-                        pendingShortAdvance = null
-                        moveShort(1)
+                val compute = shortOrder(session)
+                rankingWorker.execute {
+                    val ordered = compute()
+                    runOnUiThread publish@{
+                        if (isDestroyed) return@publish
+                        publishShorts(session, ordered, limit)
+                        finishShortPage(session, warmUp)
                     }
                 }
-                if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
-                    pendingShortAdvance = null
-                    if (shortIndex + 1 in session.items.indices || session.hasMore && session.failure == null) moveShort(1)
-                    else if (retrying) {
-                        // La nouvelle tentative avancera d’elle-même dès que la suite arrive.
-                        pendingShortAdvance = shortIndex
-                        notice("Connexion difficile, nouvelle tentative…", short = true)
-                    }
-                    else if (session.failure != null) notice("La suite des Shorts est momentanément indisponible.")
-                    else notice("Tu as atteint la fin des Shorts disponibles.")
-                }
-                if (screen == Screen.SHORTS && shortSession === session && result.failure == null) {
-                    readingOrigin?.post {
-                        if (shortSession === session && screen == Screen.SHORTS && !shortSearching) {
-                            if (session.items.size < 20) loadShortPage(session, preferBuffered = true) else checkNearBottom()
-                        }
-                    }
+            }
+        }
+    }
+
+    private fun finishShortPage(session: ShortSession, warmUp: Boolean) {
+        session.loading = false
+        val retrying = session.failure != null && scheduleShortRetry(session)
+        if (session.failure == null) session.autoRetries = 0
+        if (shortSession === session) shortSessionChanged?.invoke()
+        if (shortsAutoOpen && screen == Screen.SHORTS && shortSession === session && session.items.isNotEmpty()) {
+            playShortsTab(session)
+            return
+        }
+        val activeGrid = screen == Screen.SHORTS && shortSession === session && !shortSearching
+        val activePlayer = screen == Screen.SHORT_PLAYER && (shortPlayerSession === session || shortTail === session)
+        if (warmUp && (activeGrid || activePlayer)) {
+            loadShortPage(session, retry = true)
+            return
+        }
+        if (screen == Screen.SHORT_PLAYER && shortPlayerSession == null && shortTail === session) {
+            extendShortPlaylist()
+            if (pendingShortAdvance == shortIndex && shortIndex + 1 in shortPlaylist.indices) {
+                pendingShortAdvance = null
+                moveShort(1)
+            }
+        }
+        if (screen == Screen.SHORT_PLAYER && shortPlayerSession === session && pendingShortAdvance == shortIndex) {
+            pendingShortAdvance = null
+            if (shortIndex + 1 in session.items.indices || session.hasMore && session.failure == null) moveShort(1)
+            else if (retrying) {
+                // La nouvelle tentative avancera d’elle-même dès que la suite arrive.
+                pendingShortAdvance = shortIndex
+                notice("Connexion difficile, nouvelle tentative…", short = true)
+            }
+            else if (session.failure != null) notice("La suite des Shorts est momentanément indisponible.")
+            else notice("Tu as atteint la fin des Shorts disponibles.")
+        }
+        if (screen == Screen.SHORTS && shortSession === session && session.failure == null) {
+            readingOrigin?.post {
+                if (shortSession === session && screen == Screen.SHORTS && !shortSearching) {
+                    if (session.items.size < 20) loadShortPage(session, preferBuffered = true) else checkNearBottom()
                 }
             }
         }
@@ -2910,7 +2940,10 @@ class MainActivity : Activity() {
         val channels = library.likedChannels()
         if (channels.isNotEmpty()) {
             sectionHeader(body, "Chaînes que j’aime", "${channels.size}") { openHistory(1) }
-            favouriteStrip(body)
+            // Le rafraîchissement ne doit vider que la rangée, jamais la page entière.
+            val favourites = column()
+            body.addView(favourites)
+            favouriteStrip(favourites)
         }
         val liked = library.liked()
         sectionHeader(body, "Vidéos que j’aime", if (liked.isEmpty()) null else "${liked.size}") { openHistory(1) }
@@ -3253,7 +3286,7 @@ class MainActivity : Activity() {
                     shortSourceLoading = false
                     if (shortPlayerSession != null || screen != Screen.SHORT_PLAYER) return@load
                     val present = shortPlaylist.mapTo(HashSet(), Video::id)
-                    val extra = found.filter { it.id !in present }
+                    val extra = found.filter { it.id !in present && it.id !in unavailableShorts }
                     if (extra.isNotEmpty()) shortPlaylist = shortPlaylist + extra
                     if (pendingShortAdvance == shortIndex) {
                         pendingShortAdvance = null
@@ -3265,7 +3298,7 @@ class MainActivity : Activity() {
         }
         val tail = shortTail ?: ensureShortSession().also { shortTail = it }
         val present = shortPlaylist.mapTo(HashSet(), Video::id)
-        val extra = tail.items.filter { it.id !in present }
+        val extra = tail.items.filter { it.id !in present && it.id !in unavailableShorts }
         if (extra.isNotEmpty()) shortPlaylist = shortPlaylist + extra
         if (shortPlaylist.size - shortIndex <= 8 && tail.hasMore) loadShortPage(tail, preferBuffered = true)
     }
@@ -3293,16 +3326,13 @@ class MainActivity : Activity() {
     private fun moveShort(delta: Int) {
         val session = shortPlayerSession
         if (session != null) shortPlaylist = session.items.toList()
-        var next = shortIndex + delta
-        if (session?.mode == ShortFeedMode.SUBSCRIPTIONS) {
+        val next = if (session?.mode == ShortFeedMode.SUBSCRIPTIONS) {
             val followed = followedChannels().mapTo(HashSet(), Channel::id)
             val disliked = library.dislikedIds()
-            while (next in shortPlaylist.indices) {
-                val candidate = shortPlaylist[next]
-                if (candidate.channelId in followed && candidate.channelId !in hiddenIds && candidate.id !in disliked) break
-                next += delta
+            adjacentShort(shortPlaylist, shortIndex, delta, unavailableShorts) {
+                it.channelId in followed && it.channelId !in hiddenIds && it.id !in disliked
             }
-        }
+        } else adjacentShort(shortPlaylist, shortIndex, delta, unavailableShorts)
         if (next !in shortPlaylist.indices) {
             if (delta < 0) return
             if (session == null) {
@@ -3461,7 +3491,20 @@ class MainActivity : Activity() {
             .put("directMedia", Space.size(java.io.File(cacheDir, DirectMediaCache.DIRECTORY)))
     }
 
-    private val diagnosticMonitor by lazy { DiagnosticMonitor(window, ::diagnosticStorage) }
+    private fun diagnosticLocation(): String {
+        val page = screen
+        val mode = when (page) {
+            Screen.WATCH, Screen.SHORT_PLAYER -> when {
+                direct != null -> "_DIRECT"
+                player != null -> "_WEB"
+                else -> ""
+            }
+            Screen.HOME -> feedPreview.diagnosticMode
+            else -> ""
+        }
+        return page.name + mode
+    }
+    private val diagnosticMonitor by lazy { DiagnosticMonitor(window, ::diagnosticStorage, ::diagnosticLocation) }
 
     private fun diagnosticControls(box: LinearLayout) {
         val panel = column()
@@ -4155,20 +4198,31 @@ class MainActivity : Activity() {
                     if (message.message().startsWith("DigTubePlayback:")) return true
                 }
                 if (player == web && message.sourceId() == pageUrl) {
-                    val signal = message.message()
+                    val missing = message.message() == "DigTubePlayback:missing"
+                    val signal = if (missing) "DigTubePlayback:unavailable" else message.message()
                     if (signal == "DigTubePlayback:unavailable") Diagnostics.count("webErrors")
                     if (signal.startsWith("DigTubeWatch:")) {
                         if (inForeground) acceptPlayback(signal.removePrefix("DigTubeWatch:"))
                         return true
                     }
-                    val paused = when (message.message()) {
+                    val paused = when (signal) {
                         "DigTubePlayback:paused" -> true
-                        "DigTubePlayback:other", "DigTubePlayback:unavailable" -> false
+                        "DigTubePlayback:other", "DigTubePlayback:playing", "DigTubePlayback:unavailable" -> false
                         else -> return super.onConsoleMessage(message)
                     }
                     playerPaused = paused
                     updatePictureInPicture()
-                    shortFallback?.visibility = if (message.message() == "DigTubePlayback:unavailable") View.VISIBLE else View.GONE
+                    // Un état transitoire après une erreur ne signifie pas que la vidéo est repartie.
+                    when (signal) {
+                        "DigTubePlayback:unavailable" -> {
+                            showShortError?.invoke(true)
+                            if (missing && screen == Screen.SHORT_PLAYER) {
+                                val id = playbackVideo?.id ?: return true
+                                frame.post { if (player === web) skipMissingShort(id) }
+                            }
+                        }
+                        "DigTubePlayback:playing" -> showShortError?.invoke(false)
+                    }
                     return true
                 }
                 return super.onConsoleMessage(message)
@@ -4201,13 +4255,27 @@ class MainActivity : Activity() {
 
     private var shortPreload: ShortPreload? = null
 
+    private fun skipMissingShort(id: String): Boolean {
+        if (screen != Screen.SHORT_PLAYER || shortPlaylist.getOrNull(shortIndex)?.id != id) return false
+        unavailableShorts.add(id)
+        if (!inForeground) return false
+        val before = generation
+        moveShort(1)
+        return generation != before
+    }
+
     private fun prepareNextShort(current: Video, playing: DirectPlayer) {
         if (!inForeground || screen != Screen.SHORT_PLAYER || direct !== playing) return
         val queue = shortPlayerSession?.items ?: shortPlaylist
-        val next = queue.getOrNull(shortIndex + 1) ?: return
+        val index = adjacentShort(queue, shortIndex, 1, unavailableShorts)
+        val next = queue.getOrNull(index) ?: return
         if (next.id == current.id || !YouTubeLinks.isVideoId(next.id) ||
             next.channelId in hiddenIds || next.id in library.dislikedIds()) return
-        playing.preloadNext(next.id, library.directQuality)
+        val second = queue.getOrNull(adjacentShort(queue, index, 1, unavailableShorts))?.takeIf {
+            it.id != next.id && it.id != current.id && YouTubeLinks.isVideoId(it.id) &&
+                it.channelId !in hiddenIds && it.id !in library.dislikedIds()
+        }
+        playing.preloadNext(next.id, library.directQuality, second?.id)
     }
 
     internal fun watch(video: Video, from: Screen, short: Boolean = false, startAt: Double = 0.0) {
@@ -4229,13 +4297,14 @@ class MainActivity : Activity() {
         val pageUrl = playerUrl(video.id, startAt = startAt)
         if (short) {
             if (library.directPlayback && directRefused != video.id) {
-                val preload = shortPreload ?: ShortPreload(applicationContext).also { shortPreload = it }
+                val preload = shortPreload ?: ShortPreload(applicationContext) { unavailableShorts.add(it) }.also { shortPreload = it }
                 val staged = preload.take(video.id, library.directQuality, fromStart = startAt <= 0.0)
                 lateinit var shortPlayer: DirectPlayer
                 shortPlayer = DirectPlayer(this, video, startAt, library.directQuality,
                     onFailure = { message ->
                         frame.post {
                             if (direct === shortPlayer && screen == Screen.SHORT_PLAYER) {
+                                if (shortPlayer.removed && skipMissingShort(video.id)) return@post
                                 val resumeAt = shortPlayer.position.takeIf { shortPlayer.hasRenderedFrame } ?: startAt
                                 directRefused = video.id
                                 if (message == YouTubeGuard.MESSAGE) retryBanner(message) {
@@ -4684,11 +4753,7 @@ class MainActivity : Activity() {
         header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         val fallback = iconButton(Glyph.EXTERNAL, "Ouvrir sur YouTube", white) { openExternal(videoUri(current)) }
         fallback.visibility = View.GONE
-        shortFallback = fallback
         header.addView(fallback)
-        header.addView(iconButton(Glyph.SEARCH, "Rechercher des Shorts", white) { toggleShortSearch(true) }.apply {
-            background = ripple(0x70000000, 24)
-        })
         val options = iconButton(Glyph.MORE, "Options du Short", white).apply { background = ripple(0x70000000, 24) }
         header.addView(options)
         chrome.addView(header, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -4827,6 +4892,13 @@ class MainActivity : Activity() {
             marginEnd = actionsWidth + dp(8)
             bottomMargin = dp(72)
         })
+        if (web != null) {
+            showShortError = { failed ->
+                fallback.visibility = if (failed) View.VISIBLE else View.GONE
+                info.visibility = if (failed) View.GONE else View.VISIBLE
+                controls.visibility = info.visibility
+            }
+        }
         if (directPlayer != null) {
             var scrubbing = false
             var resumeAfterScrub = false
@@ -4900,6 +4972,13 @@ class MainActivity : Activity() {
                     })
                 })
                 add(Triple(Glyph.LIST, "Description") { showDescription(current) })
+                if (current.title.isNotBlank()) add(Triple(Glyph.EXTERNAL, "Traduire le titre en français · Google") {
+                    openExternal(Uri.parse("https://translate.google.com/").buildUpon()
+                        .appendQueryParameter("sl", "auto")
+                        .appendQueryParameter("tl", "fr")
+                        .appendQueryParameter("text", current.title)
+                        .appendQueryParameter("op", "translate").build())
+                })
                 if (YouTubeLinks.isChannelId(current.channelId)) add(Triple(Glyph.CLOSE,
                     "Masquer la chaîne ${current.channel.ifBlank { "" }}".trim()) { hideShortChannel(current) })
                 add(Triple(Glyph.LIBRARY, "Garder dans mes Shorts") {
@@ -5860,7 +5939,10 @@ class MainActivity : Activity() {
         dropVideo()
         direct?.release()
         direct = null
-        if (screen != Screen.SHORT_PLAYER) shortPreload?.discard()
+        if (screen != Screen.SHORT_PLAYER) {
+            shortPreload?.close()
+            shortPreload = null
+        }
         playbackWatch = null
         lastWebPosition = null
         playbackVideo = null
@@ -5874,7 +5956,7 @@ class MainActivity : Activity() {
         playerPaused = false
         shortActions = null
         shortChrome = null
-        shortFallback = null
+        showShortError = null
         shortTick = null
         shortInfo = null
         showFrameTools = {}
@@ -7076,20 +7158,41 @@ class MainActivity : Activity() {
     private var watchSort = 0
     private var watchFrom: java.time.LocalDate? = null
     private var watchTo: java.time.LocalDate? = null
-    private var watchLimit = 50
+    /** Ajoute les lignes par lots, sans reconstruire les précédentes ni perdre les en-têtes de date. */
+    private fun historyPages(size: Int, append: (LinearLayout, Int, Int) -> Unit) {
+        val list = column()
+        body.addView(list)
+        val more = button("Afficher plus", glyph = Glyph.PLUS) {}
+        body.addView(more)
+        var count = 0
+        fun load() {
+            if (count >= size || screen != Screen.HISTORY) return
+            val end = minOf(size, count + 16)
+            append(list, count, end)
+            count = end
+            if (end == size) {
+                more.visibility = View.GONE
+                onNearBottom = null
+            } else {
+                more.text = "Afficher plus (${size - end})"
+                onNearBottom = ::load
+            }
+        }
+        more.setOnClickListener { load() }
+        do { load() } while (count < size && count < restoreScrollY / dp(64))
+    }
 
     /** Ouvre l’historique sur un onglet : 0 = visionnés, 1 = J’aime, 2 = activité. */
     private fun openHistory(tab: Int, back: Screen = Screen.LIBRARY) {
         historyTab = tab
         historyBack = back
-        watchLimit = 50
         show(Screen.HISTORY)
     }
 
     private fun history() {
         val watched = library.watchIndex()
         segmented(listOf("Visionnés · ${watched.size}", "J’aime · ${library.liked().size + library.likedChannels().size}",
-            "Activité"), historyTab) { historyTab = it; watchLimit = 50; show(Screen.HISTORY) }
+            "Activité"), historyTab) { historyTab = it; show(Screen.HISTORY) }
         when (historyTab) {
             0 -> watchHistory(watched)
             1 -> likesHistory()
@@ -7133,9 +7236,9 @@ class MainActivity : Activity() {
         fun dayOf(at: Long) = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
         val shortCount = all.count(WatchSummary::short)
         body.addView(chipRow(
-            chip("Tout · ${all.size}", watchFilter == 0) { watchFilter = 0; watchLimit = 50; show(Screen.HISTORY) },
-            chip("Vidéos · ${all.size - shortCount}", watchFilter == 1) { watchFilter = 1; watchLimit = 50; show(Screen.HISTORY) },
-            chip("Shorts · $shortCount", watchFilter == 2) { watchFilter = 2; watchLimit = 50; show(Screen.HISTORY) }
+            chip("Tout · ${all.size}", watchFilter == 0) { watchFilter = 0; show(Screen.HISTORY) },
+            chip("Vidéos · ${all.size - shortCount}", watchFilter == 1) { watchFilter = 1; show(Screen.HISTORY) },
+            chip("Shorts · $shortCount", watchFilter == 2) { watchFilter = 2; show(Screen.HISTORY) }
         ))
         body.addView(chipRow(
             chip("Plus récents", watchSort == 0) { watchSort = 0; show(Screen.HISTORY) },
@@ -7198,34 +7301,30 @@ class MainActivity : Activity() {
 
         val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH)
         var group = ""
-        library.watchPage(filtered.take(watchLimit)).forEach { entry ->
-            if (watchSort != 2) {
-                val title = historyDay(entry.at)
-                if (title != group) {
-                    group = title
-                    body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+        historyPages(filtered.size) { rows, start, end ->
+            library.watchPage(filtered.subList(start, end)).forEach { entry ->
+                if (watchSort != 2) {
+                    val title = historyDay(entry.at)
+                    if (title != group) {
+                        group = title
+                        rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+                    }
+                }
+                val video = (knownVideos.get(entry.video.id) ?: entry.video).let { if (entry.short) it.copy(explicitShort = true) else it }
+                val note = buildString {
+                    append(if (entry.short) "Short · " else "")
+                    append(if (watchSort == 2) historyDay(entry.at).lowercase(Locale.FRENCH) + " à " else "Vu à ")
+                    append(time.format(java.util.Date(entry.at)))
+                    if (entry.count > 1) append(" · ${entry.count} fois")
+                }
+                compactRow(rows, video, Screen.HISTORY, showChannel = true, note = note)
+                rows.getChildAt(rows.childCount - 1).setOnLongClickListener {
+                    confirmSheet(Glyph.HISTORY, "Retirer de l’historique ?", video.title.ifBlank { "Cette vidéo" }, "Retirer") {
+                        library.removeWatch(entry.video.id); show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
+                    }
+                    true
                 }
             }
-            val video = (knownVideos.get(entry.video.id) ?: entry.video).let { if (entry.short) it.copy(explicitShort = true) else it }
-            val note = buildString {
-                append(if (entry.short) "Short · " else "")
-                append(if (watchSort == 2) historyDay(entry.at).lowercase(Locale.FRENCH) + " à " else "Vu à ")
-                append(time.format(java.util.Date(entry.at)))
-                if (entry.count > 1) append(" · ${entry.count} fois")
-            }
-            compactRow(body, video, Screen.HISTORY, showChannel = true, note = note)
-            body.getChildAt(body.childCount - 1).setOnLongClickListener {
-                confirmSheet(Glyph.HISTORY, "Retirer de l’historique ?", video.title.ifBlank { "Cette vidéo" }, "Retirer") {
-                    library.removeWatch(entry.video.id); show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
-                }
-                true
-            }
-        }
-        if (filtered.size > watchLimit) {
-            body.addView(button("Afficher plus (${filtered.size - watchLimit})", glyph = Glyph.PLUS) {
-                watchLimit += 50
-                show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
-            })
         }
         gap(body)
         body.addView(label("Astuce : appui long sur une vidéo pour la retirer de l’historique.", 12, muted).apply { setPadding(dp(4), 0, 0, dp(4)) })
@@ -7263,14 +7362,17 @@ class MainActivity : Activity() {
             return
         }
         var group = ""
-        entries.forEach { entry ->
-            val title = historyDay(entry.at)
-            if (title != group) {
-                group = title
-                body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+        historyPages(entries.size) { rows, start, end ->
+            entries.subList(start, end).forEach { entry ->
+                val title = historyDay(entry.at)
+                if (title != group) {
+                    group = title
+                    rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+                }
+                activityRow(rows, entry)
             }
-            activityRow(body, entry)
         }
+
     }
 
     private fun activityText(kind: String): Pair<Glyph, String> = when (kind) {
@@ -7411,20 +7513,23 @@ class MainActivity : Activity() {
             return
         }
         var group = ""
-        entries.forEach { entry ->
-            val title = historyGroup(entry.at)
-            if (title != group) {
-                group = title
-                body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-            }
-            val time = if (entry.at > 0) java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH)
-                .format(java.util.Date(entry.at)) else null
-            if (entry.video != null) {
-                compactRow(body, entry.video, Screen.HISTORY, showChannel = true, note = time?.let { "Aimée à $it" })
-            } else if (entry.channel != null) {
-                channelRow(body, Channel(entry.channel.id, entry.channel.name), time?.let { "Aimée à $it" })
+        historyPages(entries.size) { rows, start, end ->
+            entries.subList(start, end).forEach { entry ->
+                val title = historyGroup(entry.at)
+                if (title != group) {
+                    group = title
+                    rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+                }
+                val time = if (entry.at > 0) java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH)
+                    .format(java.util.Date(entry.at)) else null
+                if (entry.video != null) {
+                    compactRow(rows, entry.video, Screen.HISTORY, showChannel = true, note = time?.let { "Aimée à $it" })
+                } else if (entry.channel != null) {
+                    channelRow(rows, Channel(entry.channel.id, entry.channel.name), time?.let { "Aimée à $it" })
+                }
             }
         }
+
     }
 
     /** Vidéos écartées : masquées partout et utilisées comme signal négatif. Appui long pour rétablir. */
@@ -7437,21 +7542,24 @@ class MainActivity : Activity() {
         body.addView(label("Ces vidéos sont écartées des recommandations. Appui long pour rétablir.",
             12, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) })
         var group = ""
-        entries.forEach { (video, at) ->
-            val title = historyGroup(at)
-            if (title != group) {
-                group = title
-                body.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-            }
-            val time = if (at > 0) java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH).format(java.util.Date(at)) else null
-            compactRow(body, knownVideos.get(video.id) ?: video, Screen.HISTORY, showChannel = true, note = time?.let { "Écartée à $it" })
-            body.getChildAt(body.childCount - 1).setOnLongClickListener {
-                library.toggleDislike(video)
-                notice("Vidéo rétablie.")
-                show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
-                true
+        historyPages(entries.size) { rows, start, end ->
+            entries.subList(start, end).forEach { (video, at) ->
+                val title = historyGroup(at)
+                if (title != group) {
+                    group = title
+                    rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+                }
+                val time = if (at > 0) java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT, Locale.FRENCH).format(java.util.Date(at)) else null
+                compactRow(rows, knownVideos.get(video.id) ?: video, Screen.HISTORY, showChannel = true, note = time?.let { "Écartée à $it" })
+                rows.getChildAt(rows.childCount - 1).setOnLongClickListener {
+                    library.toggleDislike(video)
+                    notice("Vidéo rétablie.")
+                    show(Screen.HISTORY, readingOrigin?.scrollY ?: 0)
+                    true
+                }
             }
         }
+
     }
 
     private fun historyGroup(at: Long): String {
@@ -8370,7 +8478,7 @@ class MainActivity : Activity() {
             lastThumbs.put(video.id, "${kind.folder}/${imageEdge(kind, image)}/$url")
             loadImage(url, image, kind, onBitmap, fallback)
         }
-        if (screen == Screen.HOME || screen == Screen.SHORTS) {
+        if (screen == Screen.HOME || screen == Screen.SHORTS || screen == Screen.HISTORY) {
             imageWindow[image] = url to kind
             image.deferred = ::request
             image.post {
@@ -8384,6 +8492,8 @@ class MainActivity : Activity() {
     }
 
     /** Dernière adresse de miniature affichée pour chaque vidéo. */
+    // Une URL signée peut expirer. Pendant cinq minutes, utiliser le repli déjà en cache.
+    private val missingThumbs = android.util.LruCache<String, Long>(128)
     private val lastThumbs = android.util.LruCache<String, String>(400)
 
     internal fun image(url: String, kind: ImageKind = ImageKind.of(url), onBitmap: ((android.graphics.Bitmap) -> Unit)? = null): ImageView {
@@ -8453,11 +8563,15 @@ class MainActivity : Activity() {
     internal fun loadImage(url: String, image: ImageView, kind: ImageKind = ImageKind.of(url),
                            onBitmap: ((android.graphics.Bitmap) -> Unit)? = null, fallback: String? = null) {
         if (!url.startsWith("https://")) return
+        if (fallback != null && missingThumbs.get(url)?.let { android.os.SystemClock.elapsedRealtime() < it } == true) {
+            loadImage(fallback, image, kind, onBitmap)
+            return
+        }
         imageWindow[image] = url to kind
         if (image is FeedThumbnail) image.deferred = null
         releasedImages.remove(image)
         val edge = imageEdge(kind, image)
-        val existing = thumbnails.get("${kind.folder}/$edge/$url")
+        val existing = imageStore.cached(kind, url, edge, thumbnails)
         if (existing != null) {
             Diagnostics.count("imageMemory")
             image.setImageBitmap(existing)
@@ -8466,7 +8580,11 @@ class MainActivity : Activity() {
         }
         images.execute {
             val bitmap = imageStore.load(kind, url, edge, thumbnails) {
-                runCatching { connect(url) { it.readBytes() } }.getOrNull()
+                runCatching { connect(url) { it.readBytes() } }.onFailure { error ->
+                    if (fallback != null && error is GoogleHttpFailure && error.status in setOf(403, 404, 410)) {
+                        missingThumbs.put(url, android.os.SystemClock.elapsedRealtime() + 300_000)
+                    }
+                }.getOrNull()
             }
             if (bitmap == null && fallback != null) {
                 runOnUiThread {
@@ -8525,7 +8643,7 @@ class MainActivity : Activity() {
         val vertical = distance(position[1], image.height, metrics.heightPixels)
         val horizontal = if (image is FeedThumbnail) distance(position[0], image.width, metrics.widthPixels) else 0
         val near = vertical <= metrics.heightPixels && horizontal <= metrics.widthPixels
-        val far = vertical > 2 * metrics.heightPixels || horizontal > 2 * metrics.widthPixels
+        val far = vertical > metrics.heightPixels * 3 / 2 || horizontal > metrics.widthPixels * 3 / 2
         if (near) {
             val request = (image as? FeedThumbnail)?.deferred
             if (request != null) request()
@@ -8542,6 +8660,9 @@ class MainActivity : Activity() {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             thumbnails.trimToSize(thumbnails.maxSize() / 4)
+            Extraction.clearWarmups()
+            homeCardsPrevious.clear()
+            homePostBoxesPrevious.clear()
             shortPreload?.discard()
         }
     }
@@ -9574,6 +9695,9 @@ class MainActivity : Activity() {
         account.close()
         updatePanel.close()
         worker.shutdownNow()
+        rankingWorker.shutdownNow()
+        netPool.shutdownNow()
+        feedPool.shutdown()
         shortWorker.shutdownNow()
         postReads.shutdownNow()
         postWorker.shutdownNow()

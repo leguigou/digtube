@@ -44,11 +44,16 @@ internal class DiagnosticStats(saved: JSONObject = JSONObject()) {
         duration("uiFrame", nanos / 1e6)
     }
 
-    fun sample(pssKb: Long, day: String, storage: JSONObject?) {
+    fun sample(pssKb: Long, day: String, storage: JSONObject?, location: String? = null) {
         if (pssKb > 0) {
             counters.put("lastPssKiB", pssKb)
             counters.put("peakPssKiB", maxOf(pssKb, counters.optLong("peakPssKiB")))
             add("memorySamples")
+            if (location != null) {
+                val key = "peakPssKiB_$location"
+                counters.put(key, maxOf(pssKb, counters.optLong(key)))
+                add("memorySamples_$location")
+            }
         }
         if (storage != null) {
             days.put(day, storage)
@@ -63,6 +68,15 @@ internal class DiagnosticStats(saved: JSONObject = JSONObject()) {
         if (requests > 0) data.put("imageHitPercent", 100.0 * hits / requests)
         return JSONObject(data.toString())
     }
+}
+
+internal fun requestFamily(host: String, path: String): String = when {
+    host.endsWith(".ytimg.com") -> "image"
+    host.endsWith(".googleapis.com") -> "api"
+    path.startsWith("/feeds/") -> "rss"
+    path == "/youtubei/v1/player" -> "player"
+    path.startsWith("/youtubei/") -> "catalog"
+    else -> "page"
 }
 
 internal object Diagnostics {
@@ -117,13 +131,13 @@ internal object Diagnostics {
         synchronized(this) { if (enabled) stats.frame(nanos, budget, dropped, scrolling) }
     }
 
-    fun sample(context: Context, disk: (() -> JSONObject)?) {
+    fun sample(context: Context, disk: (() -> JSONObject)?, location: String? = null) {
         val ticket = synchronized(this) { if (!enabled) return else epoch }
         val pss = Debug.getPss()
         val storage = disk?.let { runCatching(it).getOrNull() }
         synchronized(this) {
             if (enabled && epoch == ticket) {
-                stats.sample(pss, LocalDate.now().toString(), storage)
+                stats.sample(pss, LocalDate.now().toString(), storage, location)
                 if (disk != null) save(context)
             }
         }
@@ -143,15 +157,28 @@ internal object Diagnostics {
         val youtube = host == "youtube.com" || host.endsWith(".youtube.com") || host.endsWith(".ytimg.com") ||
             host == "youtube.googleapis.com" || (host == "www.googleapis.com" && connection.url.path.startsWith("/youtube/"))
         if (!youtube) return connection.responseCode
+        val family = requestFamily(host, connection.url.path.orEmpty())
         count("youtubeRequests")
+        count("requests_$family")
         val start = System.nanoTime()
         try {
             val status = connection.responseCode
             if (status == 429) count("http429")
-            if (status >= 400) count("httpErrors")
+            if (status >= 400) {
+                count("httpErrors")
+                count("http_${status.coerceAtMost(600)}_$family")
+            }
             return status
         } catch (failure: java.io.IOException) {
             count("networkErrors")
+            val reason = when (failure) {
+                is java.net.SocketTimeoutException -> "timeout"
+                is java.net.UnknownHostException -> "dns"
+                is javax.net.ssl.SSLException -> "tls"
+                is java.net.ConnectException -> "connect"
+                else -> "io"
+            }
+            count("network_${reason}_$family")
             throw failure
         } finally {
             duration("youtubeHeaders", (System.nanoTime() - start) / 1e6)
@@ -160,7 +187,7 @@ internal object Diagnostics {
 }
 
 /** Écoute limitée à la fenêtre au premier plan. Le travail de mesure reste hors de l’interface. */
-internal class DiagnosticMonitor(private val window: Window, private val storage: () -> JSONObject) {
+internal class DiagnosticMonitor(private val window: Window, private val storage: () -> JSONObject, private val location: () -> String) {
     private var thread: HandlerThread? = null
     private var listener: Window.OnFrameMetricsAvailableListener? = null
 
@@ -179,7 +206,7 @@ internal class DiagnosticMonitor(private val window: Window, private val storage
         handler.post(object : Runnable {
             private var tick = 0
             override fun run() {
-                Diagnostics.sample(window.context, if (tick++ % 12 == 0) storage else null)
+                Diagnostics.sample(window.context, if (tick++ % 12 == 0) storage else null, location())
                 handler.postDelayed(this, 5000)
             }
         })

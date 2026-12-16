@@ -25,7 +25,7 @@
     frame.allowFullscreen = !preview;
     frame.referrerPolicy = "strict-origin-when-cross-origin";
     frame.src = "https://www.youtube.com/embed/" + id +
-      "?enablejsapi=1&playsinline=1&rel=0&autoplay=" + (preview || startAt > 0 ? "0" : "1") +
+      "?enablejsapi=1&hl=fr&cc_lang_pref=fr&playsinline=1&rel=0&autoplay=" + (preview || startAt > 0 ? "0" : "1") +
       (preview ? "&controls=0&fs=0" : "") + "&origin=" + encodeURIComponent(origin);
     document.body.appendChild(frame);
 
@@ -153,10 +153,20 @@
             console.info("DigTubePlayback:paused");
           } else if (event.data !== YT.PlayerState.BUFFERING) {
             requestedTime = null;
-            console.info("DigTubePlayback:other");
+            console.info(event.data === YT.PlayerState.PLAYING ? "DigTubePlayback:playing" : "DigTubePlayback:other");
           }
         },
-        onError: function () { console.info("DigTubePlayback:unavailable"); },
+        onError: function (event) {
+          var missing = !preview && event.data === 100;
+          if (missing) {
+            // Le lecteur peut avoir ouvert une autre vidéo depuis ses suggestions.
+            try {
+              var currentId = new URL(event.target.getVideoUrl()).searchParams.get("v");
+              if (currentId && currentId !== id) missing = false;
+            } catch (_) { /* L'URL peut manquer si le chargement a échoué. */ }
+          }
+          console.info(missing ? "DigTubePlayback:missing" : "DigTubePlayback:unavailable");
+        },
         onAutoplayBlocked: function () { if (preview) console.info("DigTubePlayback:unavailable"); }
       }});
     };

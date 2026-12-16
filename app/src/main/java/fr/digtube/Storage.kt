@@ -61,22 +61,40 @@ internal class ImageStore(context: Context) {
         MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
 
     fun read(kind: ImageKind, url: String, edge: Int = MAX_SIDE): Bitmap? {
-        val file = File(dir(kind), name(url))
-        if (!file.isFile) return null
+        val key = name(url)
+        val local = File(dir(kind), key)
+        val file = if (local.isFile) local else {
+            val alternate = when (kind) {
+                ImageKind.SHORTS -> ImageKind.VIDEOS
+                ImageKind.VIDEOS -> ImageKind.SHORTS
+                else -> return null
+            }
+            File(dir(alternate), key).takeIf { it.isFile } ?: return null
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         return BitmapFactory.decodeFile(file.path, decodeOptions(kind, bounds.outWidth, bounds.outHeight, edge))
             ?.also { file.setLastModified(System.currentTimeMillis()) }
+            ?.let { fit(it, edge) }
     }
 
     /** Les requêtes simultanées pour la même ressource partagent la lecture et le téléchargement. */
     private val locks = Array(32) { Any() }
     private val identical = android.util.LruCache<String, File>(512)
 
+    fun cached(kind: ImageKind, url: String, edge: Int, memory: android.util.LruCache<String, Bitmap>): Bitmap? {
+        memory.get("${kind.folder}/$edge/$url")?.let { return it }
+        if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) {
+            if (edge < 768) memory.get("${kind.folder}/768/$url")?.let { return it }
+            if (edge < 1280) memory.get("${kind.folder}/1280/$url")?.let { return it }
+        }
+        return null
+    }
+
     fun load(kind: ImageKind, url: String, edge: Int, memory: android.util.LruCache<String, Bitmap>,
              fetch: () -> ByteArray?): Bitmap? = synchronized(locks[url.hashCode() and 31]) {
         val key = "${kind.folder}/$edge/$url"
-        memory.get(key)?.let { Diagnostics.count("imageMemory"); return it }
+        cached(kind, url, edge, memory)?.let { Diagnostics.count("imageMemory"); return it }
         val bitmap = read(kind, url, edge)?.also { Diagnostics.count("imageDisk") } ?: run {
             Diagnostics.count("imageMiss")
             val bytes = fetch() ?: return null
@@ -89,7 +107,7 @@ internal class ImageStore(context: Context) {
                     buffer.toByteArray() else bytes
             } else bytes
             write(kind, url, stored)
-            if (edge < diskEdge) decode(kind, stored, edge) ?: decoded else decoded
+            fit(decoded, edge)
         }
         memory.put(key, bitmap)
         bitmap
@@ -101,6 +119,10 @@ internal class ImageStore(context: Context) {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
             decodeOptions(kind, bounds.outWidth, bounds.outHeight, edge)) ?: return null
+        return fit(image, edge)
+    }
+
+    private fun fit(image: Bitmap, edge: Int): Bitmap {
         val longest = maxOf(image.width, image.height)
         if (longest <= edge) return image
         return Bitmap.createScaledBitmap(image, maxOf(1, image.width * edge / longest),
