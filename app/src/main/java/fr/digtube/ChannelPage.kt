@@ -489,13 +489,12 @@ internal class ChannelPage(private val a: MainActivity) {
         }
         val stats = a.row().apply { setPadding(0, a.dp(8), 0, 0) }
         if (post.likes.isNotBlank()) stats.addView(stat("👍 ${post.likes}"))
-        // Compteur de commentaires : ouvre la discussion du post (sur YouTube, DigTube ne lit pas encore ces commentaires).
         if (post.comments.isNotBlank()) stats.addView(stat("💬 ${post.comments}").apply {
             background = a.ripple(android.graphics.Color.TRANSPARENT, 12)
             setPadding(a.dp(8), a.dp(8), a.dp(12), a.dp(8))
             isFocusable = true
             contentDescription = "${post.comments} commentaires : ouvrir la discussion du post"
-            setOnClickListener { a.browse(Uri.parse(link)) }
+            setOnClickListener { a.showPostComments(post) }
         })
         stats.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
         // Enregistrer l’image affichée (celle du carrousel visible à l’écran), à côté de Partager.

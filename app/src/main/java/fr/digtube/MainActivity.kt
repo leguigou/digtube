@@ -5595,7 +5595,7 @@ class MainActivity : Activity() {
                 box.addView(label(if (about == null) "Description indisponible pour le moment." else "Aucune description.", 14, muted))
                 return
             }
-            val text = descriptionText(raw, about?.html == true, video) { dialog.dismiss() }
+            val text = descriptionText(raw, about?.html == true && about.description.isNotBlank(), video) { dialog.dismiss() }
             val body = label("", 16, textColor).apply {
                 setText(text)
                 setLineSpacing(0f, 1.15f)
@@ -5711,11 +5711,43 @@ class MainActivity : Activity() {
         openExternal(uri)
     }
 
+    private fun commentsDisabled(error: Throwable) =
+        (error as? GoogleHttpFailure)?.reason == "commentsDisabled" || error is Extraction.CommentsDisabled
+
+    internal fun showPostComments(post: Post) {
+        val catalog = Catalog("")
+        commentsSheet<PostCursor>("ce post") { next -> catalog.postComments(post.id, next) }
+    }
+
     /**
      * Feuille des commentaires (Shorts et vidéos). Avec une clé : API officielle YouTube Data. Sans clé (ou si l’API
      * échoue) : lecture de youtube.com par NewPipeExtractor, non officielle, sans quota.
      */
     private fun showComments(video: Video) {
+        var official = library.apiKey.isNotBlank()
+        val catalog = Catalog(library.apiKey)
+        val kind = if (video.explicitShort) "ce Short" else "cette vidéo"
+
+        fun fetch(next: Any?): Pair<List<PublicComment>, Any?> =
+            if (official) catalog.publicComments(video.id, next as? String).let { it.items to it.next }
+            else Extraction.comments(video.id, next)
+
+        commentsSheet<Any>(kind, { openExternal(videoUri(video)) }) { next ->
+            try {
+                fetch(next)
+            } catch (error: Exception) {
+                if (!official || next != null || commentsDisabled(error)) throw error
+                official = false
+                fetch(null)
+            }
+        }
+    }
+
+    private fun <T : Any> commentsSheet(
+        kind: String,
+        external: (() -> Unit)? = null,
+        fetch: (T?) -> Pair<List<PublicComment>, T?>
+    ) {
         val dialog = android.app.Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }
         val sheet = column().apply {
             background = rounded(card, 24)
@@ -5735,26 +5767,12 @@ class MainActivity : Activity() {
         sheet.addView(scroll, LinearLayout.LayoutParams(-1, (frame.height * .55f).toInt()))
         val more = button("Charger la suite") {}.apply { visibility = View.GONE }
         sheet.addView(more)
-        var official = library.apiKey.isNotBlank()
-        val catalog = Catalog(library.apiKey)
-        val kind = if (video.explicitShort) "ce Short" else "cette vidéo"
-
-        fun fetch(next: Any?): Pair<List<PublicComment>, Any?> =
-            if (official) catalog.publicComments(video.id, next as? String).let { it.items to it.next }
-            else Extraction.comments(video.id, next)
-
-        fun load(next: Any?) {
+        fun load(next: T?) {
             status.text = "Chargement des commentaires…"
             status.visibility = View.VISIBLE
             more.visibility = View.GONE
             worker.execute {
-                var result = runCatching { fetch(next) }
-                val disabled = { error: Throwable? -> (error as? GoogleHttpFailure)?.reason == "commentsDisabled" ||
-                    error is Extraction.CommentsDisabled }
-                if (result.isFailure && official && next == null && !disabled(result.exceptionOrNull())) {
-                    official = false
-                    result = runCatching { fetch(null) }
-                }
+                val result = runCatching { fetch(next) }
                 runOnUiThread {
                     if (!dialog.isShowing || isDestroyed) return@runOnUiThread
                     result.onSuccess { (items, cursor) ->
@@ -5784,7 +5802,7 @@ class MainActivity : Activity() {
                             more.setOnClickListener { load(cursor) }
                         }
                     }.onFailure { error ->
-                        val off = disabled(error)
+                        val off = commentsDisabled(error)
                         status.text = if (off) "Les commentaires sont désactivés pour $kind."
                             else "Impossible de charger les commentaires. Vérifie la connexion ou réessaie plus tard."
                         if (!off) {
@@ -5797,7 +5815,7 @@ class MainActivity : Activity() {
             }
         }
         dialog.setOnShowListener { load(null) }
-        sheet.addView(button("Ouvrir sur YouTube", glyph = Glyph.EXTERNAL) { openExternal(videoUri(video)) })
+        if (external != null) sheet.addView(button("Ouvrir sur YouTube", glyph = Glyph.EXTERNAL) { external() })
         dialog.setContentView(sheet)
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
