@@ -54,14 +54,15 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     val selectedPosition: Double? get() = selectedUs.takeIf { it >= 0 }?.div(1_000_000.0)
 
     /** Aucun pas en attente : l’image demandée est affichée (sert au défilement continu, bouton maintenu). */
-    val idle: Boolean get() = seek == null && queuedSteps == 0 && waiter == null && snapshotPending != revision
+    val idle: Boolean get() = (seek == null || seek?.speculative == true) && queuedSteps == 0 && waiter == null && snapshotPending != revision
 
-    fun endGesture() {
+    fun endGesture(keepFirst: Boolean) {
         queuedSteps = 0
         main.removeCallbacks(warmNeighbor)
         // Le décodeur peut finir après le relâchement. Garder l’image visible et
         // traiter le résultat tardif comme un préchargement, sans avancer le curseur.
         val pending = seek ?: return
+        if (keepFirst) return
         if (!pending.speculative && pending.direction != 0 && waiter == null && showCached(pending.originUs)) {
             selectedUs = pending.originUs
             pending.speculative = true
@@ -82,10 +83,18 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (queuedSteps.compareTo(0) != warmDirection) queuedSteps = 0
         queuedSteps = (queuedSteps + count).coerceIn(-2, 2)
         val pending = seek
-        if (pending?.speculative == true && (pending.direction != warmDirection || pending.originUs != selectedUs)) {
-            main.removeCallbacks(timeout)
-            seek = null
-            settledUs = -1
+        if (pending != null && pending.direction != 0) {
+            if (pending.direction != warmDirection || (pending.speculative && pending.originUs != selectedUs)) {
+                // Inverser depuis la dernière image visible, jamais depuis la cible en cours de décodage.
+                main.removeCallbacks(timeout)
+                seek = null
+                if (selectedUs < 0) selectedUs = pending.originUs
+                settledUs = -1
+            } else if (pending.speculative) {
+                pending.speculative = false
+                queuedSteps -= warmDirection
+                armTimeout(pending)
+            }
         }
         drainSteps()
     }
@@ -98,10 +107,14 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         }
     }
 
+    private fun intervalUs(): Long {
+        val rate = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
+        return (1_000_000.0 / rate).toLong().coerceAtLeast(1)
+    }
+
     private fun move(direction: Int) {
         val origin = selectedUs.takeIf { it >= 0 } ?: times.latest.takeIf { it >= 0 } ?: return
-        val rate = exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f
-        val interval = (1_000_000.0 / rate).toLong().coerceAtLeast(1)
+        val interval = intervalUs()
         val nearby = if (direction > 0) {
             times.next(origin, interval)
         } else {
@@ -128,10 +141,39 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (!request.speculative && request.direction != 0) {
             android.util.Log.d("DigTubePlayback", "Frame seek direction=${request.direction} from_us=${request.originUs} target_ms=${request.ms}")
         }
+        // ExoPlayer ne signale pas de nouveau rendu si un préchargement l’a déjà
+        // positionné sur la milliseconde demandée. Révéler cette image sous la surimpression.
+        val current = times.latest
+        if (exo.playbackState == Player.STATE_READY && exo.currentPosition == request.ms &&
+            times.matchesTarget(current, request.ms, request.originUs, request.direction)) {
+            armTimeout(request)
+            main.postDelayed({ settle(request, current, firstAfterSeek = false) }, renderDelayMs)
+            return
+        }
         exo.setSeekParameters(SeekParameters.EXACT)
         exo.seekTo(request.ms)
+        armTimeout(request)
+        if (request.direction < 0 && request.refinement == 0) {
+            main.postDelayed({
+                if (seek !== request || closed || exo.playbackState != Player.STATE_READY) return@postDelayed
+                val rendered = times.latest
+                if (times.matchesTarget(rendered, request.ms, request.originUs, request.direction)) {
+                    settle(request, rendered, firstAfterSeek = false)
+                } else if (!request.speculative && request.ms > 0) {
+                    // Forcer un déplacement distinct si la surface n’a produit aucun rappel.
+                    seekTo(request.copy(ms = request.ms - 1, refinement = 1))
+                }
+            }, 320)
+        }
+    }
+
+    private fun armTimeout(request: Seek) {
         main.removeCallbacks(timeout)
-        main.postDelayed(timeout, 2_500)
+        main.postDelayed(timeout, when {
+            request.speculative -> 2_500L
+            request.direction == 0 -> 2_500L
+            else -> 2_000L
+        })
     }
 
     fun seekPosition(ms: Long) {
@@ -172,10 +214,20 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         }
         if (request.direction >= 0 && us + 1_000 < request.ms * 1_000) return
         if (request.direction < 0 && us >= request.originUs) {
-            if (firstAfterSeek && request.ms > 0 && request.refinement < 3) {
-                val span = maxOf(16L, request.originUs / 1_000 - request.ms)
-                seekTo(request.copy(ms = (request.ms - span).coerceAtLeast(0), refinement = request.refinement + 1))
-            }
+            // Le rappel de métadonnées peut être le seul événement reçu. Laisser passer un
+            // éventuel rendu tardif avant de retenter, uniquement pour la demande encore active.
+            main.postDelayed({
+                if (!closed && seek === request && !request.speculative && times.latest >= request.originUs) {
+                    val earlier = times.earlierMs(request.originUs, request.ms, intervalUs(), request.refinement)
+                    if (earlier != null) {
+                        Diagnostics.count("frameBackRetries")
+                        seekTo(request.copy(ms = earlier, refinement = request.refinement + 1))
+                    } else {
+                        main.removeCallbacks(timeout)
+                        timeout.run()
+                    }
+                }
+            }, 45)
             return
         }
         main.removeCallbacks(timeout)
@@ -184,9 +236,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         if (!request.speculative && request.direction != 0) {
             android.util.Log.d("DigTubePlayback", "Frame displayed pts_us=$us")
         }
-        val usesSpeculation = request.speculative && selectedUs == request.originUs && queuedSteps.compareTo(0) == request.direction
-        if (!request.speculative || usesSpeculation) {
-            if (usesSpeculation) queuedSteps -= request.direction
+        if (!request.speculative) {
             selectedUs = us
             if (request.direction != 0) displayed()
             hideCached()
@@ -246,7 +296,10 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     }
 
     private val timeout = Runnable {
-        if (seek?.speculative == false) android.util.Log.d("DigTubePlayback", "Frame seek timed out")
+        if (seek?.speculative == false) {
+            Diagnostics.count("frameSeekTimeouts")
+            android.util.Log.d("DigTubePlayback", "Frame seek timed out ms=${seek?.ms} latest_us=${times.latest} pos=${exo.currentPosition}")
+        }
         val speculative = seek?.speculative == true
         seek = null
         settledUs = -1
@@ -266,7 +319,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
             seek != null || waiter != null || queuedSteps != 0) return@Runnable
         val visible = selectedUs.takeIf { it >= 0 } ?: settledUs
         if (visible < 0 || exo.playbackState != Player.STATE_READY || visible !in bitmaps) return@Runnable
-        val interval = (1_000_000.0 / (exo.videoFormat?.frameRate?.takeIf { it > 1f } ?: 30f)).toLong()
+        val interval = intervalUs()
         // Deux voisins dans le sens du geste, sans déplacer l’image visible ni franchir un trou.
         var us = visible
         var distance = 0

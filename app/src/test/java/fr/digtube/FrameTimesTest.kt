@@ -5,6 +5,23 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FrameTimesTest {
+    @Test fun reuseAlreadyDecodedTargetOnlyInTheRightDirection() {
+        val frames = FrameTimes()
+        assertEquals(true, frames.matchesTarget(7_007_000, 7007, 7_048_708, -1))
+        assertEquals(false, frames.matchesTarget(7_048_708, 7007, 7_048_708, -1))
+        assertEquals(false, frames.matchesTarget(7_007_000, 7007, 7_048_708, 1))
+        assertEquals(false, frames.matchesTarget(-1, 0, 0, -1))
+    }
+
+    @Test fun reverseDoesNotCrossHolesOrAccelerateRetries() {
+        val frames = FrameTimes()
+        frames.observe(900_000)
+        assertNull(frames.previous(1_000_000, 33_333))
+        assertEquals(958L, frames.earlierMs(1_000_000, 966, 33_333, 0))
+        assertNull(frames.earlierMs(1_000_000, 942, 33_333, 3))
+        assertNull(frames.earlierMs(5_000, 0, 33_333, 0))
+    }
+
     @Test
     fun captureKeepsVisibleFrameWhileDecoderPreloadsAnother() {
         val frames = FrameTimes()

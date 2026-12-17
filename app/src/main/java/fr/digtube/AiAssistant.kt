@@ -61,6 +61,14 @@ internal class AiClient(private val config: AiConfig) {
         uri.scheme.equals("https", ignoreCase = true) && uri.host.equals("api.deepseek.com", ignoreCase = true)
     } == true
 
+    @Volatile private var active: HttpURLConnection? = null
+    @Volatile private var cancelled = false
+
+    fun cancel() {
+        cancelled = true
+        active?.let { connection -> Thread { connection.disconnect() }.start() }
+    }
+
     fun models(): List<String> {
         val json = request("$base/models", null, 15_000)
         val data = json.optJSONArray("data") ?: return emptyList()
@@ -77,7 +85,7 @@ internal class AiClient(private val config: AiConfig) {
             .put(JSONObject().put("role", "user").put("content", content))
         val body = JSONObject()
             .put("model", config.model.trim())
-            .put("temperature", 0.6)
+            .put("temperature", if (jsonObject) 0.25 else 0.6)
             .put("max_tokens", maxTokens)
             .put("messages", messages)
         if (directDeepSeek) {
@@ -97,6 +105,8 @@ internal class AiClient(private val config: AiConfig) {
     private fun request(url: String, body: JSONObject?, readTimeout: Int): JSONObject {
         val connection = runCatching { URL(url).openConnection() as HttpURLConnection }
             .getOrElse { throw AiFailure("Adresse invalide : $url") }
+        active = connection
+        if (cancelled) throw InterruptedException()
         connection.connectTimeout = 10_000
         connection.readTimeout = readTimeout
         connection.setRequestProperty("Accept", "application/json")
@@ -136,46 +146,24 @@ internal class AiClient(private val config: AiConfig) {
             throw AiFailure("Connexion impossible au serveur.", "${failure.javaClass.simpleName}: ${failure.message}. " +
                 "Pour LM Studio, active « Serve on Local Network » et vérifie que le téléphone est sur le même Wi-Fi.")
         } finally {
+            active = null
             connection.disconnect()
         }
     }
 }
 
-data class AiChannelIdea(val name: String, val handle: String, val reason: String)
-data class AiSearchIdea(val query: String, val reason: String)
-data class AiAdvice(
-    val profile: String,
-    val themes: List<String>,
-    val channels: List<AiChannelIdea>,
-    val searches: List<AiSearchIdea>,
-    val image: String
-)
-
-/** Prépare ce qui est envoyé à l’IA et interprète sa réponse. */
 internal object AiRecommendations {
-    val SYSTEM = """
-        Tu es l’assistant de recommandation de DigTube, un client YouTube personnel.
-        À partir des goûts de l’utilisateur, propose des chaînes et des recherches YouTube pour découvrir du contenu proche mais nouveau.
-        Règles :
-        - Une demande explicite est prioritaire. Décris ce que l’utilisateur recherche actuellement, ou résume ses goûts
-          seulement s’ils sont fournis et qu’il n’a pas formulé de demande. Sans indication personnelle, propose des découvertes variées en français.
-        - Propose uniquement des chaînes YouTube réelles que tu connais. Donne leur @pseudo exact seulement si tu en es sûr, sinon laisse "".
-        - N’invente rien. Ne propose pas les chaînes déjà suivies ou aimées.
-        - 6 chaînes au plus, 5 recherches au plus. Les recherches sont courtes (2 à 5 mots-clés), dans la langue des contenus aimés.
-        - Chaque raison tient en une phrase courte, en français, et cite ce qui la justifie.
-        - Si une image est jointe, décris-la en une phrase dans "image" et oriente les propositions vers son sujet.
-        Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, de la forme :
-        {"profil":"2 phrases sur ses goûts","themes":["thème"],"chaines":[{"nom":"","pseudo":"@...","raison":""}],
-        "recherches":[{"requete":"","raison":""}],"image":""}
-    """.trimIndent()
-
-    fun context(library: Library, config: AiConfig, request: String): String = buildString {
-        if (request.isNotBlank()) appendLine("Demande de l’utilisateur (prioritaire) : ${request.trim()}").appendLine()
+    fun context(library: Library, config: AiConfig, request: String, previous: List<String> = emptyList()): String = buildString {
+        if (previous.isNotEmpty()) {
+            appendLine("Demandes précédentes, dans l’ordre :")
+            previous.takeLast(5).forEach { appendLine("- " + it.take(500)) }
+        }
+        if (request.isNotBlank()) appendLine("Demande de l’utilisateur (prioritaire) : ${request.trim().take(3500)}").appendLine()
         if (config.sharePreferences) {
-            val liked = library.liked().filter { it.title.isNotBlank() }.take(40)
-            val followed = library.channels().take(60)
-            val lovedChannels = library.likedChannels().take(40)
-            val disliked = library.disliked().filter { it.first.title.isNotBlank() }.take(20)
+            val liked = library.liked().filter { it.title.isNotBlank() }.distinctBy { it.title.trim().lowercase() }.take(18)
+            val followed = library.channels().take(24)
+            val lovedChannels = library.likedChannels().take(16)
+            val disliked = library.disliked().filter { it.first.title.isNotBlank() }.take(12)
             if (lovedChannels.isNotEmpty()) appendLine("Chaînes aimées : ${lovedChannels.joinToString(", ") { it.name }}")
             if (followed.isNotEmpty()) appendLine("Chaînes suivies : ${followed.joinToString(", ") { it.name }}")
             if (liked.isNotEmpty()) {
@@ -188,54 +176,14 @@ internal object AiRecommendations {
             }
         }
         if (config.history) {
-            val watched = library.watched().filter { it.video.title.isNotBlank() }.take(40)
+            val watched = library.watched().filter { it.video.title.isNotBlank() }.take(24)
             if (watched.isNotEmpty()) {
-                appendLine("Dernières vidéos regardées (titre — chaîne · nombre de lectures) :")
-                watched.forEach { appendLine("- ${it.video.title.take(110)} — ${it.video.channel} · ${it.count}") }
+                appendLine("Dernières vidéos regardées (titre — chaîne · lectures, intérêt estimé, passages rapides) :")
+                watched.forEach { appendLine("- ${it.video.title.take(110)} — ${it.video.channel} · ${it.count}, ${"%.2f".format(java.util.Locale.ROOT, it.engagement)}, ${it.quickSkips.toInt()}") }
             }
         }
         if (isEmpty()) {
             appendLine("Suggère des chaînes YouTube variées et des recherches en français.")
         }
-    }.take(14_000).trimEnd()
-
-    fun request(client: AiClient, context: String, image: String?): AiAdvice {
-        fun complete(prompt: String, maxTokens: Int) =
-            parse(client.chat(prompt, context, image, maxTokens = maxTokens, jsonObject = true))
-        return try {
-            complete(SYSTEM, 2_400)
-        } catch (_: AiOutputFailure) {
-            complete("$SYSTEM\nGarde les textes courts et renvoie uniquement l’objet JSON complet.", 4_800)
-        }
-    }
-
-    fun parse(text: String): AiAdvice {
-        val answer = text.trimStart().replaceFirst(Regex("""(?is)^<think\b[^>]*>.*?(?:</think\s*>|\z)"""), "")
-        val start = answer.indexOf('{')
-        val end = answer.lastIndexOf('}')
-        if (start < 0 || end <= start) throw AiOutputFailure("Le modèle n’a pas répondu au format attendu.")
-        val json = runCatching { JSONObject(answer.substring(start, end + 1)) }
-            .getOrElse { throw AiOutputFailure("Le modèle a renvoyé une réponse structurée illisible.") }
-        if (json.optJSONArray("chaines") == null || json.optJSONArray("recherches") == null) {
-            throw AiOutputFailure("La réponse du modèle ne contient pas les listes attendues.")
-        }
-        fun strings(name: String) = json.optJSONArray(name)?.let { array -> List(array.length()) { array.optString(it) } }
-            .orEmpty().map(String::trim).filter(String::isNotBlank)
-        fun objects(name: String) = json.optJSONArray(name)?.let { array -> List(array.length()) { array.optJSONObject(it) } }
-            .orEmpty().filterNotNull()
-        return AiAdvice(
-            profile = json.optString("profil").trim(),
-            themes = strings("themes").take(8),
-            channels = objects("chaines").mapNotNull { item ->
-                val name = item.optString("nom").trim()
-                val handle = item.optString("pseudo").trim().let { if (it.isNotBlank() && !it.startsWith("@")) "@$it" else it }
-                if (name.isBlank() && handle.isBlank()) null else AiChannelIdea(name, handle.takeIf { it.length > 2 }.orEmpty(),
-                    item.optString("raison").trim())
-            }.take(6),
-            searches = objects("recherches").mapNotNull { item ->
-                item.optString("requete").trim().takeIf(String::isNotBlank)?.let { AiSearchIdea(it, item.optString("raison").trim()) }
-            }.take(5),
-            image = json.optString("image").trim()
-        )
-    }
+    }.take(12_000).trimEnd()
 }

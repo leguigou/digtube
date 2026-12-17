@@ -1,12 +1,16 @@
 package fr.digtube
 
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.util.Size
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -20,6 +24,7 @@ import java.util.concurrent.ExecutorService
 
 internal class CaptureGallery(private val a: MainActivity, private val worker: ExecutorService,
                              private val openSource: (CaptureSource) -> Unit) {
+    private val preferences = a.getSharedPreferences("gallery_layout", Context.MODE_PRIVATE)
     private var grid: GridView? = null
     @Volatile private var revision = 0
     private var firstVisible = 0
@@ -32,9 +37,60 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
 
     fun attach(stack: FrameLayout, headerHeight: Int) = with(a) {
         val list = object : GridView(a) {
+            private var columns = preferences.getInt("columns", 0)
+            private var pinching = false
+            private val detector = ScaleGestureDetector(a, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                private var span = 0f
+                private var anchor = 0
+                private var offset = 0
+
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    span = detector.currentSpan
+                    val position = pointToPosition(detector.focusX.toInt(), detector.focusY.toInt())
+                    anchor = if (position == INVALID_POSITION) firstVisiblePosition else position
+                    offset = getChildAt(anchor - firstVisiblePosition)?.top ?: paddingTop
+                    return span > 0
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val next = galleryColumns(numColumns, detector.currentSpan / span)
+                    if (next != numColumns) {
+                        span = detector.currentSpan
+                        columns = next
+                        numColumns = next
+                        setSelectionFromTop(anchor, offset - paddingTop)
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    if (columns > 0) preferences.edit().putInt("columns", columns).apply()
+                }
+            }).apply { isQuickScaleEnabled = false }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) pinching = false
+                if (!pinching && event.pointerCount >= 2) {
+                    pinching = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val cancel = MotionEvent.obtain(event)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                }
+                detector.onTouchEvent(event)
+                if (!pinching) return super.dispatchTouchEvent(event)
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    pinching = false
+                }
+                return true
+            }
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val count = if (View.MeasureSpec.getSize(widthMeasureSpec) >= a.dp(480)) 5 else 4
-                numColumns = count
+                val count = if (columns in 2..7) columns else if (View.MeasureSpec.getSize(widthMeasureSpec) >= a.dp(480)) 5 else 4
+                if (numColumns != count) numColumns = count
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
         }.apply {
@@ -140,7 +196,11 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
         val dialog = Dialog(a, android.R.style.Theme_Material_NoActionBar_Fullscreen)
         val box = column().apply {
             setBackgroundColor(Color.BLACK)
-            setPadding(dp(12), dp(12), dp(12), dp(20))
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(dp(12) + bars.left, dp(8) + bars.top, dp(12) + bars.right, dp(16) + bars.bottom)
+                insets
+            }
         }
         val top = row()
         top.addView(iconButton(Glyph.BACK, "Retour", Color.WHITE) { dialog.dismiss() })
@@ -178,8 +238,11 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
                 openSource(entry.source)
             }, LinearLayout.LayoutParams(-1, -2))
         } else box.addView(label("Cette ancienne capture ne contient aucun lien vers le fichier local.", 14, Color.LTGRAY))
+        dialog.window?.setDecorFitsSystemWindows(false)
         dialog.setContentView(box)
         dialog.show()
+        dialog.window?.setLayout(-1, -1)
+        box.requestApplyInsets()
         worker.execute {
             val image = runCatching {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, entry.uri)) { decoder, info, _ ->
@@ -200,3 +263,10 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
         }
     }
 }
+
+
+internal fun galleryColumns(current: Int, scale: Float): Int = when {
+    scale >= 1.22f -> current - 1
+    scale <= .82f -> current + 1
+    else -> current
+}.coerceIn(2, 7)

@@ -110,7 +110,7 @@ internal class DirectPlayer(
     /** Le pas de lecture s’appuie sur les horodatages du décodeur. */
     /** Prêt pour un nouveau pas d’image (le précédent est affiché). */
     val stepIdle: Boolean get() = !released && frames?.idle == true
-    fun endFrameGesture() { frames?.endGesture() }
+    fun endFrameGesture(keepFirst: Boolean = false) { frames?.endGesture(keepFirst) }
     fun step(frames: Int) {
         if (released || frames == 0) return
         exo.pause()
