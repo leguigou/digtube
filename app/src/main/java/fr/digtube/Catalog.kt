@@ -1159,6 +1159,14 @@ class Catalog(private val key: String) {
             avatar = avatar.takeIf { it.startsWith("https://") }.orEmpty())
     }
 
+    internal fun profiles(ids: List<String>): Map<String, ChannelProfile> {
+        val valid = ids.filter(YouTubeLinks::isChannelId).distinct()
+        if (!hasKey || valid.isEmpty()) return emptyMap()
+        return valid.chunked(50).flatMap { batch ->
+            items(api("channels", "part" to "snippet,statistics", "id" to batch.joinToString(","), "maxResults" to "50"))
+        }.map(::channelProfile).associateBy { it.id }
+    }
+
     private fun channelProfile(item: JSONObject): ChannelProfile {
         val snippet = item.getJSONObject("snippet")
         val stats = item.optJSONObject("statistics")
@@ -1193,8 +1201,7 @@ class Catalog(private val key: String) {
         }
         val ranked = matches.entries.sortedByDescending { it.value.size }.take(20)
         if (ranked.isEmpty()) return Page(emptyList(), data.optString("nextPageToken").ifBlank { null })
-        val profiles = items(api("channels", "part" to "snippet,statistics", "id" to ranked.joinToString(",") { it.key },
-            "maxResults" to "50")).map(::channelProfile).associateBy { it.id }
+        val profiles = profiles(ranked.map { it.key })
         val leads = ranked.mapNotNull { (id, titles) ->
             val profile = profiles[id] ?: return@mapNotNull null
             val example = titles.first().take(70)

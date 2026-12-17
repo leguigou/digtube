@@ -30,12 +30,14 @@ internal class LocalPlaylists(private val read: () -> String?, private val write
 
     fun get(id: String): LocalPlaylist? = all().firstOrNull { it.id == id }
 
-    fun create(name: String, firstVideo: Video? = null): LocalPlaylist? {
+    fun create(name: String, firstVideo: Video? = null): LocalPlaylist? = createWithVideos(name, listOfNotNull(firstVideo))
+
+    fun createWithVideos(name: String, videos: List<Video>): LocalPlaylist? {
         val lists = all()
         val title = name.trim()
         if (title.isBlank() || lists.any { it.name.equals(title, ignoreCase = true) }) return null
         val playlist = LocalPlaylist(UUID.randomUUID().toString(), title,
-            listOfNotNull(firstVideo?.takeIf { YouTubeLinks.isVideoId(it.id) }))
+            videos.filter { YouTubeLinks.isVideoId(it.id) }.distinctBy(Video::id))
         save(lists + playlist)
         return playlist
     }

@@ -8,7 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 internal enum class Glyph {
-    HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
+    EDIT, HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
     COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, AUTO_ON, AUTO_OFF, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE, WATCH_LATER
 }
@@ -43,6 +43,10 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
             paint.style = Paint.Style.STROKE
         }
         when (glyph) {
+            Glyph.EDIT -> {
+                path(4f, 16f, 16.5f, 3.5f, 20.5f, 7.5f, 8f, 20f, 3f, 21f, 4f, 16f)
+                canvas.drawLine(14f, 6f, 18f, 10f, paint)
+            }
             Glyph.HOME -> path(3f, 10.5f, 12f, 3f, 21f, 10.5f, 19.5f, 10.5f,
                 19.5f, 20.5f, 14.5f, 20.5f, 14.5f, 14f, 9.5f, 14f, 9.5f, 20.5f, 4.5f, 20.5f, 4.5f, 10.5f, 3f, 10.5f)
             Glyph.SHORTS -> {

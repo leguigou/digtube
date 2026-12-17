@@ -132,6 +132,13 @@ internal object Extraction {
     }
 
     /** Vidéos liées (colonne « À suivre » de YouTube), sans résoudre les flux de lecture. */
+    fun searchVideos(query: String): List<Video> {
+        init()
+        val extractor = ServiceList.YouTube.getSearchExtractor(query)
+        extractor.fetchPage()
+        return videos(extractor.initialPage.items)
+    }
+
     fun related(id: String): List<Video> {
         init()
         val extractor = ServiceList.YouTube.getStreamExtractor(watchUrl(id))

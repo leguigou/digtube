@@ -131,7 +131,8 @@ class MainActivity : Activity() {
     }
     private var channelGroupId = ""
     private lateinit var channelPage: ChannelPage
-    private val aiPanel by lazy { AiPanel(this) }
+    private val assistant = lazy { AiPanel(this) }
+    private val aiPanel by assistant
     private val downloads by lazy { Downloads(this) }
     private var channelBack = Screen.CHANNELS
     private var channelBackY = 0
@@ -294,7 +295,8 @@ class MainActivity : Activity() {
     /** Affiche (pause) ou cache (lecture) la barre image par image du lecteur direct. */
     private var showFrameTools: (Boolean) -> Unit = {}
     /** Images déjà parcourues pendant le glissement en cours (lecteur direct). */
-    private var framesStepped = 0
+    private var frameOriginX = 0f
+    private var frameGestureStart = 0.0
     private var directControls: DirectControls? = null
     private var shortInfo: ((org.schabi.newpipe.extractor.stream.StreamInfo) -> Unit)? = null
     /** Vidéo pour laquelle le flux direct a échoué : on la relit avec le lecteur YouTube intégré. */
@@ -2601,7 +2603,7 @@ class MainActivity : Activity() {
         return wrap
     }
 
-    private fun followedChannels(): List<Channel> =
+    internal fun followedChannels(): List<Channel> =
         (library.channels() + account.profile?.subscriptions?.items.orEmpty())
             .filter { YouTubeLinks.isChannelId(it.id) }.distinctBy(Channel::id)
 
@@ -3089,6 +3091,22 @@ class MainActivity : Activity() {
         }
     }
 
+    internal fun saveDiscovery(videos: List<Video>) {
+        editLocalPlaylistName { name ->
+            localPlaylists.createWithVideos(name, videos)?.let {
+                notice("Playlist créée · ${it.videos.size} éléments")
+                true
+            } ?: false
+        }
+    }
+
+    internal fun watchDiscovery(video: Video, results: List<Video>) {
+        if (video.explicitShort) {
+            val shorts = results.filter { it.explicitShort }
+            openShorts(shorts, shorts.indexOfFirst { it.id == video.id }.coerceAtLeast(0))
+        } else watch(video, screen)
+    }
+
     private fun editLocalPlaylistName(previous: String = "", submit: (String) -> Boolean) {
         editCollectionName(Glyph.LIST, if (previous.isBlank()) "Nouvelle playlist" else "Renommer la playlist",
             "Nom de la playlist", if (previous.isBlank()) "Créer" else "Enregistrer", previous, submit)
@@ -3258,12 +3276,24 @@ class MainActivity : Activity() {
         ring.elevation = dp(3).toFloat()
         header.addView(ring, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.START or Gravity.BOTTOM).apply { marginStart = dp(16) })
 
-        header.addView(button("Personnaliser", false, Glyph.CAMERA) { editProfilePictures() }.apply {
+        header.addView(FrameLayout(this).apply {
             isEnabled = !account.loading || main != null
-        }, FrameLayout.LayoutParams(-2, dp(48), Gravity.END or Gravity.BOTTOM).apply {
-            marginStart = dp(100)
-            marginEnd = dp(14)
-            bottomMargin = dp(1)
+            contentDescription = "Modifier mon profil local"
+            tooltipText = contentDescription
+            isFocusable = true
+            addView(FrameLayout(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(surface)
+                    setStroke(dp(2), card)
+                }
+                elevation = dp(2).toFloat()
+                addView(icon(Glyph.EDIT, textColor), FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            }, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
+            setOnClickListener { editProfilePictures() }
+        }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.BOTTOM).apply {
+            marginEnd = dp(12)
+            bottomMargin = dp(12)
         })
 
         val name = when {
@@ -3522,7 +3552,8 @@ class MainActivity : Activity() {
                 seekGesture = playerGesture && playerPaused && x >= dp(24) &&
                     x <= web.width - dp(24) && y < web.height - dp(timelineClearance)
                 playerDrag = null
-                framesStepped = 0
+                frameOriginX = touchX
+                frameGestureStart = active?.position ?: 0.0
             }
             MotionEvent.ACTION_MOVE -> if (playerGesture) {
                 val dx = abs(event.rawX - touchX)
@@ -3540,14 +3571,13 @@ class MainActivity : Activity() {
                         cancel.recycle()
                     }
                 }
-                // Lecteur direct : chaque cran de 40 dp = une seule image, avec un petit retour haptique
-                // (vers la gauche : avancer, vers la droite : reculer).
+                // Repartir du dernier cran franchi pour inverser le sens sans repasser par le point de départ.
                 val stepper = direct
                 if (playerDrag == PlayerDrag.SEEK && stepper != null) {
-                    val target = ((touchX - event.rawX) / dp(40)).toInt()
-                    if (target != framesStepped) {
-                        stepper.step(target - framesStepped)
-                        framesStepped = target
+                    val delta = frameOriginX - event.rawX
+                    if (abs(delta) >= dp(32)) {
+                        stepper.step(if (delta > 0) 1 else -1)
+                        frameOriginX = event.rawX
                         web.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                     }
                 }
@@ -3569,8 +3599,8 @@ class MainActivity : Activity() {
                 when (drag) {
                     PlayerDrag.SEEK -> {
                         if (direct != null) {
-                            // Un cran unique est une commande précise, même si le décodage est encore en cours.
-                            if (abs(framesStepped) != 1) direct?.endFrameGesture()
+                            // Un glissement rapide doit au moins pouvoir afficher sa première image.
+                            direct?.let { it.endFrameGesture(keepFirst = it.position == frameGestureStart) }
                             return true
                         }
                         val dx = event.rawX - touchX
@@ -4963,7 +4993,7 @@ class MainActivity : Activity() {
         // Avatar avec la pastille « + » dessous tant que la chaîne n’est pas suivie (comme TikTok).
         val channelHolder = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
         channelHolder.addView(channelSlot, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        rail.addView(channelHolder, LinearLayout.LayoutParams(dp(48), dp(68)).apply { topMargin = dp(18) })
+        rail.addView(channelHolder, LinearLayout.LayoutParams(dp(48), dp(66)).apply { topMargin = dp(18) })
         val info = column().apply { setPadding(dp(16), dp(4), dp(8), dp(8)) }
         val creator = row()
         val handle = label("", 16, white, true).apply {
@@ -5034,7 +5064,7 @@ class MainActivity : Activity() {
             for (i in channelHolder.childCount - 1 downTo 0) {
                 if (channelHolder.getChildAt(i) !== channelSlot) channelHolder.removeViewAt(i)
             }
-            followBadge(id, current.channel, glyphSize = 18) { paintChannel() }?.let { badge ->
+            followBadge(id, current.channel, glyphSize = 16) { paintChannel() }?.let { badge ->
                 channelHolder.addView(badge, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             }
             val followed = library.isFollowed(id)
@@ -5126,6 +5156,7 @@ class MainActivity : Activity() {
                         add(Triple(Glyph.CHEVRON, "Avancer de 0,25 s") { seekPausedVideo(.25) })
                     }
                 }
+                if (library.ai.enabled) add(Triple(Glyph.SPARK, "Explorer avec l’IA") { aiPanel.explore(current) })
                 add(Triple(Glyph.DOWNLOAD, "Télécharger le Short") { downloads.open(current) })
                 add(Triple(Glyph.CAMERA, "Enregistrer une capture") { captureShort(surface, current) })
                 if (shortIndex > 0) add(Triple(Glyph.BACK, "Short précédent") { moveShort(-1) })
@@ -5745,6 +5776,7 @@ class MainActivity : Activity() {
             box.addView(holder)
             val less = label("Réduire", 16, textColor, true).apply { setPadding(0, dp(10), 0, 0); visibility = View.GONE }
             box.addView(less)
+            if (library.ai.ready) aiPanel.descriptionTools(box, text.toString(), about?.chapters.orEmpty())
             fun expand(open: Boolean) {
                 body.maxLines = if (open) Int.MAX_VALUE else 6
                 more.visibility = if (open) View.GONE else View.VISIBLE
@@ -6942,9 +6974,10 @@ class MainActivity : Activity() {
         pair(save, tryModel)
         box.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         box.addView(result)
-        box.addView(label("À chaque recherche, DigTube transmet ta demande au fournisseur choisi, avec l’image que tu joins. " +
+        box.addView(label("DigTube transmet ta demande, les cinq dernières questions de cette discussion et l’image jointe au fournisseur choisi. " +
+            "Les requêtes générées sont recherchées sur YouTube. Le fournisseur reçoit les métadonnées publiques des résultats pour les classer. " +
             "Les J’aime, les « Pas pour moi » et les abonnements sont transmis si tu actives le partage des goûts. " +
-            "Les vidéos regardées dépendent du réglage de l’historique. La clé de connexion n’est jamais exportée. " +
+            "Le partage des visionnages et de leur fréquence dépend du réglage d’historique. La clé de connexion n’est jamais exportée. " +
             "Les adresses http:// permettent de joindre un serveur local.", 12, muted).apply { setPadding(dp(4), dp(10), dp(4), 0) })
     }
 
@@ -8543,7 +8576,7 @@ class MainActivity : Activity() {
         fun bind(info: Video) {
             video = info
             removeAllViews()
-            val badge = followBadge(info.channelId, info.channel, glyphSize = 22, shortTile = true)
+            val badge = followBadge(info.channelId, info.channel, glyphSize = 18, shortTile = true)
             title.text = info.label
             addView(title, LayoutParams(-1, -2, Gravity.BOTTOM).apply {
                 val bottom = if (badge != null) 38 else if (info.views != null) 30 else 11
@@ -8664,7 +8697,9 @@ class MainActivity : Activity() {
                 Triple(Glyph.SHARE, "Partager") { share(video) },
                 Triple(Glyph.DOWNLOAD, "Télécharger") { downloads.open(video) },
                 Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { openExternal(videoUri(video)) }
-            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PIP, "Picture-in-picture") {
+            ) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.SPARK, "Explorer avec l’IA") {
+                aiPanel.explore(video)
+            }.takeIf { library.ai.enabled }) + listOfNotNull(Triple<Glyph, String, () -> Unit>(Glyph.PIP, "Picture-in-picture") {
                 watch(video, screen)
                 pipWhenPlaying = true
             }.takeIf {
@@ -9108,7 +9143,7 @@ class MainActivity : Activity() {
         fun refresh(channelId: String) {
             if (channelId != idChannel) return
             if (childCount > 1) removeViewAt(1)
-            followBadge(channelId, name, glyphSize = 18, feedAvatar = true)?.let {
+            followBadge(channelId, name, glyphSize = 14, feedAvatar = true)?.let {
                 addView(it, LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
             }
         }
@@ -9123,11 +9158,23 @@ class MainActivity : Activity() {
         if (!YouTubeLinks.isChannelId(channelId) || library.isFollowed(channelId)) return null
         val badge = FrameLayout(this).apply {
             tag = "follow-badge:$channelId"
+            val circle = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (shortTile) Color.TRANSPARENT else heart)
+                setStroke(dp(2), if (feedAvatar) card else Color.WHITE)
+            }
+            val diameter = dp(when {
+                shortTile -> 25
+                feedAvatar -> 20
+                else -> 22
+            })
+            addView(View(context).apply { background = circle },
+                FrameLayout.LayoutParams(diameter, diameter, Gravity.CENTER))
             isFocusable = true
             contentDescription = "Suivre ${name.ifBlank { "la chaîne" }}"
         }
         val glyph = ImageView(this).apply {
-            setImageDrawable(GlyphDrawable(Glyph.PLUS, if (feedAvatar && !night) textColor else Color.WHITE, dp(glyphSize)))
+            setImageDrawable(GlyphDrawable(Glyph.PLUS, Color.WHITE, dp(glyphSize)))
         }
         badge.addView(glyph, FrameLayout.LayoutParams(dp(glyphSize), dp(glyphSize), Gravity.CENTER))
         badge.setOnClickListener {
@@ -9146,7 +9193,7 @@ class MainActivity : Activity() {
                     t < .6f -> {
                         if (!swapped) {
                             swapped = true
-                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, if (feedAvatar && !night) textColor else Color.WHITE, dp(glyphSize)))
+                            glyph.setImageDrawable(GlyphDrawable(Glyph.CHECK, Color.WHITE, dp(glyphSize)))
                         }
                         val k = (t - .3f) / .3f
                         badge.rotation = 90f * (1f - k); badge.scaleX = 1.35f - .35f * k; badge.scaleY = badge.scaleX
@@ -10057,6 +10104,7 @@ class MainActivity : Activity() {
         leavePlayer()
         shortPreload?.close()
         studio.close()
+        if (assistant.isInitialized()) aiPanel.close()
         account.close()
         updatePanel.close()
         worker.shutdownNow()
