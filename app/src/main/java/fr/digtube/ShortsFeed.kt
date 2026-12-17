@@ -57,6 +57,25 @@ internal class ShortsFeed(private val key: String, channels: List<Channel>, topi
 internal fun markShorts(videos: List<Video>, shortIds: Set<String>): List<Video> =
     videos.map { if (!it.explicitShort && it.id in shortIds) it.copy(explicitShort = true) else it }
 
+// Les cartes publiques mélangent parfois le compteur et la date sur la même ligne.
+private val shortViews = Regex(
+    """(?:^|[·•])\s*(\d+(?: \d{3})*(?:[.,]\d+)?)\s*(k|m|md|b|mille|millions?|milliards?)?\s*(?:vues?|views?)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun shortViewCount(value: String): Long? {
+    val match = shortViews.find(value.replace('\u00a0', ' ').replace('\u202f', ' ')) ?: return null
+    val scale = when (match.groupValues[2].lowercase()) {
+        "k", "mille" -> 3
+        "m", "million", "millions" -> 6
+        "md", "b", "milliard", "milliards" -> 9
+        else -> 0
+    }
+    val raw = match.groupValues[1].replace(" ", "")
+    val number = if (scale == 0) raw.replace(",", "") else raw.replace(',', '.')
+    return number.toBigDecimalOrNull()?.movePointRight(scale)?.stripTrailingZeros()?.toPlainString()?.toLongOrNull()
+}
+
 /** Lit uniquement les cartes que la page publique présente comme des Shorts. */
 internal fun parseShortCards(data: JSONObject, channel: Channel?): List<Video> {
     val found = LinkedHashMap<String, Video>()
@@ -72,7 +91,8 @@ internal fun parseShortCards(data: JSONObject, channel: Channel?): List<Video> {
         val id = if (modern) endpoint?.optString("videoId").orEmpty() else card.optString("videoId")
         if (!YouTubeLinks.isVideoId(id)) return
         val metadata = card.optJSONObject("belowThumbnailMetadata")
-        val title = if (modern) text(card.optJSONObject("overlayMetadata")?.optJSONObject("primaryText"))
+        val overlay = card.optJSONObject("overlayMetadata")
+        val title = if (modern) text(overlay?.optJSONObject("primaryText"))
             .ifBlank { text(metadata?.optJSONObject("primaryText")) }
             else text(card.optJSONObject("headline"))
         val authorId = metadata?.optJSONObject("avatar")?.optJSONObject("avatarViewModel")?.optJSONObject("endpoint")
@@ -82,8 +102,18 @@ internal fun parseShortCards(data: JSONObject, channel: Channel?): List<Video> {
             ?: card.optJSONObject("thumbnailViewModel")?.optJSONObject("thumbnailViewModel")?.optJSONObject("image")
         val sources = thumbnail?.optJSONArray("sources") ?: thumbnail?.optJSONArray("thumbnails")
         val url = sources?.optJSONObject(sources.length() - 1)?.optString("url").orEmpty()
-        found.putIfAbsent(id, Video(id, title, channel?.name.orEmpty(), channel?.id ?: authorId.orEmpty(),
-            thumbnail = if (url.startsWith("//")) "https:$url" else url, explicitShort = true))
+        val views = sequence {
+            yield(text(card.optJSONObject("viewCountText")))
+            for (section in listOf(overlay, metadata)) {
+                yield(text(section?.optJSONObject("secondaryText")))
+                val parts = section?.optJSONObject("secondRow")?.optJSONArray("metadataParts") ?: continue
+                for (i in 0 until parts.length()) yield(text(parts.optJSONObject(i)?.optJSONObject("text")))
+            }
+        }.firstNotNullOfOrNull(::shortViewCount)
+        val previous = found[id]
+        found[id] = previous?.copy(views = previous.views ?: views)
+            ?: Video(id, title, channel?.name.orEmpty(), channel?.id ?: authorId.orEmpty(),
+            thumbnail = if (url.startsWith("//")) "https:$url" else url, explicitShort = true, views = views)
     }
     fun walk(node: Any?) {
         when (node) {

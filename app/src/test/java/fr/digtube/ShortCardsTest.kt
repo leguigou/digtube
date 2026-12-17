@@ -24,6 +24,10 @@ class ShortCardsTest {
                 "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "abcdefghijk"}}},
                 "belowThumbnailMetadata": {
                   "primaryText": {"content": "Poterie"},
+                  "secondRow": {"metadataParts": [
+                    {"text": {"content": "Artisan"}},
+                    {"text": {"content": "7,8 k vues · il y a 17 h"}}
+                  ]},
                   "avatar": {"avatarViewModel": {"endpoint": {"innertubeCommand": {
                     "browseEndpoint": {"browseId": "$author"}
                   }}}}
@@ -34,5 +38,22 @@ class ShortCardsTest {
         val result = parseShortCards(data, null).single()
         assertEquals("Poterie", result.title)
         assertEquals(author, result.channelId)
+        assertEquals(7800L, result.views)
+    }
+
+    @Test fun viewCountsSurviveDuplicateCardsAndIgnoreDatesAndTitles() {
+        val data = JSONObject("""
+            {"cards":[
+              {"reelItemRenderer":{"videoId":"abcdefghijk","headline":{"simpleText":"1 million de vues"}}},
+              {"reelItemRenderer":{"videoId":"abcdefghijk","viewCountText":{"runs":[{"text":"12 345 vues"}]}}},
+              {"shortsLockupViewModel":{
+                "onTap":{"innertubeCommand":{"reelWatchEndpoint":{"videoId":"lmnopqrstuv"}}},
+                "overlayMetadata":{"secondaryText":{"content":"1.2M views"}}
+              }},
+              {"reelItemRenderer":{"videoId":"wxyzabcdefg","headline":{"simpleText":"123 vues"},
+                "viewCountText":{"simpleText":"il y a 5 heures"}}}
+            ]}
+        """)
+        assertEquals(listOf(12345L, 1200000L, null), parseShortCards(data, null).map { it.views })
     }
 }

@@ -774,12 +774,13 @@ class Library(context: Context) {
 
     // Le titre et la chaîne sont gardés pour l’historique, l’export et les recommandations locales.
     private fun encode(video: Video) = JSONObject().put("id", video.id)
-        .put("channelId", video.channelId).put("short", video.explicitShort)
+        .put("channelId", video.channelId).put("short", video.explicitShort).put("views", video.views)
         .put("title", video.title).put("channel", video.channel).put("thumbnail", video.thumbnail)
 
     private fun decode(json: JSONObject) = Video(json.getString("id"), title = json.optString("title"),
         channel = json.optString("channel"), channelId = json.optString("channelId"),
-        thumbnail = json.optString("thumbnail"), explicitShort = json.optBoolean("short"))
+        thumbnail = json.optString("thumbnail"), explicitShort = json.optBoolean("short"),
+        views = json.optLong("views", -1L).takeIf { it >= 0 })
 
     private fun encodeChannel(channel: LikedChannel) = JSONObject().put("id", channel.id).put("name", channel.name)
         .put("avatar", channel.avatar).put("at", channel.at)

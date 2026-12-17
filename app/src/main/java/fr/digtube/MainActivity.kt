@@ -8576,13 +8576,14 @@ class MainActivity : Activity() {
         fun bind(info: Video) {
             video = info
             removeAllViews()
+            val views = info.views ?: knownVideos.get(info.id)?.views
             val badge = followBadge(info.channelId, info.channel, glyphSize = 18, shortTile = true)
             title.text = info.label
             addView(title, LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-                val bottom = if (badge != null) 38 else if (info.views != null) 30 else 11
+                val bottom = if (badge != null) 38 else if (views != null) 30 else 11
                 setMargins(dp(10), 0, dp(10), dp(bottom))
             })
-            info.views?.let { count ->
+            views?.let { count ->
                 addView(label(viewsLabel(count), 13, Color.WHITE, true).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
