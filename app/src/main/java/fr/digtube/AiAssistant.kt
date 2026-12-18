@@ -83,6 +83,20 @@ internal class AiClient(private val config: AiConfig) {
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", content))
+        return complete(messages, maxTokens, jsonObject)
+    }
+
+    /**
+     * Discussion : [turns] alterne les messages de l’utilisateur (« user ») et du modèle (« assistant »), le dernier
+     * étant la nouvelle question. Renvoie le texte de la réponse.
+     */
+    fun converse(system: String, turns: List<Pair<String, String>>, maxTokens: Int = 1400): String {
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+        turns.forEach { (role, text) -> messages.put(JSONObject().put("role", role).put("content", text)) }
+        return complete(messages, maxTokens, jsonObject = false)
+    }
+
+    private fun complete(messages: JSONArray, maxTokens: Int, jsonObject: Boolean): String {
         val body = JSONObject()
             .put("model", config.model.trim())
             .put("temperature", if (jsonObject) 0.25 else 0.6)

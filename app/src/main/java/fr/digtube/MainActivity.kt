@@ -132,7 +132,8 @@ class MainActivity : Activity() {
     private var channelGroupId = ""
     private lateinit var channelPage: ChannelPage
     private val assistant = lazy { AiPanel(this) }
-    private val aiPanel by assistant
+    internal val aiPanel by assistant
+    private val videoChat by lazy { VideoChat(this) }
     private val downloads by lazy { Downloads(this) }
     private var channelBack = Screen.CHANNELS
     private var channelBackY = 0
@@ -4621,6 +4622,10 @@ class MainActivity : Activity() {
             updatePill(view, Glyph.DISLIKE, if (now) "Écartée" else "Pas pour moi", if (now) accent else textColor)
             dislikeNudge(view, now)
             notice(if (now) "Noté : moins de vidéos comme celle-ci." else "Vidéo rétablie.", short = true)
+        })
+        // Questions à l’IA sur la vidéo (seulement si un modèle est configuré dans Réglages → Assistant IA).
+        if (library.ai.ready) actions.addView(pillAction(Glyph.SPARK, "Demander à l’IA") {
+            videoChat.open(current) { seconds -> seekWatch(seconds) }
         })
         actions.addView(pillAction(Glyph.SHARE, "Partager") { share(current) })
         actions.addView(pillAction(Glyph.SAVE, "Enregistrer") { chooseLocalPlaylist(current) })
@@ -9619,7 +9624,7 @@ class MainActivity : Activity() {
     }
 
     /** En-tête des feuilles du bas : titre et bouton fermer (croix dans un cercle) en haut à droite. */
-    private fun sheetHead(title: String, dialog: android.app.Dialog) = row().apply {
+    internal fun sheetHead(title: String, dialog: android.app.Dialog) = row().apply {
         gravity = Gravity.CENTER_VERTICAL
         addView(label(title, 18, textColor, true).apply {
             setPadding(dp(12), dp(5), 0, dp(9))
