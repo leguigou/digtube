@@ -70,3 +70,37 @@ internal object PostComments {
         return comments to next?.let { cursor.copy(token = it) }
     }
 }
+
+/** Pages de posts d’une chaîne (page publique ou suite lue par « browse ») : posts et jeton de la suite. */
+internal object PostPages {
+    private val versionPattern = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
+
+    fun version(page: String): String? = versionPattern.find(page)?.groupValues?.get(1)
+
+    /**
+     * Posts trouvés dans [data] (sans doublon, dans l’ordre) et jeton de la page suivante. Les posts partagés
+     * (« sharedPostRenderer ») contiennent le post d’origine : il est lu comme les autres.
+     */
+    fun read(data: JSONObject): Pair<List<JSONObject>, String?> {
+        val posts = ArrayList<JSONObject>()
+        var token: String? = null
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> node.keys().forEach { key ->
+                    val child = node.opt(key)
+                    when {
+                        key == "backstagePostRenderer" && child is JSONObject -> posts += child
+                        key == "continuationItemRenderer" && child is JSONObject -> {
+                            child.optJSONObject("continuationEndpoint")?.optJSONObject("continuationCommand")
+                                ?.optString("token")?.takeIf { it.isNotBlank() }?.let { token = it }
+                        }
+                        else -> walk(child)
+                    }
+                }
+                is org.json.JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+        walk(data)
+        return posts.distinctBy { it.optString("postId") } to token
+    }
+}

@@ -1237,28 +1237,33 @@ class Catalog(private val key: String) {
     /**
      * Posts de la chaîne lus dans la page publique youtube.com/channel/…/posts.
      * L’API officielle ne les fournit pas : cette lecture peut cesser de fonctionner si YouTube modifie sa page.
-     * Seule la première page de publications est disponible.
+     * Première page de publications ; la suite se lit avec [morePosts] (jeton gardé par [postCursor]).
      */
     fun posts(id: String): List<Post> {
         require(YouTubeLinks.isChannelId(id))
         // Lecture arrêtée dès la fin du bloc de données : le reste de la page (scripts) est inutile.
         val url = "https://www.youtube.com/channel/$id/posts?hl=fr"
-        val data = initialPageData(publicPage(url, limit = 4_000_000, untilInitialData = true))
+        var page = publicPage(url, limit = 4_000_000, untilInitialData = true)
+        val data = initialPageData(page)
             // Par sécurité, si la page a une forme inattendue : lecture complète.
-            ?: initialPageData(publicPage(url, limit = 4_000_000))
+            ?: initialPageData(publicPage(url, limit = 4_000_000).also { page = it })
             ?: error("Les posts de cette chaîne ne sont pas lisibles pour le moment.")
-        val found = mutableListOf<JSONObject>()
-        fun walk(node: Any?) {
-            when (node) {
-                is JSONObject -> node.keys().forEach { key ->
-                    val child = node.opt(key)
-                    if (key == "backstagePostRenderer" && child is JSONObject) found += child else walk(child)
-                }
-                is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
-            }
-        }
-        walk(data)
-        return found.distinctBy { it.optString("postId") }.map(::post)
+        val (found, token) = PostPages.read(data)
+        val version = PostPages.version(page)
+        postCursors.remove(id)
+        if (token != null && version != null) postCursors[id] = PostCursor(version, token)
+        return found.map(::post)
+    }
+
+    /**
+     * Posts suivants de la chaîne (même requête que le défilement sur youtube.com). Rend les posts et le jeton de
+     * la page d’après (null : plus rien).
+     */
+    internal fun morePosts(cursor: PostCursor): Pair<List<Post>, PostCursor?> {
+        val data = JSONObject(publicPage("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            limit = 4_000_000, body = cursor.request()))
+        val (found, token) = PostPages.read(data)
+        return found.map(::post) to token?.takeUnless { it == cursor.token }?.let { cursor.copy(token = it) }
     }
 
     private fun post(item: JSONObject): Post {
@@ -1344,6 +1349,11 @@ class Catalog(private val key: String) {
     }
 
     companion object {
+        /** Jeton de la page suivante des posts, par chaîne (lu avec la première page). */
+        private val postCursors = java.util.concurrent.ConcurrentHashMap<String, PostCursor>()
+
+        internal fun postCursor(channelId: String): PostCursor? = postCursors[channelId]
+
         private val shortTabs = android.util.LruCache<String, Pair<Long, List<Video>>>(128)
         private val oldest = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 

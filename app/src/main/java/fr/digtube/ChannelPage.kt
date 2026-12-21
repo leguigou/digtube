@@ -34,6 +34,11 @@ internal class ChannelPage(private val a: MainActivity) {
     private var live: Pair<List<Video>, List<Video>>? = null
     private var query = ""
     private var posts: List<Post>? = null
+    /** Suite des posts : jeton de la page suivante, lecture en cours, fin atteinte, échec. */
+    private var postsCursor: PostCursor? = null
+    private var postsMoreLoading = false
+    private var postsEnd = false
+    private var postsMoreError: String? = null
     private var forcePostsRefresh = false
     private val openedPosts = HashSet<String>()
 
@@ -66,6 +71,7 @@ internal class ChannelPage(private val a: MainActivity) {
         live = null
         query = ""
         posts = null
+        resetMorePosts()
         forcePostsRefresh = false
         openedPosts.clear()
     }
@@ -81,6 +87,7 @@ internal class ChannelPage(private val a: MainActivity) {
         playlist = null
         live = null
         posts = null
+        resetMorePosts()
         forcePostsRefresh = true
     }
 
@@ -414,6 +421,7 @@ internal class ChannelPage(private val a: MainActivity) {
                     result.onSuccess { found ->
                         if (posts != found) {
                             posts = found
+                            resetMorePosts()
                             if (tab == 5) renderContent()
                         }
                     }.onFailure { failure ->
@@ -431,12 +439,67 @@ internal class ChannelPage(private val a: MainActivity) {
         }
         if (data.isEmpty()) a.empty(box, Glyph.LIST, "Aucun post public sur cette chaîne.")
         data.forEach { postCard(box, it) }
-        if (data.isNotEmpty()) {
-            box.addView(a.label("Les posts plus anciens sont visibles sur YouTube.", 12, a.muted).apply { setPadding(0, a.dp(8), 0, 0) })
-            box.addView(a.button("Voir tous les posts sur YouTube", glyph = Glyph.EXTERNAL) {
-                a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}/posts"))
-            })
+        if (data.isNotEmpty()) morePostsFooter(box)
+    }
+
+    private fun resetMorePosts() {
+        postsCursor = null
+        postsMoreLoading = false
+        postsEnd = false
+        postsMoreError = null
+    }
+
+    /**
+     * Bas de la liste des posts : la page suivante se lit dans l’appli en arrivant en bas de la liste (ou avec
+     * « Charger plus de posts »), comme le défilement sur youtube.com. Le lien vers YouTube ne reste qu’en secours, si la suite n’est pas lisible.
+     */
+    private fun morePostsFooter(box: LinearLayout) {
+        when {
+            postsMoreLoading -> loadingLabel(box, "Chargement des posts suivants…")
+            postsEnd -> box.addView(a.label("Tous les posts publics de la chaîne sont affichés.", 12, a.muted)
+                .apply { setPadding(0, a.dp(8), 0, a.dp(8)) })
+            else -> {
+                postsMoreError?.let { box.addView(a.label(it, 12, a.muted).apply { setPadding(0, a.dp(8), 0, 0) }) }
+                box.addView(a.button(if (postsMoreError == null) "Charger plus de posts" else "Réessayer", glyph = Glyph.HISTORY) { loadMorePosts() })
+                // Comme les vidéos : la suite se charge seule en arrivant en bas (pas après un échec).
+                if (postsMoreError == null) a.setNearBottom { loadMorePosts() }
+                if (postsMoreError != null) box.addView(a.button("Voir les posts sur YouTube", glyph = Glyph.EXTERNAL) {
+                    a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}/posts"))
+                })
+            }
         }
+    }
+
+    private fun loadMorePosts() {
+        if (postsMoreLoading) return
+        val id = channel.id
+        postsMoreLoading = true
+        postsMoreError = null
+        if (tab == 5) renderContent()
+        Thread {
+            val result = runCatching {
+                val catalog = Catalog("")
+                // Posts affichés depuis le cache : le jeton de la suite est relu avec la première page.
+                val cursor = postsCursor ?: Catalog.postCursor(id) ?: catalog.posts(id).let { Catalog.postCursor(id) }
+                cursor?.let(catalog::morePosts) ?: (emptyList<Post>() to null)
+            }
+            a.runOnUiThread {
+                if (a.isDestroyed || id != channel.id) return@runOnUiThread
+                postsMoreLoading = false
+                result.onSuccess { (found, next) ->
+                    val known = posts.orEmpty()
+                    val fresh = found.filter { post -> known.none { it.id == post.id } }
+                    posts = known + fresh
+                    postsCursor = next
+                    postsEnd = next == null || fresh.isEmpty() && found.isNotEmpty()
+                }.onFailure { failure ->
+                    postsMoreError = if ((failure as? GoogleHttpFailure)?.status == 429)
+                        "YouTube limite temporairement la lecture des posts. Réessaie dans un instant."
+                        else "Les posts suivants n’ont pas pu être chargés."
+                }
+                if (tab == 5) renderContent()
+            }
+        }.start()
     }
 
     /** Carte d’un post ; aussi utilisée dans le fil de l’Accueil (avec la chaîne d’origine en paramètre). */
