@@ -1259,7 +1259,7 @@ class Catalog(private val key: String) {
      * Posts suivants de la chaîne (même requête que le défilement sur youtube.com). Rend les posts et le jeton de
      * la page d’après (null : plus rien).
      */
-    fun morePosts(cursor: PostCursor): Pair<List<Post>, PostCursor?> {
+    internal fun morePosts(cursor: PostCursor): Pair<List<Post>, PostCursor?> {
         val data = JSONObject(publicPage("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
             limit = 4_000_000, body = cursor.request()))
         val (found, token) = PostPages.read(data)
@@ -1352,7 +1352,7 @@ class Catalog(private val key: String) {
         /** Jeton de la page suivante des posts, par chaîne (lu avec la première page). */
         private val postCursors = java.util.concurrent.ConcurrentHashMap<String, PostCursor>()
 
-        fun postCursor(channelId: String): PostCursor? = postCursors[channelId]
+        internal fun postCursor(channelId: String): PostCursor? = postCursors[channelId]
 
         private val shortTabs = android.util.LruCache<String, Pair<Long, List<Video>>>(128)
         private val oldest = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
