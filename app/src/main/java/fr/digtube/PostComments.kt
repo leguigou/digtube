@@ -80,24 +80,27 @@ internal object PostPages {
     /**
      * Posts trouvés dans [data] (sans doublon, dans l’ordre) et jeton de la page suivante. Les posts partagés
      * (« sharedPostRenderer ») contiennent le post d’origine : il est lu comme les autres.
+     * La page contient plusieurs jetons de suite (d’autres onglets) : seul celui placé dans la même liste que les
+     * posts donne les posts suivants. Les autres renvoient une réponse vide, prise à tort pour la fin.
      */
     fun read(data: JSONObject): Pair<List<JSONObject>, String?> {
         val posts = ArrayList<JSONObject>()
         var token: String? = null
+        fun tokenOf(item: JSONObject?) = item?.optJSONObject("continuationItemRenderer")?.optJSONObject("continuationEndpoint")
+            ?.optJSONObject("continuationCommand")?.optString("token")?.takeIf { it.isNotBlank() }
         fun walk(node: Any?) {
             when (node) {
                 is JSONObject -> node.keys().forEach { key ->
                     val child = node.opt(key)
-                    when {
-                        key == "backstagePostRenderer" && child is JSONObject -> posts += child
-                        key == "continuationItemRenderer" && child is JSONObject -> {
-                            child.optJSONObject("continuationEndpoint")?.optJSONObject("continuationCommand")
-                                ?.optString("token")?.takeIf { it.isNotBlank() }?.let { token = it }
-                        }
-                        else -> walk(child)
-                    }
+                    if (key == "backstagePostRenderer" && child is JSONObject) posts += child else walk(child)
                 }
-                is org.json.JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+                is org.json.JSONArray -> {
+                    val items = (0 until node.length()).mapNotNull { node.optJSONObject(it) }
+                    if (token == null && items.any { it.has("backstagePostThreadRenderer") || it.has("backstagePostRenderer") }) {
+                        token = items.firstNotNullOfOrNull(::tokenOf)
+                    }
+                    for (i in 0 until node.length()) walk(node.opt(i))
+                }
             }
         }
         walk(data)

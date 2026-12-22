@@ -17,6 +17,15 @@ class PostPagesTest {
         assertEquals("TOKEN1", token)
     }
 
+    @Test fun ignoresContinuationsOfOtherSections() {
+        // Comme sur youtube.com : le jeton des posts d’abord, puis ceux d’autres listes de la page.
+        val page = JSONObject("""{"a":{"contents":[${post("a")},${more("POSTS")}]},
+            "b":{"contents":[${more("OTHER1")}]},"c":{"contents":[${more("OTHER2")}]}}""")
+        assertEquals("POSTS", PostPages.read(page).second)
+        val reversed = JSONObject("""{"b":{"contents":[${more("OTHER1")}]},"a":{"contents":[${post("a")},${more("POSTS")}]}}""")
+        assertEquals("POSTS", PostPages.read(reversed).second)
+    }
+
     @Test fun readsAContinuationAndTheEnd() {
         val next = JSONObject("""{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[${post("c")},${more("TOKEN2")}]}}]}""")
         assertEquals("c" to "TOKEN2", PostPages.read(next).let { it.first.single().optString("postId") to it.second })
