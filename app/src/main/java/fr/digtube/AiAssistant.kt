@@ -96,6 +96,26 @@ internal class AiClient(private val config: AiConfig) {
         return complete(messages, maxTokens, jsonObject = false)
     }
 
+    /**
+     * Un tour de l’assistant à outils : envoie [messages] avec les [tools] proposés et rend le message du modèle
+     * (texte et/ou « tool_calls »), sans l’interpréter.
+     */
+    fun step(messages: JSONArray, tools: JSONArray, maxTokens: Int = 1500): JSONObject {
+        val body = JSONObject()
+            .put("model", config.model.trim())
+            .put("temperature", 0.4)
+            .put("max_tokens", maxTokens)
+            .put("messages", messages)
+        if (tools.length() > 0) body.put("tools", tools)
+        if (directDeepSeek) body.put("thinking", JSONObject().put("type", "disabled"))
+        val json = request("$base/chat/completions", body, 180_000)
+        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: throw AiFailure("Réponse inattendue du fournisseur.")
+        if (choice.optString("finish_reason") == "length") {
+            throw AiOutputFailure("La réponse du modèle a été interrompue avant la fin.")
+        }
+        return choice.optJSONObject("message") ?: throw AiFailure("Réponse inattendue du fournisseur.")
+    }
+
     private fun complete(messages: JSONArray, maxTokens: Int, jsonObject: Boolean): String {
         val body = JSONObject()
             .put("model", config.model.trim())

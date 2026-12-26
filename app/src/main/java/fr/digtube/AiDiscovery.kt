@@ -4,7 +4,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class AiMode(val label: String) {
-    AUTO("Auto"), CHANNELS("Chaînes"), VIDEOS("Vidéos"), SHORTS("Shorts")
+    AUTO("Auto"), CHANNELS("Chaînes"), VIDEOS("Vidéos"), SHORTS("Shorts"),
+    /** Assistant à outils (AiAgent) : lit l’historique, les goûts et YouTube selon la question. */
+    ASSISTANT("Assistant")
 }
 
 internal data class SearchPlan(
@@ -27,7 +29,7 @@ internal data class AiExclusions(
             AiMode.VIDEOS -> !v.explicitShort
             AiMode.CHANNELS -> YouTubeLinks.isChannelId(v.channelId) && v.channel.isNotBlank() &&
                 v.channelId !in known && v.channelId !in previousChannels
-            AiMode.AUTO -> true
+            AiMode.AUTO, AiMode.ASSISTANT -> true
         }
     }
 }
@@ -72,7 +74,7 @@ internal object DiscoveryProtocol {
     fun plan(raw: String, requested: AiMode): SearchPlan {
         val obj = json(raw)
         val mode = if (requested != AiMode.AUTO) requested else
-            AiMode.entries.find { it.name == obj.optString("mode").uppercase() } ?: AiMode.AUTO
+            AiMode.entries.find { it.name == obj.optString("mode").uppercase() && it != AiMode.ASSISTANT } ?: AiMode.AUTO
         val list = obj.optJSONArray("recherches") ?: throw AiOutputFailure("Aucune piste de recherche reçue.")
         val queries = (0 until minOf(list.length(), 12)).mapNotNull { i ->
             val term = (list.opt(i) as? String) ?: list.optJSONObject(i)?.optString("requete") ?: return@mapNotNull null
