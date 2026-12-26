@@ -359,7 +359,8 @@ internal class AiPanel(private val a: MainActivity) {
             listOf(
                 Triple(Glyph.CHANNELS, "Découvrir des créateurs", "Des chaînes peu connues sur le voyage en solo, avec des récits de terrain"),
                 Triple(Glyph.SHORTS, "Apprendre en une minute", "Des Shorts en français qui expliquent une technique en moins d’une minute"),
-                Triple(Glyph.SPARK, "Sortir de mes habitudes", "Surprends-moi avec trois sujets inattendus en français")
+                Triple(Glyph.SPARK, "Sortir de mes habitudes", "Surprends-moi avec trois sujets inattendus en français"),
+                Triple(Glyph.HISTORY, "Analyser mes habitudes", "Qu’est-ce que j’ai le plus regardé ce mois-ci, et quelles chaînes proches pourraient me plaire ?")
             ).forEach { (glyph, title, prompt) ->
                 val item = a.row().apply {
                     background = a.ripple(a.card, 18)
@@ -369,6 +370,7 @@ internal class AiPanel(private val a: MainActivity) {
                         mode = when (glyph) {
                             Glyph.CHANNELS -> AiMode.CHANNELS
                             Glyph.SHORTS -> AiMode.SHORTS
+                            Glyph.HISTORY -> AiMode.ASSISTANT
                             else -> AiMode.AUTO
                         }
                         field?.setText(prompt)
@@ -409,13 +411,17 @@ internal class AiPanel(private val a: MainActivity) {
             if (pending == null) return
         }
         if (result == null) return
-        page.addView(a.label(result.plan.summary, 16, a.textColor, true).apply { setPadding(0, a.dp(10), 0, a.dp(8)) })
+        val assistant = result.plan.mode == AiMode.ASSISTANT
+        page.addView(a.label(result.plan.summary, 16, a.textColor, !assistant).apply {
+            setPadding(0, a.dp(10), 0, a.dp(8))
+            if (assistant) setTextIsSelectable(true)
+        })
         if (result.note.isNotBlank()) page.addView(a.label(result.note, 14, a.muted))
         val hidden = a.library.hiddenChannels().map { it.id }.toSet()
         val hits = result.hits.filterNot { a.library.isDisliked(it.video.id) || it.video.channelId in hidden }
         if (!busy) {
             val actions = a.row().apply { setPadding(0, a.dp(8), 0, a.dp(8)) }
-            actions.addView(a.chip("Autres résultats", false) {
+            if (!assistant) actions.addView(a.chip("Autres résultats", false) {
                 mode = result.plan.mode
                 submit("D’autres résultats avec les mêmes critères, en variant les recherches.")
             })
@@ -434,8 +440,8 @@ internal class AiPanel(private val a: MainActivity) {
             val list = hits.map { it.video }
             hits.forEach { hit -> resultCard(page, hit, list) }
         }
-        if (!busy) {
-            a.sectionHeader(page, "Recherches utilisées", null, null)
+        if (!busy && result.plan.queries.isNotEmpty()) {
+            a.sectionHeader(page, if (assistant) "Étapes de l’assistant" else "Recherches utilisées", null, null)
             result.plan.queries.forEach { query ->
                 page.addView(a.label(query, 14, a.muted).apply { setPadding(0, a.dp(6), 0, a.dp(6)); setTextIsSelectable(true) })
             }
@@ -607,6 +613,14 @@ internal class AiPanel(private val a: MainActivity) {
 
     private fun payload(config: AiConfig, question: String): String {
         val previous = turns.map { it.question }.filter { it.isNotBlank() }
+        if (mode == AiMode.ASSISTANT) return buildString {
+            appendLine("Mode : ASSISTANT")
+            appendLine("Au départ : ta question et le résumé des 4 derniers échanges.")
+            appendLine("Ensuite, seulement si l’assistant en a besoin : recherches YouTube, vidéos et profils de chaînes" +
+                (if (config.history) ", ton historique et tes statistiques" else "") +
+                (if (config.sharePreferences) ", tes chaînes aimées et suivies, tes J’aime et sujets à éviter" else "") + ".")
+            if (question.isNotBlank()) appendLine().append("Question : ").append(question.trim().take(3500))
+        }.trimEnd()
         return "Mode : ${mode.name}\n" + AiRecommendations.context(a.library, config, question, previous)
     }
 
@@ -631,9 +645,13 @@ internal class AiPanel(private val a: MainActivity) {
         busy = true
         pending = null
         error = null
-        step = "Je prépare les recherches…"
+        step = if (requestedMode == AiMode.ASSISTANT) "L’assistant réfléchit…" else "Je prépare les recherches…"
         render()
         scroll?.scrollTo(0, 0)
+        if (requestedMode == AiMode.ASSISTANT) {
+            runAssistant(current, model, key, config, question)
+            return
+        }
         val discovery = AiDiscovery(model, Catalog(key), cache, blocked) { label, plan, hits ->
             a.runOnUiThread {
                 if (ticket != current || a.isDestroyed) return@runOnUiThread
@@ -660,6 +678,70 @@ internal class AiPanel(private val a: MainActivity) {
                     }
                 }.onFailure { failure ->
                     error = (failure as? AiFailure)?.message ?: "Recherche interrompue. Vérifie ta connexion."
+                }
+                render()
+            }
+        }.also { it.start() }
+    }
+
+    /** Mode Assistant : boucle à outils (AiAgent) au lieu du plan de recherches + classement. */
+    private fun runAssistant(current: Int, model: AiClient, key: String, config: AiConfig, question: String) {
+        val library = a.library
+        val youtube = Catalog(key)
+        val data = AgentData(
+            watched = if (config.history) library.watched() else emptyList(),
+            followed = if (config.sharePreferences) a.followedChannels() else emptyList(),
+            loved = if (config.sharePreferences) library.likedChannels() else emptyList(),
+            liked = if (config.sharePreferences) library.liked() else emptyList(),
+            disliked = if (config.sharePreferences) library.disliked().map { it.first } else emptyList(),
+            hidden = (library.hiddenChannels() + library.dismissedChannels()).mapTo(hashSetOf()) { it.id },
+            dislikedIds = library.dislikedIds(),
+            shareHistory = config.history,
+            sharePreferences = config.sharePreferences,
+            now = System.currentTimeMillis(),
+            search = { query, shorts ->
+                val api = youtube.hasKey && !shorts
+                runCatching {
+                    cache.search(query, shorts, api) {
+                        if (YouTubeGuard.blocked) throw AiFailure(YouTubeGuard.MESSAGE)
+                        when {
+                            shorts -> youtube.discoverShorts(query)
+                            api -> youtube.search(query, false, null).items
+                            else -> Extraction.searchVideos(query)
+                        }
+                    }
+                }.onFailure { YouTubeGuard.report(it) }.getOrThrow()
+            },
+            channelVideos = { id -> runCatching { youtube.channelVideos(id, ChannelSort.RECENT, null).items }
+                .onFailure { YouTubeGuard.report(it) }.getOrThrow() },
+            profiles = { ids -> youtube.profiles(ids) }
+        )
+        val previous = turns.takeLast(4)
+        val agent = AiAgent({ messages, tools -> model.step(messages, tools) }, data) { label ->
+            a.runOnUiThread {
+                if (ticket != current || a.isDestroyed) return@runOnUiThread
+                step = label
+                render()
+            }
+        }
+        job = Thread {
+            val outcome = runCatching { agent.run(question, previous) }
+            a.runOnUiThread {
+                if (a.isDestroyed || current != ticket) return@runOnUiThread
+                job = null
+                client = null
+                busy = false
+                pending = null
+                outcome.onSuccess { answer ->
+                    a.remember(answer.hits.map { it.video })
+                    turns = (turns + answer).takeLast(8)
+                    image = null
+                    preview = null
+                    history.save(chatId, turns) { saved ->
+                        if (saved.isFailure) a.runOnUiThread { a.notice("Discussion non enregistrée sur ce téléphone.") }
+                    }
+                }.onFailure { failure ->
+                    error = (failure as? AiFailure)?.message ?: "L’assistant s’est interrompu. Vérifie ta connexion."
                 }
                 render()
             }
