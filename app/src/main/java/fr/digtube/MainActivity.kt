@@ -8197,7 +8197,7 @@ class MainActivity : Activity() {
     private var feedCardsBuilt = 0
 
     /** Son et sous-titres de l’aperçu, en surimpression en haut à droite de la vidéo (pas de ligne en plus). */
-    private fun previewControls(cover: FrameLayout, video: Video) {
+    private fun previewControls(cover: MediaFrame, video: Video) {
         val controls = column().apply {
             visibility = View.GONE
             setPadding(0, dp(6), dp(6), 0)
@@ -8210,7 +8210,20 @@ class MainActivity : Activity() {
         val captions = overlayButton(Glyph.CAPTIONS, "Activer les sous-titres de l’aperçu") {
             feedPreview.toggleCaptions(cover) { notice("Sous-titres indisponibles pour cet aperçu.", short = true) }
         }
+        // Paysage ⇄ portrait : la carte s’allonge en 9:16 (au plus 72 % de l’écran) et la vidéo la remplit.
+        var portrait = false
+        lateinit var shape: FrameLayout
+        fun showShape() {
+            shape.contentDescription = if (portrait) "Afficher l’aperçu en paysage" else "Afficher l’aperçu en portrait"
+            (shape.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (portrait) Glyph.LANDSCAPE else Glyph.PORTRAIT, Color.WHITE))
+        }
+        shape = overlayButton(Glyph.PORTRAIT, "Afficher l’aperçu en portrait") {
+            portrait = !portrait
+            showShape()
+            previewShape(cover, portrait)
+        }
         controls.addView(sound, LinearLayout.LayoutParams(dp(40), dp(40)))
+        controls.addView(shape, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(6) })
         controls.addView(captions, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(6) })
         cover.addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         // Barre de progression rouge dessinée à la main dans le bas de la vidéo (pas de SeekBar :
@@ -8285,6 +8298,47 @@ class MainActivity : Activity() {
                 (captions.getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(Glyph.CAPTIONS, if (state.captions) accent else Color.WHITE))
             }
         }
+    }
+
+    /**
+     * Passe la carte d’aperçu en portrait (9:16, au plus 72 % de l’écran) ou la ramène à son format, en animant
+     * sa hauteur. Le fil défile pour que la carte reste entière à l’écran : sinon l’aperçu, à moitié caché,
+     * passerait à la vidéo suivante.
+     */
+    private val previewShapes = java.util.WeakHashMap<View, android.animation.Animator>()
+
+    private fun previewShape(cover: MediaFrame, portrait: Boolean) {
+        val width = cover.width.takeIf { it > 0 } ?: return
+        val from = cover.height
+        val to = if (portrait) minOf(width * 16 / 9, (resources.displayMetrics.heightPixels * .72f).roundToInt())
+            else cover.naturalHeight(width)
+        val scroll = generateSequence(cover.parent) { it.parent }.firstOrNull { it is ScrollView } as? ScrollView
+        previewShapes[cover]?.cancel()
+        val animator = android.animation.ValueAnimator.ofInt(from, to).apply {
+            duration = if (LikeEffect.animate()) 240 else 1
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener {
+                val height = it.animatedValue as Int
+                cover.fixedHeight = height
+                if (portrait && scroll != null) {
+                    val place = android.graphics.Rect()
+                    scroll.offsetDescendantRectToMyCoords(cover, place)
+                    // Bas de la carte au-dessus de la barre de navigation flottante, sans cacher son haut.
+                    val bottom = place.top + height + dp(110) - scroll.height
+                    val top = maxOf(place.top - dp(72), scroll.scrollY)
+                    val y = maxOf(scroll.scrollY, bottom).coerceAtMost(top)
+                    if (y != scroll.scrollY) scroll.scrollTo(0, y)
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (previewShapes[cover] === animation) previewShapes.remove(cover)
+                    if (!portrait) cover.fixedHeight = null
+                }
+            })
+        }
+        previewShapes[cover] = animator
+        animator.start()
     }
 
     /** Vignette à gauche, texte à droite : liste compacte des vidéos d’une chaîne, de l’historique, etc. */
@@ -9510,9 +9564,14 @@ class MainActivity : Activity() {
 
     internal inner class MediaFrame(private val ratio: Float, private val minHeight: Int = 0,
                                    private val maxHeight: Int = Int.MAX_VALUE) : FrameLayout(this) {
+        /** Hauteur imposée (aperçu passé en portrait, ou en cours d’animation) ; null : hauteur selon [ratio]. */
+        var fixedHeight: Int? = null
+            set(value) { if (field != value) { field = value; requestLayout() } }
+        /** Hauteur au format d’origine pour une largeur donnée. */
+        fun naturalHeight(width: Int) = (width / ratio).roundToInt().coerceIn(minHeight, maxHeight)
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
-            val desired = (width / ratio).roundToInt().coerceIn(minHeight, maxHeight)
+            val desired = fixedHeight ?: naturalHeight(width)
             val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY)
                 MeasureSpec.getSize(heightMeasureSpec) else resolveSize(desired, heightMeasureSpec)
             super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),

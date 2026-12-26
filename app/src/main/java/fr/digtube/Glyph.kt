@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable
 internal enum class Glyph {
     EDIT, HOME, SHORTS, CHANNELS, LIBRARY, SEARCH, SETTINGS, BACK, MORE, HEART, HEART_FILLED, SHARE,
     PLUS, CHECK, LINK, EXTERNAL, HISTORY, DOWNLOAD, UPLOAD, SPARK, STUDIO, CLOSE, PLAY, CHEVRON, LIVE, LIST, TRASH, REFRESH, LOGOUT, DISLIKE, SEND, IMAGE,
-    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, AUTO_ON, AUTO_OFF, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, CHEVRON_LEFT, SAVE, WATCH_LATER
+    COMMENT, SOUND, MUTED, CAPTIONS, PIP, CAMERA, PAUSE, AUTO_ON, AUTO_OFF, SKIP_BACK, SKIP_NEXT, FORWARD, FULLSCREEN, FULLSCREEN_EXIT, SPEED, PORTRAIT, LANDSCAPE, CHEVRON_LEFT, SAVE, WATCH_LATER
 }
 
 internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, private val size: Int = -1,
@@ -226,6 +226,12 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
                 path(6.5f, 7f, 6.5f, 2.5f, 11f, 2.5f); path(13f, 2.5f, 17.5f, 2.5f, 17.5f, 7f)
                 path(17.5f, 17f, 17.5f, 21.5f, 13f, 21.5f); path(11f, 21.5f, 6.5f, 21.5f, 6.5f, 17f)
                 path(10.2f, 8.8f, 15f, 12f, 10.2f, 15.2f, fill = true)
+            }
+            Glyph.LANDSCAPE -> {
+                // Même dessin que PORTRAIT, couché : cadre large et bas.
+                path(7f, 6.5f, 2.5f, 6.5f, 2.5f, 11f); path(17f, 6.5f, 21.5f, 6.5f, 21.5f, 11f)
+                path(21.5f, 13f, 21.5f, 17.5f, 17f, 17.5f); path(7f, 17.5f, 2.5f, 17.5f, 2.5f, 13f)
+                path(10.2f, 9f, 14.8f, 12f, 10.2f, 15f, fill = true)
             }
             Glyph.SAVE -> {
                 // Disquette : coin coupé en haut à droite, volet en haut, étiquette en bas.
