@@ -98,10 +98,15 @@ internal class ImageStore(context: Context) {
         val bitmap = read(kind, url, edge)?.also { Diagnostics.count("imageDisk") } ?: run {
             Diagnostics.count("imageMiss")
             val bytes = fetch() ?: return null
-            val diskEdge = if (kind == ImageKind.AVATARS) 128 else maxOf(edge, 1280)
+            val diskEdge = when (kind) {
+                ImageKind.AVATARS -> 128
+                // Fichier d’origine gardé tel quel : décoder directement à la taille demandée.
+                ImageKind.MEDIA -> edge
+                else -> maxOf(edge, 1280)
+            }
             val decoded = decode(kind, bytes, diskEdge) ?: return null
             // Seules les miniatures sont réduites sur disque. Originaux des posts et planches conservés.
-            val stored = if (diskEdge < MAX_SIDE && bytes.size > 24 * 1024) {
+            val stored = if (kind != ImageKind.MEDIA && diskEdge < MAX_SIDE && bytes.size > 24 * 1024) {
                 val buffer = java.io.ByteArrayOutputStream()
                 if (decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 88, buffer) && buffer.size() < bytes.size)
                     buffer.toByteArray() else bytes
@@ -122,11 +127,12 @@ internal class ImageStore(context: Context) {
         return fit(image, edge)
     }
 
+    /** Libère [image] tout de suite quand une version réduite la remplace. */
     private fun fit(image: Bitmap, edge: Int): Bitmap {
         val longest = maxOf(image.width, image.height)
         if (longest <= edge) return image
         return Bitmap.createScaledBitmap(image, maxOf(1, image.width * edge / longest),
-            maxOf(1, image.height * edge / longest), true)
+            maxOf(1, image.height * edge / longest), true).also { if (it !== image) image.recycle() }
     }
 
     /**

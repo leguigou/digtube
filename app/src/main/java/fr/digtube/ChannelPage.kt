@@ -661,6 +661,12 @@ internal class ChannelPage(private val a: MainActivity) {
                 return handled
             }
 
+            // Charge l’image suivante et libère celles qui sont déjà loin.
+            override fun onScrollChanged(x: Int, y: Int, oldX: Int, oldY: Int) {
+                super.onScrollChanged(x, y, oldX, oldY)
+                a.trimImages()
+            }
+
             // L’élan libre ferait défiler plusieurs images : l’arrêt sur image est géré au lâcher.
             override fun fling(velocityX: Int) {
                 if (pageWidth == 0) super.fling(velocityX)
@@ -687,9 +693,7 @@ internal class ChannelPage(private val a: MainActivity) {
                         contentDescription = "Image ${index + 1} sur ${images.size}"
                         if (!fullscreen) setOnClickListener { viewer(images, index) }
                     }
-                    frame.addView(a.image(url).apply {
-                        if (fullscreen) scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                    }, FrameLayout.LayoutParams(-1, -1))
+                    frame.addView(a.postImage(url, fullscreen), FrameLayout.LayoutParams(-1, -1))
                     // Plein écran : le numéro et « Enregistrer » sont fixes au-dessus des images (voir viewer).
                     if (images.size > 1 && !fullscreen) {
                         frame.addView(a.label("${index + 1}/${images.size}", 13, Color.WHITE, true).apply {

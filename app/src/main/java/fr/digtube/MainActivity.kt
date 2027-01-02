@@ -3683,7 +3683,7 @@ class MainActivity : Activity() {
             if (enabled) diagnosticMonitor.start()
             refresh()
         })
-        box.addView(label("Active le mode, utilise DigTube puis reviens ici pour exporter le rapport. Les mesures restent sur ton téléphone. Le fichier contient des statistiques anonymes et les versions d’Android et de DigTube.", 14, muted)
+        box.addView(label("Active le mode, utilise DigTube puis reviens ici pour exporter le rapport. Les mesures restent sur ton téléphone et repartent de zéro à chaque mise à jour. Le fichier contient des statistiques anonymes et les versions d’Android et de DigTube.", 14, muted)
             .apply { setPadding(0, dp(4), 0, dp(14)) })
         box.addView(panel)
         refresh()
@@ -8887,7 +8887,8 @@ class MainActivity : Activity() {
     else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
     // Le rappel éventuel appartient à la vue. Il peut référencer la carte qui la contient.
-    private class FeedThumbnail(context: android.content.Context) : ImageView(context) {
+    // [carousel] : image d’un carrousel de post, avec sa propre définition et une fenêtre horizontale plus étroite.
+    private class FeedThumbnail(context: android.content.Context, val carousel: Boolean = false, val edge: Int = 0) : ImageView(context) {
         var deferred: (() -> Unit)? = null
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
@@ -8914,15 +8915,36 @@ class MainActivity : Activity() {
             loadImage(url, image, kind, onBitmap, fallback)
         }
         if (screen == Screen.HOME || screen == Screen.SHORTS || screen == Screen.HISTORY) {
-            imageWindow[image] = url to kind
-            image.deferred = ::request
-            image.post {
-                if (image.isAttachedToWindow) {
-                    if (image.height > 0) updateImageWindow(image, url to kind, IntArray(2))
-                    else trimImages()
-                }
-            }
+            deferImage(image, url, kind, ::request)
         } else request()
+        return image
+    }
+
+    /** Charge l’image seulement quand elle approche de l’écran ; [updateImageWindow] la libère ensuite. */
+    private fun deferImage(image: FeedThumbnail, url: String, kind: ImageKind, request: () -> Unit) {
+        imageWindow[image] = url to kind
+        image.deferred = request
+        image.post {
+            if (image.isAttachedToWindow) {
+                if (image.height > 0) updateImageWindow(image, url to kind, IntArray(2))
+                else trimImages()
+            }
+        }
+    }
+
+    /**
+     * Image d’un carrousel de post. Une page de posts en contient des dizaines : seules celles proches de l’écran
+     * sont en mémoire, à la taille de la carte ([fullscreen] : pleine définition, sur l’image de la carte en attendant).
+     */
+    internal fun postImage(url: String, fullscreen: Boolean): ImageView {
+        val image = FeedThumbnail(this, carousel = true, edge = if (fullscreen) 2048 else POST_IMAGE_EDGE).apply {
+            scaleType = if (fullscreen) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        if (!url.startsWith("https://")) return image
+        val kind = ImageKind.of(url)
+        if (fullscreen) imageStore.cached(kind, url, POST_IMAGE_EDGE, thumbnails)?.let(image::setImageBitmap)
+        deferImage(image, url, kind) { loadImage(url, image, kind) }
         return image
     }
 
@@ -8982,7 +9004,7 @@ class MainActivity : Activity() {
     }
 
     /** [onBitmap] : appelé sur le fil principal une fois l’image affichée (analyse du format, par exemple). */
-    private fun imageEdge(kind: ImageKind, image: ImageView): Int = when (kind) {
+    private fun imageEdge(kind: ImageKind, image: ImageView): Int = (image as? FeedThumbnail)?.edge?.takeIf { it > 0 } ?: when (kind) {
         ImageKind.AVATARS -> 128
         ImageKind.MEDIA -> 2048
         else -> {
@@ -9035,6 +9057,11 @@ class MainActivity : Activity() {
                             image.deferred = { loadImage(url, image, kind, onBitmap, fallback) }
                             return@runOnUiThread
                         }
+                        // Post déjà dépassé pendant le téléchargement : ne pas garder son image.
+                        if (image is FeedThumbnail && image.carousel && imageRange(image, IntArray(2)) == ImageRange.FAR) {
+                            releasedImages[image] = true
+                            return@runOnUiThread
+                        }
                         // Fondu seulement si la case était vide : une image qui en remplace une autre ne clignote pas.
                         val replacing = image.drawable != null
                         image.setImageBitmap(bitmap)
@@ -9057,7 +9084,7 @@ class MainActivity : Activity() {
     private var trimScheduled = false
 
     /** Regroupe les événements de défilement, y compris le dernier avant l’arrêt. */
-    private fun trimImages() {
+    internal fun trimImages() {
         if (trimScheduled) return
         trimScheduled = true
         window.decorView.postDelayed({
@@ -9072,23 +9099,26 @@ class MainActivity : Activity() {
 
     private fun updateImageWindow(image: ImageView, source: Pair<String, ImageKind>, position: IntArray) {
         if (image.height == 0) return
-        image.getLocationOnScreen(position)
-        val metrics = resources.displayMetrics
-        fun distance(start: Int, size: Int, screen: Int) = maxOf(0, -start - size, start - screen)
-        val vertical = distance(position[1], image.height, metrics.heightPixels)
-        val horizontal = if (image is FeedThumbnail) distance(position[0], image.width, metrics.widthPixels) else 0
-        val near = vertical <= metrics.heightPixels && horizontal <= metrics.widthPixels
-        val far = vertical > metrics.heightPixels * 3 / 2 || horizontal > metrics.widthPixels * 3 / 2
-        if (near) {
+        val range = imageRange(image, position)
+        if (range == ImageRange.NEAR) {
             val request = (image as? FeedThumbnail)?.deferred
             if (request != null) request()
             else if (releasedImages.remove(image) == true) loadImage(source.first, image, source.second)
-        } else if (far && image.drawable != null) {
+        } else if (range == ImageRange.FAR && image.drawable != null) {
             image.animate().cancel()
             image.setImageDrawable(null)
             image.alpha = 1f
             releasedImages[image] = true
         }
+    }
+
+    private fun imageRange(image: ImageView, position: IntArray): ImageRange {
+        image.getLocationOnScreen(position)
+        val metrics = resources.displayMetrics
+        return imageRange(
+            vertical = offscreen(position[1], image.height, metrics.heightPixels),
+            horizontal = if (image is FeedThumbnail) offscreen(position[0], image.width, metrics.widthPixels) else 0,
+            height = metrics.heightPixels, width = metrics.widthPixels, carousel = image is FeedThumbnail && image.carousel)
     }
 
     override fun onTrimMemory(level: Int) {
