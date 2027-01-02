@@ -30,7 +30,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val CAPTURE_BANNER = "digtube_capture_banner"
-internal const val CAPTURE_FOLDER = 63
 
 /** Captures d’écran des vidéos et enregistrement d’images dans la galerie du téléphone. */
 internal class Captures(a: MainActivity) : Ui(a) {

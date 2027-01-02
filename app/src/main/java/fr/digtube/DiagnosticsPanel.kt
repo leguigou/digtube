@@ -10,7 +10,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
-internal const val EXPORT_DIAGNOSTIC = 64
 
 /** Réglages → Performances : mode diagnostic, export et mesures de l’historique. */
 internal class DiagnosticsPanel(a: MainActivity) : Ui(a) {
@@ -71,7 +70,7 @@ internal class DiagnosticsPanel(a: MainActivity) : Ui(a) {
                     type = "application/json"
                     putExtra(Intent.EXTRA_TITLE, "digtube-diagnostic-${java.time.LocalDate.now()}.json")
                 }
-                runCatching { a.startActivityForResult(intent, EXPORT_DIAGNOSTIC) }
+                runCatching { a.startActivityForResult(intent, Requests.EXPORT_DIAGNOSTIC) }
                     .onFailure { notice("Impossible de choisir un dossier.") }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
             panel.addView(diagnosticSummary(snapshot))

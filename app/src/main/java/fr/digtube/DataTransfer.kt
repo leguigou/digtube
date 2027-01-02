@@ -21,9 +21,6 @@ import java.util.concurrent.Executors
 /** Sauvegarde automatique, export, import et restauration des données. */
 
 internal val backupWriter = Executors.newSingleThreadExecutor()
-internal const val EXPORT_JSON = 61
-internal const val EXPORT_CSV = 62
-internal const val IMPORT_DATA = 63
 private const val BACKUP_NAME = "digtube-sauvegarde.json"
 internal class DataTransfer(a: MainActivity) : Ui(a) {
     /** Page Réglages › Historique et données : chiffres, boutons alignés, dernières actions. */
@@ -142,7 +139,7 @@ internal class DataTransfer(a: MainActivity) : Ui(a) {
             type = if (json) "application/json" else "text/csv"
             putExtra(Intent.EXTRA_TITLE, if (json) "digtube-donnees-$date.json" else "digtube-jaime-$date.csv")
         }
-        runCatching { a.startActivityForResult(intent, if (json) EXPORT_JSON else EXPORT_CSV) }
+        runCatching { a.startActivityForResult(intent, if (json) Requests.EXPORT_JSON else Requests.EXPORT_CSV) }
             .onFailure { notice("Aucune application ne permet d’enregistrer le fichier.") }
     }
 
@@ -152,7 +149,7 @@ internal class DataTransfer(a: MainActivity) : Ui(a) {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream"))
         }
-        runCatching { a.startActivityForResult(intent, IMPORT_DATA) }
+        runCatching { a.startActivityForResult(intent, Requests.IMPORT_DATA) }
             .onFailure { notice("Aucune application ne permet d’ouvrir un fichier.") }
     }
 

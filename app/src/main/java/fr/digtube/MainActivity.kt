@@ -583,11 +583,11 @@ class MainActivity : Activity() {
             if (owner != null && resultCode == RESULT_OK) data?.data?.let { libraryScreen.changeProfileImage(owner, kind, it) }
             return
         }
-        if (requestCode == YouTubeAccount.AUTHORIZE) accountPanel.account.receive(resultCode, data)
-        if (requestCode == Studio.OPEN_VIDEO && resultCode == RESULT_OK) data?.data?.let { studio.open(it) }
+        if (requestCode == Requests.AUTHORIZE) accountPanel.account.receive(resultCode, data)
+        if (requestCode == Requests.OPEN_VIDEO && resultCode == RESULT_OK) data?.data?.let { studio.open(it) }
         if (resultCode == RESULT_OK) data?.data?.let { uri ->
             when (requestCode) {
-                CAPTURE_FOLDER -> {
+                Requests.CAPTURE_FOLDER -> {
                     runCatching {
                         contentResolver.takePersistableUriPermission(uri,
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -596,11 +596,11 @@ class MainActivity : Activity() {
                         ui.notice("Les captures iront dans ${captureTools.captureFolderName()}.", short = true)
                     }.onFailure { ui.notice("Ce dossier ne peut pas être utilisé.") }
                 }
-                EXPORT_DIAGNOSTIC -> diagnosticsPanel.writeDiagnostic(uri)
-                EXPORT_JSON -> dataTransfer.writeExport(uri, json = true)
-                EXPORT_CSV -> dataTransfer.writeExport(uri, json = false)
-                IMPORT_DATA -> dataTransfer.readImport(uri)
-                AiPanel.PICK_IMAGE -> aiPanel.receiveImage(uri)
+                Requests.EXPORT_DIAGNOSTIC -> diagnosticsPanel.writeDiagnostic(uri)
+                Requests.EXPORT_JSON -> dataTransfer.writeExport(uri, json = true)
+                Requests.EXPORT_CSV -> dataTransfer.writeExport(uri, json = false)
+                Requests.IMPORT_DATA -> dataTransfer.readImport(uri)
+                Requests.PICK_IMAGE -> aiPanel.receiveImage(uri)
             }
         }
     }

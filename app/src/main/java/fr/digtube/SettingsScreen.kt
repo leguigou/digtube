@@ -725,13 +725,13 @@ internal class SettingsScreen(a: MainActivity) : Ui(a) {
             }
             folderChips.addView(chip(if (folder.startsWith("tree:")) "📁 ${a.captureTools.captureFolderName()}" else "Autre dossier…", folder.startsWith("tree:")) {
                 a.captureTools.captureFolderRefresh = ::renderFolders
-                runCatching { a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), CAPTURE_FOLDER) }
+                runCatching { a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), Requests.CAPTURE_FOLDER) }
                     .onFailure { notice("Le sélecteur de dossiers n’est pas disponible.") }
             }.apply {
                 // Un dossier déjà choisi se rechoisit d’un nouvel appui.
                 if (folder.startsWith("tree:")) setOnClickListener {
                     a.captureTools.captureFolderRefresh = ::renderFolders
-                    runCatching { a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), CAPTURE_FOLDER) }
+                    runCatching { a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), Requests.CAPTURE_FOLDER) }
                 }
             })
             current.text = "Les captures vont dans : ${a.captureTools.captureFolderName()}"

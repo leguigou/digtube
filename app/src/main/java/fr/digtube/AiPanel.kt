@@ -37,7 +37,6 @@ import java.util.UUID
 
 /** Conversation locale. Le fournisseur propose les requêtes et classe les résultats publics. */
 internal class AiPanel(a: MainActivity) : Ui(a) {
-    companion object { const val PICK_IMAGE = 64 }
 
     private var dialog: Dialog? = null
     private var request = ""
@@ -484,7 +483,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
             type = "image/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        runCatching { a.startActivityForResult(intent, PICK_IMAGE) }.onFailure { notice("Aucune application ne permet de choisir une image.") }
+        runCatching { a.startActivityForResult(intent, Requests.PICK_IMAGE) }.onFailure { notice("Aucune application ne permet de choisir une image.") }
     }
 
     private fun resultCard(page: LinearLayout, hit: AiHit, list: List<Video>) {

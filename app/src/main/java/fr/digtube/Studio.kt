@@ -21,7 +21,6 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 internal class Studio(a: MainActivity) : Ui(a) {
-    companion object { const val OPEN_VIDEO = 40 }
 
     private data class Clip(val uri: Uri, val frames: Int, val durationMs: Long, val timesUs: LongArray?)
     private val worker = Executors.newSingleThreadExecutor()
@@ -138,7 +137,7 @@ internal class Studio(a: MainActivity) : Ui(a) {
             type = "video/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        a.startActivityForResult(intent, OPEN_VIDEO)
+        a.startActivityForResult(intent, Requests.OPEN_VIDEO)
     }
 
     fun open(uri: Uri, startFrame: Int = 0) {
