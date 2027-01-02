@@ -1,9 +1,10 @@
 package fr.digtube
 
-import org.json.JSONArray
-import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Données que l’assistant peut lire, prises sur le fil principal avant le départ. Les lectures réseau (recherche,
@@ -148,7 +149,7 @@ internal class AgentTools(private val data: AgentData) {
                 .take(limit).toList()
             JSONObject().put("total_historique", data.watched.size).put("videos", JSONArray(items.map { w ->
                 video(w.video).put("vue_le", day(w.at)).put("lectures", w.count).put("short", w.short)
-                    .put("interet", "%.2f".format(java.util.Locale.ROOT, w.engagement)).put("captures", w.captures)
+                    .put("interet", "%.2f".format(Locale.ROOT, w.engagement)).put("captures", w.captures)
                     .apply { remove("deja_vue") }
             }))
         }
@@ -163,7 +164,7 @@ internal class AgentTools(private val data: AgentData) {
                     val first = list.first().video
                     JSONObject().put("chaine", first.channel.take(60)).put("chaine_id", first.channelId)
                         .put("videos", list.size).put("lectures", list.sumOf { it.count })
-                        .put("interet_moyen", "%.2f".format(java.util.Locale.ROOT, list.map { it.engagement }.average()))
+                        .put("interet_moyen", "%.2f".format(Locale.ROOT, list.map { it.engagement }.average()))
                 }
             JSONObject().put("jours", days).put("videos", period.count { !it.short }).put("shorts", period.count { it.short })
                 .put("chaines_differentes", period.map { it.video.channelId }.distinct().size)

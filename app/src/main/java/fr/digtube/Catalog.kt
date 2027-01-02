@@ -2,16 +2,29 @@ package fr.digtube
 
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
+import android.os.SystemClock
+import android.text.Html
+import android.util.Log
+import android.util.LruCache
 import android.util.Xml
-import org.json.JSONArray
-import org.json.JSONObject
-import org.xmlpull.v1.XmlPullParser
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 
 data class Video(
     val id: String,
@@ -164,13 +177,13 @@ class Library(context: Context) {
     private val historyDb = HistoryDatabase(appContext) { operation, block -> timed(operation) { block() } }
     private val historyMemory = HistoryMemory(historyDb, historyDb::archived)
     /** Chargement en arrière-plan, lancé à la fin de la construction (bloc init en bas de la classe). */
-    private val historyLoad: java.util.concurrent.Future<*>
+    private val historyLoad: Future<*>
     /**
      * Travail de l’historique que l’écran n’attend pas (suivi de lecture, complément d’une entrée, captures, journal
      * d’activité) : fait en arrière-plan, dans l’ordre d’arrivée. Seul l’ajout d’une lecture reste immédiat (l’appli
      * a besoin tout de suite de son numéro). Une ancienne fiche est relue à la demande.
      */
-    private val historyTasks = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+    private val historyTasks = Executors.newSingleThreadExecutor { task ->
         Thread(task, "digtube-history-tasks").apply { priority = Thread.NORM_PRIORITY - 1 }
     }
     private val activityLock = Any()
@@ -215,7 +228,7 @@ class Library(context: Context) {
             }
         } catch (failure: Exception) {
             // Base indisponible : l’historique reste lisible depuis les anciennes données le temps de la session.
-            android.util.Log.w("DigTubeHistory", "Base de l’historique indisponible", failure)
+            Log.w("DigTubeHistory", "Base de l’historique indisponible", failure)
             if (!prefs.getBoolean("history_in_db", false)) {
                 historyMemory.load(parse(prefs.getString("watched", null)).mapNotNull { HistoryEntry.fromJson(it) }, emptyMap())
             }
@@ -440,12 +453,12 @@ class Library(context: Context) {
     fun export(): String = JSONObject()
         .put("format", "digtube-export")
         .put("version", 1)
-        .put("exportedAt", java.time.Instant.now().toString())
+        .put("exportedAt", Instant.now().toString())
         .put("likedVideos", JSONArray(objects("liked").map { item ->
-            JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", java.time.Instant.ofEpochMilli(it.optLong("at")).toString()) }
+            JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", Instant.ofEpochMilli(it.optLong("at")).toString()) }
         }))
         .put("likedChannels", JSONArray(objects("liked_channels").map { item ->
-            JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", java.time.Instant.ofEpochMilli(it.optLong("at")).toString()) }
+            JSONObject(item.toString()).also { if (it.optLong("at") > 0) it.put("likedAt", Instant.ofEpochMilli(it.optLong("at")).toString()) }
         }))
         .put("followedChannels", JSONArray(objects("channels")))
         .put("dismissedChannels", JSONArray(objects("dismissed_channels")))
@@ -454,7 +467,7 @@ class Library(context: Context) {
         .put("watchHistory", JSONArray(history.entries().map { item ->
             item.toJson().apply {
                 remove("playback")
-                put("watchedAt", java.time.Instant.ofEpochMilli(item.at).toString())
+                put("watchedAt", Instant.ofEpochMilli(item.at).toString())
             }
         }))
         .put("recommendationSettings", tuning.encode())
@@ -463,7 +476,7 @@ class Library(context: Context) {
     /** Historique des J’aime au format CSV (séparateur point-virgule, lisible par Excel en français). */
     fun exportCsv(): String {
         fun cell(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
-        fun date(at: Long) = if (at > 0) java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+        fun date(at: Long) = if (at > 0) Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
             .toLocalDateTime().withNano(0).toString().replace('T', ' ') else ""
         val lines = mutableListOf("type;date;titre;chaine;lien")
         objects("liked").forEach {
@@ -672,7 +685,7 @@ class Library(context: Context) {
     // Verrou propre (pas celui de Library) : le chargement de l’historique mesure ses étapes pendant qu’un appel
     // du fil principal peut attendre ce chargement en tenant le verrou de Library.
     private fun recordTiming(operation: String, micros: Long) {
-        val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        val main = Looper.myLooper() == Looper.getMainLooper()
         synchronized(timingLock) {
             val max = maxOf(micros, timings.getLong("$operation.max", 0))
             timings.edit()
@@ -682,7 +695,7 @@ class Library(context: Context) {
                 .putInt("$operation.main", timings.getInt("$operation.main", 0) + if (main) 1 else 0)
                 .apply()
         }
-        if (micros >= 1000) android.util.Log.d("DigTubeTiming", "$operation : ${micros / 1000.0} ms${if (main) " (fil principal)" else ""}")
+        if (micros >= 1000) Log.d("DigTubeTiming", "$operation : ${micros / 1000.0} ms${if (main) " (fil principal)" else ""}")
     }
 
     /** Mesures enregistrées, par opération (dans l’ordre de [StorageTiming.OPERATIONS]). */
@@ -1043,14 +1056,14 @@ class Catalog(private val key: String) {
     }
 
     private fun cachedChannelShorts(id: String): List<Video>? = shortTabs.get(id)?.let { (at, items) ->
-        items.takeIf { android.os.SystemClock.elapsedRealtime() - at < 10 * 60_000L }
+        items.takeIf { SystemClock.elapsedRealtime() - at < 10 * 60_000L }
     }
 
     fun publicChannelShorts(channel: Channel): List<Video> {
         require(YouTubeLinks.isChannelId(channel.id))
         val items = cachedChannelShorts(channel.id) ?: run {
             publicShorts("https://www.youtube.com/channel/${channel.id}/shorts?hl=fr", Channel(channel.id, "")).also {
-                shortTabs.put(channel.id, android.os.SystemClock.elapsedRealtime() to it)
+                shortTabs.put(channel.id, SystemClock.elapsedRealtime() to it)
             }
         }
         return if (channel.name.isBlank()) items else items.map { it.copy(channel = channel.name) }
@@ -1350,21 +1363,21 @@ class Catalog(private val key: String) {
 
     companion object {
         /** Jeton de la page suivante des posts, par chaîne (lu avec la première page). */
-        private val postCursors = java.util.concurrent.ConcurrentHashMap<String, PostCursor>()
+        private val postCursors = ConcurrentHashMap<String, PostCursor>()
 
         internal fun postCursor(channelId: String): PostCursor? = postCursors[channelId]
 
-        private val shortTabs = android.util.LruCache<String, Pair<Long, List<Video>>>(128)
-        private val oldest = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+        private val shortTabs = LruCache<String, Pair<Long, List<Video>>>(128)
+        private val oldest = ConcurrentHashMap<String, List<String>>()
 
         /** Suggestions de saisie de YouTube (service public de Google, sans clé, non officiel). */
         fun suggest(term: String): List<String> {
             val url = Uri.parse("https://suggestqueries.google.com/complete/search").buildUpon()
                 .appendQueryParameter("client", "firefox").appendQueryParameter("ds", "yt")
-                .appendQueryParameter("hl", java.util.Locale.getDefault().language)
+                .appendQueryParameter("hl", Locale.getDefault().language)
                 .appendQueryParameter("ie", "utf-8").appendQueryParameter("oe", "utf-8")
                 .appendQueryParameter("q", term).build().toString()
-            val connection = java.net.URL(url).openConnection() as HttpURLConnection
+            val connection = URL(url).openConnection() as HttpURLConnection
             connection.connectTimeout = 4_000
             connection.readTimeout = 4_000
             try {
@@ -1408,7 +1421,7 @@ class Catalog(private val key: String) {
     }.orEmpty()
 
     private fun decodeEntities(text: String): String =
-        android.text.Html.fromHtml(text, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+        Html.fromHtml(text, Html.FROM_HTML_MODE_LEGACY).toString()
 }
 
 internal class GoogleHttpFailure(val status: Int, val reason: String? = null, val detail: String? = null,
@@ -1428,7 +1441,7 @@ private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHtt
             String(buffer, 0, total, Charsets.UTF_8)
         }
     }.getOrNull()
-    val error = runCatching { org.json.JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
+    val error = runCatching { JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
     // Le nouveau format d’erreur Google place la raison précise dans details[].reason (ex. API_KEY_ANDROID_APP_BLOCKED).
     val details = error?.optJSONArray("details")
     val detailReason = details?.let { list ->
@@ -1441,7 +1454,7 @@ private fun googleFailure(status: Int, connection: HttpURLConnection): GoogleHtt
     val now = System.currentTimeMillis()
     val retry = if (status == 429) connection.getHeaderField("Retry-After")?.trim()?.let { value ->
         value.toLongOrNull()?.coerceIn(0, (Long.MAX_VALUE - now) / 1000)?.let { now + it * 1000 }
-            ?: runCatching { java.time.ZonedDateTime.parse(value, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+            ?: runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME)
                 .toInstant().toEpochMilli() }.getOrNull()
     } else null
     return GoogleHttpFailure(status, reason, message, retry)
@@ -1457,7 +1470,7 @@ object AndroidIdentity {
 }
 
 fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
-                read: (java.io.InputStream) -> T): T {
+                read: (InputStream) -> T): T {
     YouTubeGuard.pace(url)
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 8_000

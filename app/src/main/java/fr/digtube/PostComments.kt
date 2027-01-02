@@ -1,5 +1,6 @@
 package fr.digtube
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class PostCursor(val version: String, val token: String) {
@@ -94,7 +95,7 @@ internal object PostPages {
                     val child = node.opt(key)
                     if (key == "backstagePostRenderer" && child is JSONObject) posts += child else walk(child)
                 }
-                is org.json.JSONArray -> {
+                is JSONArray -> {
                     val items = (0 until node.length()).mapNotNull { node.optJSONObject(it) }
                     if (token == null && items.any { it.has("backstagePostThreadRenderer") || it.has("backstagePostRenderer") }) {
                         token = items.firstNotNullOfOrNull(::tokenOf)

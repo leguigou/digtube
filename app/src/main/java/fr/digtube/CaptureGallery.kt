@@ -8,11 +8,12 @@ import android.graphics.drawable.ColorDrawable
 import android.text.TextUtils
 import android.util.Size
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
-import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.GridView
@@ -20,10 +21,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 
-internal class CaptureGallery(private val a: MainActivity, private val worker: ExecutorService,
-                             private val openSource: (CaptureSource) -> Unit) {
+internal class CaptureGallery(a: MainActivity, private val worker: ExecutorService,
+                             private val openSource: (CaptureSource) -> Unit) : Ui(a) {
     private val preferences = a.getSharedPreferences("gallery_layout", Context.MODE_PRIVATE)
     private var grid: GridView? = null
     @Volatile private var revision = 0
@@ -59,7 +61,7 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
                         columns = next
                         numColumns = next
                         setSelectionFromTop(anchor, offset - paddingTop)
-                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     }
                     return true
                 }
@@ -89,7 +91,7 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
             }
 
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                val count = if (columns in 2..7) columns else if (View.MeasureSpec.getSize(widthMeasureSpec) >= a.dp(480)) 5 else 4
+                val count = if (columns in 2..7) columns else if (View.MeasureSpec.getSize(widthMeasureSpec) >= dp(480)) 5 else 4
                 if (numColumns != count) numColumns = count
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             }
@@ -156,7 +158,7 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
         @Volatile var bound: Capture? = null
         init {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            background = a.rounded(a.card, 6)
+            background = rounded(card, 6)
             clipToOutline = true
         }
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -166,7 +168,7 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
     }
 
     private inner class Tiles(val entries: List<Capture>) : BaseAdapter() {
-        private val date = DateFormat.getDateInstance(DateFormat.MEDIUM, java.util.Locale.FRENCH)
+        private val date = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.FRENCH)
         override fun getCount() = entries.size
         override fun getItem(position: Int) = entries[position]
         override fun getItemId(position: Int) = position.toLong()
@@ -182,7 +184,7 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
             val token = revision
             worker.execute {
                 if (token != revision || tile.bound !== entry) return@execute
-                val side = a.dp(128)
+                val side = dp(128)
                 val image = runCatching { a.contentResolver.loadThumbnail(entry.uri, Size(side, side), null) }.getOrNull()
                 a.runOnUiThread {
                     if (token == revision && tile.bound === entry) tile.setImageBitmap(image)
@@ -226,7 +228,7 @@ internal class CaptureGallery(private val a: MainActivity, private val worker: E
         box.addView(top)
         val picture = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
         box.addView(picture, LinearLayout.LayoutParams(-1, 0, 1f))
-        val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, java.util.Locale.FRENCH).format(Date(entry.source.created))
+        val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.FRENCH).format(Date(entry.source.created))
         box.addView(label(date, 14, Color.LTGRAY).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(12))

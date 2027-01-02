@@ -1,12 +1,12 @@
 package fr.digtube
 
-import org.json.JSONArray
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import kotlin.math.abs
+import org.json.JSONArray
 
 /** Passage d’une vidéo signalé par la communauté SponsorBlock (en secondes). */
 internal data class SkipSegment(val start: Double, val end: Double, val category: String, val videoDuration: Double = 0.0)

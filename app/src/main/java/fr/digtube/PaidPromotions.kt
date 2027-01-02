@@ -1,8 +1,8 @@
 package fr.digtube
 
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 
 /** Mention « Inclut une promotion rémunérée » déclarée par le créateur, et sa durée d’affichage. */
 internal data class PaidOverlay(val text: String, val durationMs: Long)

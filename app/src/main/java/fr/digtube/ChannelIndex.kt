@@ -2,8 +2,10 @@ package fr.digtube
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import org.json.JSONObject
+import android.util.Log
 import java.io.File
+import java.time.OffsetDateTime
+import org.json.JSONObject
 
 /**
  * Index des dernières vidéos de chaque chaîne suivie ou aimée, gardé sur le téléphone.
@@ -91,7 +93,7 @@ internal class ChannelIndex(context: Context) {
                     if (cursor.getInt(1) != 0) entry.pending.add(video.id)
                 }
             }
-        }.onFailure { android.util.Log.w("DigTubeFeed", "Lecture du catalogue", it) }
+        }.onFailure { Log.w("DigTubeFeed", "Lecture du catalogue", it) }
         loaded = true
     }
 
@@ -181,7 +183,7 @@ internal class ChannelIndex(context: Context) {
             }
         }.onFailure {
             synchronized(this) { dirty.addAll(changes.keys) }
-            android.util.Log.w("DigTubeFeed", "Écriture du catalogue", it)
+            Log.w("DigTubeFeed", "Écriture du catalogue", it)
         }
     }
 
@@ -250,7 +252,7 @@ internal class ChannelIndex(context: Context) {
 internal fun checkInterval(manual: Boolean, favourite: Boolean, followed: Boolean, recentViews: Int,
                            lastUpload: String, now: Long): Long {
     if (manual) return 5 * 60_000L
-    val published = runCatching { java.time.OffsetDateTime.parse(lastUpload).toInstant().toEpochMilli() }.getOrNull()
+    val published = runCatching { OffsetDateTime.parse(lastUpload).toInstant().toEpochMilli() }.getOrNull()
     val minutes = when {
         favourite && recentViews >= 3 -> 15
         favourite || recentViews >= 2 -> 30

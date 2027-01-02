@@ -1,10 +1,10 @@
 package fr.digtube
 
 import android.widget.LinearLayout
-import org.json.JSONObject
 import java.util.Locale
+import org.json.JSONObject
 
-internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
+internal fun Ui.diagnosticSummary(report: JSONObject): LinearLayout {
     val panel = column().apply {
         background = rounded(surface, 18)
         setPadding(dp(14), dp(4), dp(14), dp(14))
@@ -34,7 +34,7 @@ internal fun MainActivity.diagnosticSummary(report: JSONObject): LinearLayout {
     counts.keys().asSequence().filter { it.startsWith("peakPssKiB_") }
         .sortedByDescending { counts.optLong(it) }.take(4).forEach { key ->
             val location = key.removePrefix("peakPssKiB_")
-            val page = MainActivity.Screen.entries.firstOrNull { location == it.name || location.startsWith(it.name + "_") }
+            val page = Screen.entries.firstOrNull { location == it.name || location.startsWith(it.name + "_") }
             val mode = when {
                 location.endsWith("_PREVIEW_DIRECT") -> " · aperçu direct"
                 location.endsWith("_PREVIEW_WEB") -> " · aperçu web"

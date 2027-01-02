@@ -1,10 +1,10 @@
 package fr.digtube
 
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.StreamExtractor
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 
 /** Le service YouTube de NewPipe 0.27.1 ramène la préférence globale à en-GB.
  * Seul cet extracteur vidéo doit demander les métadonnées localisées à YouTube. */

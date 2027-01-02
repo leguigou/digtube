@@ -3,9 +3,11 @@ package fr.digtube
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -130,8 +132,8 @@ internal object FollowEffect {
                 val cy = (y - 46 * density * rise).coerceAtLeast(30 * density)
                 val radius = 19 * density * scale
                 val alpha = (255 * (1 - fade)).toInt()
-                fill.shader = android.graphics.LinearGradient(x - radius, cy - radius, x + radius, cy + radius,
-                    palette[0], palette[1], android.graphics.Shader.TileMode.CLAMP)
+                fill.shader = LinearGradient(x - radius, cy - radius, x + radius, cy + radius,
+                    palette[0], palette[1], Shader.TileMode.CLAMP)
                 fill.alpha = alpha
                 canvas.drawCircle(x, cy, radius, fill)
                 fill.shader = null

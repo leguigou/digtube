@@ -2,10 +2,10 @@ package fr.digtube
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Aucun prompt enrichi, pièce jointe, secret ou réponse brute du fournisseur dans l’historique. */
 internal object ConversationCodec {

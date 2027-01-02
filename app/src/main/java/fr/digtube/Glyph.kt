@@ -2,9 +2,11 @@ package fr.digtube
 
 import android.graphics.Canvas
 import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Shader
 import android.graphics.drawable.Drawable
 
 internal enum class Glyph {
@@ -31,8 +33,8 @@ internal class GlyphDrawable(private val glyph: Glyph, private val ink: Int, pri
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
         // Dégradé facultatif (repère 24 × 24 de l’icône), en diagonale.
-        if (gradient != null && paint.shader == null) paint.shader = android.graphics.LinearGradient(
-            3f, 3f, 21f, 21f, gradient, null, android.graphics.Shader.TileMode.CLAMP)
+        if (gradient != null && paint.shader == null) paint.shader = LinearGradient(
+            3f, 3f, 21f, 21f, gradient, null, Shader.TileMode.CLAMP)
         fun path(vararg points: Float, fill: Boolean = false) {
             val shape = Path()
             shape.moveTo(points[0], points[1])

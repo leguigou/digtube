@@ -1,6 +1,7 @@
 package fr.digtube
 
 import android.content.Context
+import android.util.Log
 import java.io.File
 
 /**
@@ -51,7 +52,7 @@ internal object CacheCleanup {
         ImageKind.entries.forEach { kind ->
             freed += runCatching { images.prune(kind, now, true) }.getOrDefault(0)
         }
-        if (freed > 0) android.util.Log.d("DigTubeCache", "Ménage : ${freed / 1024} Ko libérés")
+        if (freed > 0) Log.d("DigTubeCache", "Ménage : ${freed / 1024} Ko libérés")
         return freed
     }
 }

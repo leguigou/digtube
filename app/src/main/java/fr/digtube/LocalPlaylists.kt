@@ -1,8 +1,8 @@
 package fr.digtube
 
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
 
 internal data class LocalPlaylist(val id: String, val name: String, val videos: List<Video> = emptyList()) {
     val watchLater get() = id == LocalPlaylists.WATCH_LATER

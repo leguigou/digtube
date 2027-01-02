@@ -14,9 +14,9 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
-import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 internal data class YouTubeProfile(
     val channels: List<Channel>,

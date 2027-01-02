@@ -1,5 +1,7 @@
 package fr.digtube
 
+import java.net.URL
+
 /**
  * Ménage les requêtes vers youtube.com pour éviter la vérification « Confirmez que vous n’êtes pas un robot ».
  * - [pace] espace les requêtes : au plus une toutes les 150 ms, tous fils confondus.
@@ -19,7 +21,7 @@ internal object YouTubeGuard {
     /** Vrai pendant la pause qui suit un blocage : ne rien lancer en arrière-plan vers youtube.com. */
     val blocked get() = System.currentTimeMillis() < blockedUntil
 
-    fun isYouTube(url: String) = runCatching { java.net.URL(url).host.orEmpty() }.getOrDefault("").let { host ->
+    fun isYouTube(url: String) = runCatching { URL(url).host.orEmpty() }.getOrDefault("").let { host ->
         host == "youtube.com" || host.endsWith(".youtube.com")
     }
 

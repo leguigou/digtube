@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -160,13 +162,13 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
     /** Taille de la base sur le téléphone (fichier principal et journal). */
     fun sizeOnDisk(context: Context): Long {
         val file = context.getDatabasePath(NAME)
-        return listOf(file, java.io.File(file.path + "-wal"), java.io.File(file.path + "-shm")).sumOf { it.length() }
+        return listOf(file, File(file.path + "-wal"), File(file.path + "-shm")).sumOf { it.length() }
     }
 
     private fun write(block: () -> Unit) {
         writer.execute {
             runCatching { measure("history_db") { block() } }
-                .onFailure { android.util.Log.w("DigTubeHistory", "Écriture de l’historique impossible", it) }
+                .onFailure { Log.w("DigTubeHistory", "Écriture de l’historique impossible", it) }
         }
     }
 

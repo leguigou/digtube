@@ -1,9 +1,11 @@
 package fr.digtube
 
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -50,10 +52,10 @@ internal class DirectControls(
         // Voile léger (pas de bandeau) : juste assez pour lire les icônes blanches.
         setBackgroundColor(0x40000000)
     }
-    private val top = a.row().apply { setPadding(a.dp(4), a.dp(4), a.dp(4), 0) }
-    private val center = a.row().apply { gravity = Gravity.CENTER }
-    private val time = a.label("", 14, Color.WHITE, true).apply { pill(this) }
-    private val chapter = a.label("", 14, Color.WHITE, true).apply {
+    private val top = a.ui.row().apply { setPadding(a.ui.dp(4), a.ui.dp(4), a.ui.dp(4), 0) }
+    private val center = a.ui.row().apply { gravity = Gravity.CENTER }
+    private val time = a.ui.label("", 14, Color.WHITE, true).apply { pill(this) }
+    private val chapter = a.ui.label("", 14, Color.WHITE, true).apply {
         pill(this)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -81,15 +83,15 @@ internal class DirectControls(
         override fun onDraw(canvas: Canvas) {
             val duration = player.duration
             if (duration <= 0) return
-            val start = a.dp(16).toFloat()
-            val end = width - a.dp(16).toFloat()
-            val center = height - a.dp(12).toFloat()
-            val line = a.dp(if (dragging) 9 else 3).toFloat()
+            val start = a.ui.dp(16).toFloat()
+            val end = width - a.ui.dp(16).toFloat()
+            val center = height - a.ui.dp(12).toFloat()
+            val line = a.ui.dp(if (dragging) 9 else 3).toFloat()
             val fraction = if (dragging) dragFraction else (player.position / duration).toFloat().coerceIn(0f, 1f)
             val bufferedFraction = (player.exo.bufferedPosition / 1000.0 / duration).toFloat().coerceIn(0f, 1f)
             // Segments séparés par un petit vide à chaque début de chapitre.
             val cuts = (player.chapters.map { (it.first / duration).toFloat() }.filter { it > 0.002f && it < 0.998f } + 1f)
-            val gap = if (cuts.size > 1) a.dp(2).toFloat() else 0f
+            val gap = if (cuts.size > 1) a.ui.dp(2).toFloat() else 0f
             var from = 0f
             cuts.forEach { cut ->
                 val left = start + (end - start) * from
@@ -106,16 +108,16 @@ internal class DirectControls(
             skipSegments.forEach { segment ->
                 val left = start + (end - start) * (segment.start / duration).toFloat().coerceIn(0f, 1f)
                 val right = start + (end - start) * (segment.end / duration).toFloat().coerceIn(0f, 1f)
-                if (right > left) canvas.drawRect(left, center - line / 2, maxOf(right, left + a.dp(2)), center + line / 2, sponsor)
+                if (right > left) canvas.drawRect(left, center - line / 2, maxOf(right, left + a.ui.dp(2)), center + line / 2, sponsor)
             }
-            canvas.drawCircle(start + (end - start) * fraction, center, a.dp(if (dragging) 14 else 7).toFloat(), played)
+            canvas.drawCircle(start + (end - start) * fraction, center, a.ui.dp(if (dragging) 14 else 7).toFloat(), played)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val duration = player.duration
             if (duration <= 0) return false
             fun at() {
-                dragFraction = ((event.x - a.dp(16)) / (width - a.dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
+                dragFraction = ((event.x - a.ui.dp(16)) / (width - a.ui.dp(32)).coerceAtLeast(1)).coerceIn(0f, 1f)
                 time.text = "${clock(dragFraction * duration)} / ${clock(duration)}"
                 chapter.text = chapterAt(dragFraction * duration)?.let { "$it ›" }
                 invalidate()
@@ -155,36 +157,36 @@ internal class DirectControls(
     private val autoHide = Runnable { if (player.wantsToPlay && !dragging) hide() }
 
     private fun pill(view: TextView) = view.apply {
-        background = a.rounded(0x66000000, 18)
-        setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6))
+        background = a.ui.rounded(0x66000000, 18)
+        setPadding(a.ui.dp(12), a.ui.dp(6), a.ui.dp(12), a.ui.dp(6))
     }
 
     private fun round(glyph: Glyph, name: String, size: Int, fill: Int = 0x59000000, action: () -> Unit) = FrameLayout(a).apply {
-        background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+        background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
             GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(fill) }, null)
         contentDescription = name
         isFocusable = true
-        addView(a.icon(glyph, Color.WHITE), FrameLayout.LayoutParams(a.dp(size * 11 / 20), a.dp(size * 11 / 20), Gravity.CENTER))
-        layoutParams = LinearLayout.LayoutParams(a.dp(size), a.dp(size))
+        addView(a.ui.icon(glyph, Color.WHITE), FrameLayout.LayoutParams(a.ui.dp(size * 11 / 20), a.ui.dp(size * 11 / 20), Gravity.CENTER))
+        layoutParams = LinearLayout.LayoutParams(a.ui.dp(size), a.ui.dp(size))
         setOnClickListener { action(); scheduleHide() }
     }
 
     private fun flat(glyph: Glyph, name: String, tint: Int = Color.WHITE, action: () -> Unit) =
-        a.iconButton(glyph, name, tint) { action(); scheduleHide() }
+        a.ui.iconButton(glyph, name, tint) { action(); scheduleHide() }
 
     fun attach() {
         player.view.useController = false
         layer.addView(top, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         layer.addView(center, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         buildButtons()
-        val bottom = a.row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(a.dp(14), 0, a.dp(10), 0) }
+        val bottom = a.ui.row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(a.ui.dp(14), 0, a.ui.dp(10), 0) }
         bottom.addView(time)
-        bottom.addView(chapter, LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(8); weight = 0f })
+        bottom.addView(chapter, LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.ui.dp(8); weight = 0f })
         bottom.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
         bottom.addView(portrait)
         bottom.addView(fullscreen)
-        layer.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = a.dp(26) })
-        layer.addView(timeline, FrameLayout.LayoutParams(-1, a.dp(30), Gravity.BOTTOM))
+        layer.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { bottomMargin = a.ui.dp(26) })
+        layer.addView(timeline, FrameLayout.LayoutParams(-1, a.ui.dp(30), Gravity.BOTTOM))
         root.addView(layer, FrameLayout.LayoutParams(-1, -1))
         player.view.addView(root, FrameLayout.LayoutParams(-1, -1))
         player.exo.addListener(object : Player.Listener {
@@ -265,7 +267,7 @@ internal class DirectControls(
             if (player.exo.playbackState == Player.STATE_ENDED) { player.seekTo(0.0); player.play() }
             else if (player.wantsToPlay) player.pause() else player.play()
             render()
-        }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(a.dp(28), 0, a.dp(28), 0) }
+        }.apply { (layoutParams as LinearLayout.LayoutParams).setMargins(a.ui.dp(28), 0, a.ui.dp(28), 0) }
         right = round(Glyph.SKIP_NEXT, "Avancer", 52) { if (player.wantsToPlay) next() else { player.step(1); render() } }
         center.addView(left)
         center.addView(toggle)
@@ -280,7 +282,7 @@ internal class DirectControls(
         camera.visibility = if (playing) View.GONE else View.VISIBLE
         captionsButton.visibility = if (player.captionsAvailable) View.VISIBLE else View.GONE
         paint(captionsButton, Glyph.CAPTIONS, if (player.captions) "Désactiver les sous-titres" else "Activer les sous-titres",
-            if (player.captions) a.accent else Color.WHITE)
+            if (player.captions) a.ui.accent else Color.WHITE)
         val chapters = player.chapters.size > 1
         if (playing) {
             paint(left, Glyph.SKIP_BACK, if (chapters) "Chapitre précédent" else "Reculer de 10 secondes")
@@ -332,13 +334,13 @@ internal class DirectControls(
 
     private fun chapterList() {
         handler.removeCallbacks(autoHide)
-        a.showChapters(player.chapterItems, player.position) { chapter -> player.seekTo(chapter.start); render(); scheduleHide() }
+        a.videoDetails.showChapters(player.chapterItems, player.position) { chapter -> player.seekTo(chapter.start); render(); scheduleHide() }
     }
 
     private fun speedSheet() {
         handler.removeCallbacks(autoHide)
         val current = player.speed
-        a.optionSheet("Vitesse de lecture", listOf(.25f, .5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).map { value ->
+        a.ui.optionSheet("Vitesse de lecture", listOf(.25f, .5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f).map { value ->
             val text = (if (value == 1f) "Normale" else "${value.toString().trimEnd('0').trimEnd('.')}×")
             Triple(if (abs(value - current) < .01f) Glyph.CHECK else Glyph.SPEED, text) { player.speed = value; render(); scheduleHide() }
         })
@@ -354,12 +356,12 @@ internal class DirectControls(
             player.captions = !player.captions; render()
         }
         if (player.chapters.size > 1) options += Triple(Glyph.LIST, "Chapitres (${player.chapters.size})") { chapterList() }
-        a.optionSheet("Lecture", options)
+        a.ui.optionSheet("Lecture", options)
     }
 
     private fun qualitySheet() {
         val current = a.library.directQuality
-        a.optionSheet("Qualité maximale", listOf(2160, 1440, 1080, 720, 480, 360).map { height ->
+        a.ui.optionSheet("Qualité maximale", listOf(2160, 1440, 1080, 720, 480, 360).map { height ->
             Triple(if (height == current) Glyph.CHECK else Glyph.PLAY, if (height == 2160) "4K" else "${height}p") {
                 if (height != current) onQuality(height)
             }

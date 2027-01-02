@@ -1,11 +1,14 @@
 package fr.digtube
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.SweepGradient
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
@@ -26,7 +29,7 @@ internal object LikeEffect {
     @Volatile var force = true
 
     /** Les animations décoratives doivent-elles jouer ? Oui si Android les permet ou si l’utilisateur les force. */
-    fun animate() = force || android.animation.ValueAnimator.areAnimatorsEnabled()
+    fun animate() = force || ValueAnimator.areAnimatorsEnabled()
 
     fun play(view: View, liked: Boolean, palette: IntArray, muted: Int) {
         view.performHapticFeedback(if (liked) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
@@ -55,11 +58,11 @@ internal object LikeEffect {
 
     /** Animation sur l’horloge réelle (Choreographer), insensible à l’échelle de durée des animations d’Android. */
     fun runFrames(durationMs: Long, onFrame: (Float) -> Unit, onEnd: () -> Unit = {}) {
-        val start = android.os.SystemClock.uptimeMillis()
-        val choreographer = android.view.Choreographer.getInstance()
-        choreographer.postFrameCallback(object : android.view.Choreographer.FrameCallback {
+        val start = SystemClock.uptimeMillis()
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback(object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
-                val t = ((android.os.SystemClock.uptimeMillis() - start) / durationMs.toFloat()).coerceIn(0f, 1f)
+                val t = ((SystemClock.uptimeMillis() - start) / durationMs.toFloat()).coerceIn(0f, 1f)
                 onFrame(t)
                 if (t < 1f) choreographer.postFrameCallback(this) else onEnd()
             }

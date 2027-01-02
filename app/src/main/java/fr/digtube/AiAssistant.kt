@@ -1,9 +1,12 @@
 package fr.digtube
 
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URL
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** Réglages de l’assistant IA, stockés uniquement sur le téléphone (la clé n’est jamais exportée). */
 data class AiConfig(
@@ -57,7 +60,7 @@ internal class AiOutputFailure(message: String) : AiFailure(message)
 /** Client minimal pour toute API compatible OpenAI : DeepSeek, OpenAI, Mistral, LM Studio, Ollama… */
 internal class AiClient(private val config: AiConfig) {
     private val base = config.url.trim().trimEnd('/')
-    private val directDeepSeek = runCatching { java.net.URI(base) }.getOrNull()?.let { uri ->
+    private val directDeepSeek = runCatching { URI(base) }.getOrNull()?.let { uri ->
         uri.scheme.equals("https", ignoreCase = true) && uri.host.equals("api.deepseek.com", ignoreCase = true)
     } == true
 
@@ -174,9 +177,9 @@ internal class AiClient(private val config: AiConfig) {
             return runCatching { JSONObject(text) }.getOrElse { throw AiFailure("Réponse illisible du fournisseur.") }
         } catch (failure: AiFailure) {
             throw failure
-        } catch (failure: java.net.SocketTimeoutException) {
+        } catch (failure: SocketTimeoutException) {
             throw AiFailure("Le serveur n’a pas répondu à temps.", "Un modèle local peut être lent : réessaie ou choisis un modèle plus petit.")
-        } catch (failure: java.io.IOException) {
+        } catch (failure: IOException) {
             throw AiFailure("Connexion impossible au serveur.", "${failure.javaClass.simpleName}: ${failure.message}. " +
                 "Pour LM Studio, active « Serve on Local Network » et vérifie que le téléphone est sur le même Wi-Fi.")
         } finally {

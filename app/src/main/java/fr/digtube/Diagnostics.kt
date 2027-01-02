@@ -5,11 +5,17 @@ import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.view.FrameMetrics
 import android.view.Window
-import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.LocalDate
+import javax.net.ssl.SSLException
+import org.json.JSONObject
 
 /** Les clés sont des catégories fixes. Aucun événement individuel n’est conservé. */
 internal class DiagnosticStats(saved: JSONObject = JSONObject()) {
@@ -132,11 +138,11 @@ internal object Diagnostics {
     }
 
     fun scrolled() {
-        if (enabled) lastScroll = android.os.SystemClock.uptimeMillis()
+        if (enabled) lastScroll = SystemClock.uptimeMillis()
     }
 
     fun frame(nanos: Long, budget: Long, dropped: Int) {
-        val scrolling = android.os.SystemClock.uptimeMillis() - lastScroll in 0..150L
+        val scrolling = SystemClock.uptimeMillis() - lastScroll in 0..150L
         synchronized(this) { if (enabled) stats.frame(nanos, budget, dropped, scrolling) }
     }
 
@@ -178,13 +184,13 @@ internal object Diagnostics {
                 count("http_${status.coerceAtMost(600)}_$family")
             }
             return status
-        } catch (failure: java.io.IOException) {
+        } catch (failure: IOException) {
             count("networkErrors")
             val reason = when (failure) {
-                is java.net.SocketTimeoutException -> "timeout"
-                is java.net.UnknownHostException -> "dns"
-                is javax.net.ssl.SSLException -> "tls"
-                is java.net.ConnectException -> "connect"
+                is SocketTimeoutException -> "timeout"
+                is UnknownHostException -> "dns"
+                is SSLException -> "tls"
+                is ConnectException -> "connect"
                 else -> "io"
             }
             count("network_${reason}_$family")

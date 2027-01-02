@@ -1,11 +1,11 @@
 package fr.digtube
 
-import org.json.JSONObject
 import java.text.Normalizer
 import java.time.OffsetDateTime
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
+import org.json.JSONObject
 
 internal data class ChannelSuggestion(val channel: Channel, val reason: ChannelSuggestionReason)
 
