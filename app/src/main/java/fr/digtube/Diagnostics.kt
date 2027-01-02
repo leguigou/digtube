@@ -70,6 +70,11 @@ internal class DiagnosticStats(saved: JSONObject = JSONObject()) {
     }
 }
 
+/** Mesures enregistrées, ou vides après une mise à jour : un rapport ne mélange jamais deux versions de l’appli. */
+internal fun restoredStats(saved: String?, savedVersion: Long, version: Long): DiagnosticStats =
+    DiagnosticStats(if (saved == null || savedVersion != version) JSONObject()
+        else runCatching { JSONObject(saved) }.getOrDefault(JSONObject()))
+
 internal fun requestFamily(host: String, path: String): String = when {
     host.endsWith(".ytimg.com") -> "image"
     host.endsWith(".googleapis.com") -> "api"
@@ -91,9 +96,13 @@ internal object Diagnostics {
     @Synchronized fun restore(context: Context) {
         if (restored) return
         val saved = prefs(context)
-        stats = DiagnosticStats(runCatching { JSONObject(saved.getString("stats", "{}")!!) }.getOrDefault(JSONObject()))
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        stats = restoredStats(saved.getString("stats", null), saved.getLong("version", 0), version)
         enabled = saved.getBoolean("enabled", false)
         restored = true
+        if (saved.getLong("version", 0) != version) {
+            saved.edit().putLong("version", version).putString("stats", stats.snapshot().toString()).apply()
+        }
     }
 
     @Synchronized fun enable(context: Context, value: Boolean) {
