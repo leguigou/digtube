@@ -34,7 +34,7 @@ internal class PageScroll(a: MainActivity) : Ui(a) {
             addView(arrow, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
             translationY = rest
             alpha = 0f
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         stack.addView(bubble, FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         var startY = 0f

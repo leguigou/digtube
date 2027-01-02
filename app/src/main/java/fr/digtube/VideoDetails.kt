@@ -3,13 +3,11 @@ package fr.digtube
 import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.text.Html
 import android.text.SpannableStringBuilder
 import android.text.TextPaint
-import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.text.style.URLSpan
@@ -99,8 +97,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(18), 0, dp(10))
                 background = ripple(Color.TRANSPARENT, 12)
-                isFocusable = true
-                setOnClickListener { dialog.dismiss(); a.channelsScreen.openChannel(channel) }
+                onTap { dialog.dismiss(); a.channelsScreen.openChannel(channel) }
             }
             owner.addView(a.avatars.avatar(channel.id, channel.name, 48, clickable = false), LinearLayout.LayoutParams(dp(48), dp(48)))
             owner.addView(label(channel.name, 18, textColor, true).apply { setPadding(dp(14), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -143,8 +140,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
                 setLineSpacing(0f, 1.15f)
                 movementMethod = LinkMovementMethod.getInstance()
                 setLinkTextColor(accent)
-                maxLines = 6
-                ellipsize = TextUtils.TruncateAt.END
+                lines(6)
             }
             // « …afficher plus » posé sur la fin du texte replié (comme YouTube) ; « Réduire » une fois déplié.
             val holder = FrameLayout(a)
@@ -186,11 +182,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
             }
         }
         dialog.setContentView(sheet)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, -2)
-            setGravity(Gravity.BOTTOM)
-        }
+        dialog.atBottom()
         a.motion.sheetMotion(dialog, sheet)
         // La feuille ne dépasse pas 80 % de l’écran ; le texte défile à l’intérieur.
         scroll.layoutParams = LinearLayout.LayoutParams(-1, -2)
@@ -323,8 +315,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
                             val entry = column().apply { setPadding(0, dp(10), 0, dp(10)) }
                             val top = row()
                             if (comment.author.isNotBlank()) top.addView(label(comment.author, 14, textColor, true).apply {
-                                maxLines = 1
-                                ellipsize = TextUtils.TruncateAt.END
+                                lines(1)
                             }, LinearLayout.LayoutParams(0, -2, 1f))
                             if (comment.date.isNotBlank()) top.addView(label(comment.date, 12, muted).apply { setPadding(dp(8), 0, 0, 0) })
                             entry.addView(top)
@@ -360,11 +351,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
         dialog.setOnShowListener { load(null) }
         if (external != null) sheet.addView(button("Ouvrir sur YouTube", glyph = Glyph.EXTERNAL) { external() })
         dialog.setContentView(sheet)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, -2)
-            setGravity(Gravity.BOTTOM)
-        }
+        dialog.atBottom()
         a.motion.sheetMotion(dialog, sheet)
         dialog.show()
     }
@@ -379,8 +366,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
         box.addView(label("Commentaires", 16, textColor, true))
         val preview = label("Toucher pour lire les commentaires", 14, muted).apply {
             setPadding(0, dp(4), 0, 0)
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
+            lines(3)
         }
         box.addView(preview)
         parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -423,12 +409,8 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
     fun showChapters(chapters: List<Chapter>, position: Double?, onPick: (Chapter) -> Unit) {
         if (chapters.isEmpty()) return
         val dialog = Dialog(a)
-        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
-        val sheet = column().apply {
-            background = rounded(card, 24)
-            setPadding(dp(12), dp(12), dp(12), dp(8))
-            elevation = dp(6).toFloat()
-        }
+        val sheet = sheetCard().apply { setPadding(dp(12), dp(12), dp(12), dp(8)) }
+        val shell = sheetShell(sheet, 12)
         sheet.addView(sheetHead("Chapitres · ${chapters.size}", dialog), LinearLayout.LayoutParams(-1, -2))
         val current = position?.let { Chapters.indexAt(chapters, it) }
         val thumbnails = chapters.any { !it.thumbnail.isNullOrBlank() || it.frame != null }
@@ -460,8 +442,7 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
             }
             val text = column()
             text.addView(label(chapter.title, 16, textColor, active).apply {
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
+                lines(2)
             })
             text.addView(label(Chapters.clock(chapter.start) + if (active) " · en cours" else "", 13, accent, true)
                 .apply { setPadding(0, dp(2), 0, 0) })
@@ -472,14 +453,9 @@ internal class VideoDetails(a: MainActivity) : Ui(a) {
         val scroll = ScrollView(a).apply { addView(list) }
         val rowHeight = dp(if (thumbnails) 76 else 58)
         sheet.addView(scroll, LinearLayout.LayoutParams(-1, minOf(rowHeight * chapters.size, (a.frame.height * .63f).toInt())))
-        shell.addView(sheet)
         dialog.setContentView(shell)
         dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, -2)
-            setGravity(Gravity.BOTTOM)
-        }
+        dialog.atBottom()
         // Le chapitre en cours visible à l’ouverture (un peu de la ligne précédente au-dessus).
         currentRow?.let { target -> scroll.post { scroll.scrollTo(0, maxOf(0, target.top - dp(24))) } }
         a.motion.sheetMotion(dialog, shell)

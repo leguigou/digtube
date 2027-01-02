@@ -6,7 +6,6 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -50,8 +49,7 @@ internal class Avatars(a: MainActivity) : Ui(a) {
             val catalog = Catalog(library.apiKey)
             a.imageLoader.images.execute {
                 val found = runCatching { catalog.avatars(batch) }.getOrDefault(emptyMap())
-                a.runOnUiThread {
-                    if (a.isDestroyed) return@runOnUiThread
+                a.onUi {
                     found.forEach { (id, url) -> rememberAvatar(id, url) }
                     batch.filterNot(found::containsKey).forEach { avatarWaiting.remove(it) }
                     if (avatarQueue.isNotEmpty()) avatarQueue.firstOrNull()?.let { next ->
@@ -73,17 +71,16 @@ internal class Avatars(a: MainActivity) : Ui(a) {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(start.toInt(), end.toInt())).apply {
                 shape = GradientDrawable.OVAL
             }
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
+            clipToBackground()
         }
         frame.addView(label(name.trim().take(1).uppercase(Locale.FRENCH).ifBlank { "▶" }, (size * .42f / 1.3f).roundToInt().coerceAtLeast(11),
             Color.WHITE, true).apply {
             gravity = Gravity.CENTER
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }, FrameLayout.LayoutParams(-1, -1))
         val picture = ImageView(a).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         frame.addView(picture, FrameLayout.LayoutParams(-1, -1))
         if (YouTubeLinks.isChannelId(channelId)) {

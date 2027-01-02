@@ -10,7 +10,6 @@ import android.util.LruCache
 import android.util.Xml
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.time.Duration
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -418,8 +417,6 @@ class Library(context: Context) {
         synchronized(activityLock) { save("activity", (listOf(entry) + objects("activity")).take(300)) }
     }
 
-    fun removeChannelLike(id: String) = save("liked_channels", likedChannels().filterNot { it.id == id }.map(::encodeChannel))
-    fun removeLike(id: String) = save("liked", objects("liked").filterNot { it.optString("id") == id })
 
     /** Vrai tant qu’aucune donnée personnelle n’est enregistrée (première installation ou réinstallation). */
     fun isEmpty() = objects("liked").isEmpty() && objects("liked_channels").isEmpty() &&
@@ -1323,13 +1320,10 @@ class Catalog(private val key: String) {
 
     private fun publicPage(url: String, limit: Int = 1_500_000, untilInitialData: Boolean = false, body: JSONObject? = null): String {
         YouTubeGuard.pace(url)
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 10_000
-        connection.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9")
-        // Évite la page de consentement aux cookies, sans accepter de suivi.
-        connection.setRequestProperty("Cookie", "SOCS=CAI")
-        try {
+        return http(url, 8_000, 10_000) { connection ->
+            connection.setRequestProperty("Accept-Language", "fr-FR,fr;q=0.9")
+            // Évite la page de consentement aux cookies, sans accepter de suivi.
+            connection.setRequestProperty("Cookie", "SOCS=CAI")
             if (body != null) {
                 connection.doOutput = true
                 connection.requestMethod = "POST"
@@ -1340,7 +1334,7 @@ class Catalog(private val key: String) {
             if (status !in 200..299) throw googleFailure(status, connection).also { YouTubeGuard.report(it) }
             // Lecture progressive (pas de tampon de [limit] octets alloué d’avance). Avec [untilInitialData], on
             // s’arrête au </script> qui suit ytInitialData : souvent la moitié de la page est ainsi évitée.
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 val page = StringBuilder(256 * 1024)
                 val chunk = CharArray(64 * 1024)
                 var dataAt = -1
@@ -1356,8 +1350,6 @@ class Catalog(private val key: String) {
                 }
                 page.toString()
             }
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -1377,22 +1369,17 @@ class Catalog(private val key: String) {
                 .appendQueryParameter("hl", Locale.getDefault().language)
                 .appendQueryParameter("ie", "utf-8").appendQueryParameter("oe", "utf-8")
                 .appendQueryParameter("q", term).build().toString()
-            val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 4_000
-            connection.readTimeout = 4_000
-            try {
+            return http(url, 4_000, 4_000) { connection ->
                 if (Diagnostics.response(connection) !in 200..299) return emptyList()
                 val charset = Regex("charset=([\\w-]+)").find(connection.contentType.orEmpty())?.groupValues?.get(1)
                 val raw = connection.inputStream.use { it.readBytes() }
                 val text = String(raw, runCatching { charset(charset ?: "UTF-8") }.getOrDefault(Charsets.UTF_8))
                 val array = JSONArray(text.substring(text.indexOf('[').coerceAtLeast(0)))
                 val list = array.optJSONArray(1) ?: return emptyList()
-                return List(list.length()) { index ->
+                List(list.length()) { index ->
                     // Selon le client, une suggestion est une chaîne ou un tableau dont le premier élément est le texte.
                     list.optJSONArray(index)?.optString(0) ?: list.optString(index)
                 }.filter(String::isNotBlank).take(8)
-            } finally {
-                connection.disconnect()
             }
         }
     }
@@ -1472,22 +1459,17 @@ object AndroidIdentity {
 fun <T> connect(url: String, key: String? = null, accessToken: String? = null,
                 read: (InputStream) -> T): T {
     YouTubeGuard.pace(url)
-    val connection = URL(url).openConnection() as HttpURLConnection
-    connection.connectTimeout = 8_000
-    connection.readTimeout = 10_000
-    connection.instanceFollowRedirects = key == null && accessToken == null
-    if (key != null) {
-        connection.setRequestProperty("X-Goog-Api-Key", key)
-        AndroidIdentity.packageName?.let { connection.setRequestProperty("X-Android-Package", it) }
-        AndroidIdentity.certSha1?.let { connection.setRequestProperty("X-Android-Cert", it) }
-    }
-    if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
-    try {
+    return http(url, 8_000, 10_000) { connection ->
+        connection.instanceFollowRedirects = key == null && accessToken == null
+        if (key != null) {
+            connection.setRequestProperty("X-Goog-Api-Key", key)
+            AndroidIdentity.packageName?.let { connection.setRequestProperty("X-Android-Package", it) }
+            AndroidIdentity.certSha1?.let { connection.setRequestProperty("X-Android-Cert", it) }
+        }
+        if (accessToken != null) connection.setRequestProperty("Authorization", "Bearer $accessToken")
         val status = Diagnostics.response(connection)
         if (status !in 200..299) throw googleFailure(status, connection).also { if (YouTubeGuard.isYouTube(url)) YouTubeGuard.report(it) }
-        return connection.inputStream.use(read)
-    } finally {
-        connection.disconnect()
+        connection.inputStream.use(read)
     }
 }
 

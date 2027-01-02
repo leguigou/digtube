@@ -18,7 +18,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
-import android.text.TextUtils
 import android.util.LruCache
 import android.view.Gravity
 import android.view.MotionEvent
@@ -263,7 +262,7 @@ class MainActivity : Activity() {
             if (next == Screen.HOME) {
                 header.addView(ImageView(this).apply {
                     setImageResource(R.drawable.brand_mark)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    decorative()
                 }, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
                 val title = ui.gradientText(ui.label("DigTube", 24, ui.textColor, true))
                 title.typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -273,7 +272,7 @@ class MainActivity : Activity() {
                 // Bouton rond de l’assistant IA, en dégradé.
                 header.addView(FrameLayout(this).apply {
                     background = RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(ui.fillStart, ui.fillEnd)).apply { shape = GradientDrawable.OVAL }, null)
+                        ui.brandOval(), null)
                     elevation = ui.dp(3).toFloat()
                     contentDescription = "Assistant IA"
                     tooltipText = "Assistant IA"
@@ -298,13 +297,12 @@ class MainActivity : Activity() {
                     else -> next.title
                 }
                 header.addView(ui.label(title, 20, ui.textColor, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
+                    lines(1)
                     typeface = Typeface.create("sans-serif", Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 if (next == Screen.SETTINGS) settingsScreen.settingsPage?.let { page ->
                     header.addView(ui.icon(page.glyph, settingsScreen.settingTint(page)).apply {
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        decorative()
                     }, LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)).apply { setMargins(ui.dp(6), 0, ui.dp(12), 0) })
                 }
                 if (next == Screen.LIBRARY)
@@ -491,13 +489,10 @@ class MainActivity : Activity() {
         }
     }
 
-    internal fun playFromChannel(video: Video) = playback.watch(video, Screen.CHANNEL)
-
-    internal fun playShortsFromChannel(videos: List<Video>, index: Int) = shortPlayer.openShorts(videos, index, Screen.CHANNEL)
-
-    internal fun rerenderChannel() = show(Screen.CHANNEL, pageScroll.readingOrigin?.scrollY ?: 0)
-
     internal fun remember(videos: List<Video>) = videos.forEach { knownVideos.put(it.id, it) }
+
+    /** Sur le fil d’affichage, sauf si l’écran a été fermé entre-temps. */
+    internal fun onUi(block: () -> Unit) = runOnUiThread { if (!isDestroyed) block() }
 
     internal fun <T> load(block: () -> T, done: (T) -> Unit) = task(block, done = done)
 
@@ -519,8 +514,6 @@ class MainActivity : Activity() {
             }
         }
     }
-
-    internal fun browse(uri: Uri) = openExternal(uri)
 
     internal fun <T> task(block: () -> T, reportError: Boolean = true, done: (T) -> Unit) {
         val expected = generation

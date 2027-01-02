@@ -3,6 +3,7 @@ package fr.digtube
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.database.sqlite.transaction
 import java.io.File
 
 /** Données reconstructibles, séparées de history.db et des sauvegardes personnelles. */
@@ -33,14 +34,7 @@ internal class FeedDatabase(context: Context, private val name: String) :
     }
 
     fun transaction(action: (SQLiteDatabase) -> Unit) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            action(db)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        writableDatabase.transaction { action(this) }
     }
 
     fun size() = listOf("", "-wal", "-shm", "-journal").sumOf { File(file.path + it).length() }

@@ -119,7 +119,16 @@ DigTube n’a qu’un utilisateur. Une conversion de données ne sert donc qu’
 | Mesure « Conversion des anciennes données » (`history_migration`) | `Catalog.kt` (`StorageTiming.OPERATIONS`), `StorageTimingTest` | Chronométrer la copie | Avec la ligne précédente |
 | Étape de la base en version 2 (colonnes `captures`, `captured_at`) | `HistoryDatabase.kt`, `onUpgrade()` | Captures d’écran (0.6.4) | Oui, dès que la 0.6.4 a été ouverte une fois. Au nettoyage, garder le numéro de version de la base (on ne peut pas le faire baisser) ; seules les étapes partent, `onCreate()` crée déjà la structure finale |
 | Ancien réglage `shorts_discovery_mode` | `Catalog.kt` (`shortFeedMode`), `ShortRecommendations.kt` (`ShortFeedMode.restore`) | Ancien mode du fil Shorts, converti à la première modification du réglage | À vérifier : le réglage du fil Shorts a-t-il été modifié au moins une fois depuis ? |
-| Complément du titre des J’aime enregistrés sans titre | `MainActivity.kt` (liste des J’aime, « anciens J’aime ») | Anciens J’aime qui ne gardaient que l’identifiant | À vérifier : s’assurer qu’aucun J’aime récent n’est encore enregistré sans titre avant de retirer |
+| Complément du titre des J’aime enregistrés sans titre | `VideoCards.kt` (`compactRow`, « anciens J’aime ») | Anciens J’aime qui ne gardaient que l’identifiant | À vérifier : s’assurer qu’aucun J’aime récent n’est encore enregistré sans titre avant de retirer |
+
+## Organisation du code
+
+- `MainActivity` : cycle de vie, passage d’un écran à l’autre (`show`) et création des composants. Rien d’autre.
+- **Un fichier par écran** : `HomeScreen`, `SearchScreen`, `ShortsScreen`, `ChannelsScreen`, `ChannelPage`, `LibraryScreen`, `HistoryScreen`, `SettingsScreen`… Chaque classe garde son propre état.
+- **Services partagés** : `Player`, `ShortPlayer`, `ImageLoader`, `Avatars`, `FeedLoader`, `HomePosts`, `Captures`, `DataTransfer`…
+- **Interface commune** : ces classes héritent de `Ui` (couleurs, `dp`). Les éléments réutilisables sont dans `Widgets.kt` (boutons, pastilles, cartes), `Sheets.kt` (feuilles du bas) et `Motion.kt` (animations).
+- `Requests` : tous les codes de demandes au système (choix d’un fichier, autorisation). En ajouter un nouveau ici, jamais ailleurs.
+- `Http.kt` : ouverture et fermeture des connexions réseau.
 
 ## Compilation
 

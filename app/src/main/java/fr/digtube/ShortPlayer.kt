@@ -1,10 +1,8 @@
 package fr.digtube
 
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.icu.text.CompactDecimalFormat
 import android.net.Uri
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -192,7 +190,7 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
         val directPlayer = a.playback.direct.takeIf { web == null }
         // Flux direct : appui = pause / lecture, avec une icône au centre.
         val pauseBadge = icon(Glyph.PLAY, white).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x66000000) }
+            background = oval(0x66000000)
             setPadding(dp(18), dp(18), dp(18), dp(18))
             visibility = View.GONE
         }
@@ -263,7 +261,7 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
         })
         fun railAction(glyph: Glyph, text: String, ink: Int = white, action: (FrameLayout, TextView) -> Unit): Pair<FrameLayout, TextView> {
             val button = FrameLayout(a).apply {
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40000000) }
+                background = oval(0x40000000)
                 foreground = ripple(Color.TRANSPARENT, PILL)
                 isFocusable = true
                 contentDescription = text
@@ -272,7 +270,7 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
             val caption = label(text, 12, white, true).apply {
                 gravity = Gravity.CENTER
                 setShadowLayer(dp(3).toFloat(), 0f, 0f, 0x99000000.toInt())
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                decorative()
             }
             button.setOnClickListener { action(button, caption) }
             rail.addView(button, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(14) })
@@ -288,9 +286,8 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
             button.stateDescription = if (enabled) "Activé" else "Désactivé"
             (button.getChildAt(0) as ImageView).setImageDrawable(
                 GlyphDrawable(if (enabled) Glyph.AUTO_ON else Glyph.AUTO_OFF, white))
-            button.background = if (enabled) GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }
-                else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40000000) }
+            button.background = if (enabled) brandOval()
+                else oval(0x40000000)
         }
         val auto = railAction(Glyph.AUTO_OFF, "Enchaîner les Shorts") { button, _ ->
             val enabled = !library.autoAdvanceShorts
@@ -344,7 +341,7 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
         railAction(Glyph.COMMENT, "Commentaires") { _, _ -> a.videoDetails.showComments(current) }
         railAction(Glyph.SHARE, "Partager") { _, _ -> a.videoDetails.share(current) }
         val channelSlot = FrameLayout(a).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(white) }
+            background = oval(white)
             setPadding(dp(2), dp(2), dp(2), dp(2))
         }
         // Avatar avec la pastille « + » dessous tant que la chaîne n’est pas suivie (comme TikTok).
@@ -354,8 +351,7 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
         val info = column().apply { setPadding(dp(16), dp(4), dp(8), dp(8)) }
         val creator = row()
         val handle = label("", 16, white, true).apply {
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            lines(1)
             setPadding(dp(10), 0, dp(10), 0)
             setShadowLayer(dp(3).toFloat(), 0f, 0f, 0x99000000.toInt())
             setOnClickListener {
@@ -372,8 +368,7 @@ internal class ShortPlayer(a: MainActivity) : Ui(a) {
         creator.addView(follow)
         info.addView(creator)
         val title = label(video.label, 16, white).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+            lines(2)
             setPadding(0, dp(10), 0, 0)
             setShadowLayer(dp(3).toFloat(), 0f, 0f, 0x99000000.toInt())
         }

@@ -1,8 +1,6 @@
 package fr.digtube
 
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import kotlin.math.abs
@@ -70,17 +68,12 @@ internal object SponsorBlock {
 
     /** Appel réseau (hors fil principal) : liste vide si la vidéo n’a aucun passage signalé. */
     fun fetch(videoId: String): List<SkipSegment> {
-        val connection = URL(url(videoId)).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 6_000
-            connection.readTimeout = 6_000
+        return http(url(videoId), 6_000, 6_000) { connection ->
             connection.setRequestProperty("User-Agent", "DigTube")
             val code = connection.responseCode
             if (code == 404) return emptyList()
             if (code !in 200..299) throw IOException("SponsorBlock : HTTP $code")
-            return parse(connection.inputStream.bufferedReader().use { it.readText() }, videoId)
-        } finally {
-            connection.disconnect()
+            parse(connection.inputStream.bufferedReader().use { it.readText() }, videoId)
         }
     }
 }

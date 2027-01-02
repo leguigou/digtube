@@ -4,8 +4,6 @@ import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.Html
 import android.text.InputFilter
@@ -23,8 +21,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** Transcription d’une vidéo à partir de ses sous-titres WebVTT (YouTube). Sans appel réseau : testable. */
 internal object VideoTranscript {
@@ -168,12 +164,8 @@ internal class VideoChat(a: MainActivity) : Ui(a) {
         }
         val session = sessions.getOrPut(video.id) { Session() }
         val dialog = Dialog(a)
-        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(8)) }
-        val sheet = column().apply {
-            background = rounded(card, 24)
-            setPadding(dp(12), dp(12), dp(12), dp(10))
-            elevation = dp(6).toFloat()
-        }
+        val sheet = sheetCard().apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
+        val shell = sheetShell(sheet, 8)
         sheet.addView(sheetHead("Questions sur cette vidéo", dialog), LinearLayout.LayoutParams(-1, -2))
         val source = label("", 12, muted).apply { setPadding(dp(12), 0, dp(12), dp(6)) }
         sheet.addView(source)
@@ -219,11 +211,11 @@ internal class VideoChat(a: MainActivity) : Ui(a) {
             Thread {
                 val answer = runCatching {
                     val context = session.context ?: build(video, session).also { session.context = it }
-                    a.runOnUiThread { if (!a.isDestroyed) source.text = sourceLine(session, config) }
+                    a.onUi { source.text = sourceLine(session, config) }
                     client.converse(VideoChatText.system(context, session.transcript), turns)
                 }
-                a.runOnUiThread {
-                    if (a.isDestroyed || session.client !== client) return@runOnUiThread
+                a.onUi {
+                    if (session.client !== client) return@onUi
                     session.client = null
                     session.busy = false
                     answer.onSuccess { session.turns += "assistant" to VideoChatText.clean(it) }
@@ -241,7 +233,7 @@ internal class VideoChat(a: MainActivity) : Ui(a) {
         }
         val send = FrameLayout(a).apply {
             background = RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }, null)
+                brandOval(), null)
             contentDescription = "Envoyer la question"
             isFocusable = true
             addView(icon(Glyph.SEND, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
@@ -270,7 +262,7 @@ internal class VideoChat(a: MainActivity) : Ui(a) {
         source.text = sourceLine(session, config)
         render()
 
-        shell.addView(sheet, LinearLayout.LayoutParams(-1, -1))
+        sheet.layoutParams = LinearLayout.LayoutParams(-1, -1)
         dialog.setContentView(shell)
         dialog.setOnDismissListener {
             // Question en cours abandonnée : elle n’apparaît pas sans réponse à la réouverture.
@@ -278,12 +270,7 @@ internal class VideoChat(a: MainActivity) : Ui(a) {
             session.client?.cancel(); session.client = null; session.busy = false
         }
         dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, (a.resources.displayMetrics.heightPixels * .78f).toInt())
-            setGravity(Gravity.BOTTOM)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
+        dialog.atBottom((a.resources.displayMetrics.heightPixels * .78f).toInt())?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         a.motion.sheetMotion(dialog, shell)
     }
 
@@ -308,13 +295,8 @@ internal class VideoChat(a: MainActivity) : Ui(a) {
     }
 
     private fun download(url: String): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 20_000
-        return try {
+        return http(url, 10_000, 20_000) { connection ->
             if (connection.responseCode !in 200..299) "" else connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-        } finally {
-            connection.disconnect()
         }
     }
 

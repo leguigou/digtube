@@ -356,7 +356,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         val host = surface.parent as? FrameLayout ?: return false
         val still = overlay ?: ImageView(view.context).apply {
             scaleType = ImageView.ScaleType.FIT_XY
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
             host.addView(this, host.indexOfChild(surface) + 1, FrameLayout.LayoutParams(-1, -1))
             this@PausedFrames.overlay = this
         }

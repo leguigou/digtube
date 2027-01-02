@@ -233,8 +233,8 @@ internal class LibraryScreen(a: MainActivity) : Ui(a) {
     fun loadProfilePictures() {
         val owner = profileOwner
         profileStorage.load(owner) { pictures ->
-            a.runOnUiThread {
-                if (a.isDestroyed || owner != profileOwner || pictures == profilePictures) return@runOnUiThread
+            a.onUi {
+                if (owner != profileOwner || pictures == profilePictures) return@onUi
                 profilePictures = pictures
                 a.navigationBar.capsuleBar = null
                 if (a.screen == Screen.LIBRARY) a.show(a.screen, a.pageScroll.readingOrigin?.scrollY ?: 0) else a.navigationBar.refreshRail()
@@ -244,8 +244,7 @@ internal class LibraryScreen(a: MainActivity) : Ui(a) {
 
     fun changeProfileImage(owner: String, kind: ProfileImage, uri: Uri?) {
         profileStorage.change(owner, kind, uri) { success ->
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 if (!success) notice("Modification impossible. Réessaie avec une autre image.")
                 else if (owner == profileOwner) {
                     loadProfilePictures()
@@ -284,7 +283,7 @@ internal class LibraryScreen(a: MainActivity) : Ui(a) {
     fun personalAvatar(channel: Channel?, size: Int, clickable: Boolean = false): View {
         val local = profilePictures.avatar
         if (local != null) return ImageView(a).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
+            background = oval(surface)
             clipToOutline = true
             scaleType = ImageView.ScaleType.CENTER_CROP
             setImageBitmap(local)

@@ -56,7 +56,7 @@ internal object DustEffect {
         sample?.recycle()
         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         val dust = Dust(view.context, grains, cell, density)
-        dust.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        dust.decorative()
         dust.elevation = 12f * density
         root.addView(dust, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // La vraie carte disparaît d’un coup : la poussière prend sa place au pixel près.

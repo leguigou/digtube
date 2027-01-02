@@ -99,8 +99,7 @@ internal class AiSettings(a: MainActivity) : Ui(a) {
                 "On vérifie ta clé…", "On récupère la liste des modèles…"), compact = true))
             Thread {
                 val outcome = runCatching { AiClient(probe).models() }
-                a.runOnUiThread {
-                    if (a.isDestroyed) return@runOnUiThread
+                a.onUi {
                     outcome.onSuccess { list ->
                         available = list
                         config = current(); library.ai = config
@@ -176,8 +175,7 @@ internal class AiSettings(a: MainActivity) : Ui(a) {
             Thread {
                 val started = System.currentTimeMillis()
                 val outcome = runCatching { AiClient(probe).chat("Tu réponds en un mot.", "Réponds simplement : OK", maxTokens = 20) }
-                a.runOnUiThread {
-                    if (a.isDestroyed) return@runOnUiThread
+                a.onUi {
                     a.settingsScreen.showKeyResult(result, outcome.fold(
                         { KeyResult(true, "Le modèle répond (${(System.currentTimeMillis() - started) / 100 / 10.0} s).", it.trim().take(120)) },
                         { KeyResult(false, (it as? AiFailure)?.message ?: "Échec de l’essai.",

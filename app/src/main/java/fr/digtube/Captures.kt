@@ -7,7 +7,6 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Handler
@@ -26,8 +25,6 @@ import android.widget.LinearLayout
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
-import java.net.HttpURLConnection
-import java.net.URL
 
 private const val CAPTURE_BANNER = "digtube_capture_banner"
 
@@ -220,10 +217,7 @@ internal class Captures(a: MainActivity) : Ui(a) {
         a.imageLoader.images.execute {
             var mimeType = "image/jpeg"
             val saved = runCatching {
-                val connection = URL(url).openConnection() as HttpURLConnection
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 15_000
-                try {
+                http(url, 8_000, 15_000) { connection ->
                     check(connection.responseCode in 200..299)
                     val mime = connection.contentType?.substringBefore(';')?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
                     mimeType = mime
@@ -258,8 +252,6 @@ internal class Captures(a: MainActivity) : Ui(a) {
                         throw failure
                     }
                     output
-                } finally {
-                    connection.disconnect()
                 }
             }
             // Aperçu réduit pour la bannière, relu depuis le fichier enregistré.
@@ -273,17 +265,16 @@ internal class Captures(a: MainActivity) : Ui(a) {
                     }
                 }.getOrNull()
             }
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 if (uri == null) {
                     button?.let(SaveEffect::failed)
                     notice("L’image n’a pas pu être téléchargée.")
-                    return@runOnUiThread
+                    return@onUi
                 }
                 button?.let { SaveEffect.saved(it, ink, palette) }
-                if (preview == null) { notice("Image enregistrée dans Images/DigTube."); return@runOnUiThread }
+                if (preview == null) { notice("Image enregistrée dans Images/DigTube."); return@onUi }
                 val root = button?.takeIf { it.isAttachedToWindow }?.rootView?.findViewById<FrameLayout>(android.R.id.content)
-                    ?: a.findViewById(android.R.id.content) ?: return@runOnUiThread
+                    ?: a.findViewById(android.R.id.content) ?: return@onUi
                 fun banner() = captureBanner(preview, uri, "Image enregistrée", "Images/DigTube", mimeType, root)
                 // L’image affichée file vers l’emplacement de la miniature dans la bannière, puis la bannière monte.
                 if (source != null && root.height > 0) {
@@ -340,7 +331,7 @@ internal class Captures(a: MainActivity) : Ui(a) {
         // Boutons ronds à icône : Voir (image) et Partager.
         fun round(glyph: Glyph, description: String, action: () -> Unit) = FrameLayout(a).apply {
             background = RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (night) 0x33FFFFFF else 0x14000000) }, null)
+                oval(if (night) 0x33FFFFFF else 0x14000000), null)
             contentDescription = description
             isFocusable = true
             addView(icon(glyph, accent), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))

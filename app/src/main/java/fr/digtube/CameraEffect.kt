@@ -23,11 +23,7 @@ internal object CameraEffect {
         button.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         if (!LikeEffect.animate()) return
         LikeEffect.runFrames(420, { t ->
-            val scale = when {
-                t < .2f -> 1f - .3f * (t / .2f)
-                t < .55f -> .7f + .5f * ((t - .2f) / .35f)
-                else -> 1.2f - .2f * ((t - .55f) / .45f)
-            }
+            val scale = LikeEffect.squash(t, .2f, .7f, .55f, 1.2f)
             button.scaleX = scale
             button.scaleY = scale
             button.rotation = if (t < .55f) -10f * sin(t / .55f * PI.toFloat()) else 0f
@@ -38,7 +34,7 @@ internal object CameraEffect {
         val rootOrigin = IntArray(2).also(root::getLocationInWindow)
         val spark = Spark(button.context, origin[0] - rootOrigin[0] + button.width / 2f,
             origin[1] - rootOrigin[1] + button.height / 2f, button.resources.displayMetrics.density)
-        spark.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        spark.decorative()
         spark.elevation = 14f * button.resources.displayMetrics.density
         root.addView(spark, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         LikeEffect.runFrames(520, { spark.progress = it; spark.invalidate() }) { root.removeView(spark) }
@@ -54,7 +50,7 @@ internal object CameraEffect {
             setBackgroundColor(Color.WHITE)
             alpha = 0f
             elevation = 13f * resources.displayMetrics.density
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         root.addView(veil, ViewGroup.MarginLayoutParams(area.width, area.height).apply {
             leftMargin = origin[0] - rootOrigin[0]

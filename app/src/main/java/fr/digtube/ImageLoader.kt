@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.LruCache
-import android.view.View
 import android.widget.ImageView
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -50,7 +49,7 @@ internal class ImageLoader(a: MainActivity) : Ui(a) {
             ?: "https://i.ytimg.com/vi/${video.id}/hqdefault.jpg"
         val image = FeedThumbnail(a).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         // L’adresse de la miniature d’une même vidéo peut changer d’une source à l’autre (flux public, API, page
         // YouTube) : l’image déjà affichée pour cette vidéo sert de remplaçant, la nouvelle la remplace sans fondu.
@@ -88,7 +87,7 @@ internal class ImageLoader(a: MainActivity) : Ui(a) {
     fun postImage(url: String, fullscreen: Boolean): ImageView {
         val image = FeedThumbnail(a, carousel = true, edge = if (fullscreen) 2048 else POST_IMAGE_EDGE).apply {
             scaleType = if (fullscreen) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         if (!url.startsWith("https://")) return image
         val kind = ImageKind.of(url)
@@ -100,7 +99,7 @@ internal class ImageLoader(a: MainActivity) : Ui(a) {
     fun image(url: String, kind: ImageKind = ImageKind.of(url), onBitmap: ((Bitmap) -> Unit)? = null): ImageView {
         val image = ImageView(a).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         loadImage(url, image, kind, onBitmap)
         return image
@@ -113,7 +112,7 @@ internal class ImageLoader(a: MainActivity) : Ui(a) {
     fun frameImage(frame: ChapterFrame, fallback: String?): ImageView {
         val image = ImageView(a).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         val key = "${frame.url}#${frame.left},${frame.top}"
         thumbnails.get(key)?.let { image.setImageBitmap(it); return image }
@@ -128,11 +127,10 @@ internal class ImageLoader(a: MainActivity) : Ui(a) {
             val cut = sheet?.takeIf { frame.left + frame.width <= it.width && frame.top + frame.height <= it.height }
                 ?.let { runCatching { Bitmap.createBitmap(it, frame.left, frame.top, frame.width, frame.height) }.getOrNull() }
             if (cut != null) thumbnails.put(key, cut)
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 if (cut == null) {
                     fallback?.takeIf { it.isNotBlank() }?.let { loadImage(it, image) }
-                    return@runOnUiThread
+                    return@onUi
                 }
                 image.setImageBitmap(cut)
                 image.alpha = 0f

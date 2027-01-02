@@ -6,10 +6,8 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,8 +24,7 @@ internal class AccountPanel(a: MainActivity) : Ui(a) {
         val panel = column().apply {
             background = rounded(card, 24)
             elevation = dp(2).toFloat()
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
+            clipToBackground()
         }
         val profile = account.profile
         val main = profile?.channels?.firstOrNull()
@@ -48,7 +45,7 @@ internal class AccountPanel(a: MainActivity) : Ui(a) {
 
         // Avatar à cheval sur le bandeau, cerclé de la couleur de la carte.
         val ring = FrameLayout(a).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(card) }
+            background = oval(card)
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(a.libraryScreen.personalAvatar(main, 68, clickable = true), FrameLayout.LayoutParams(-1, -1))
         }
@@ -81,8 +78,7 @@ internal class AccountPanel(a: MainActivity) : Ui(a) {
         }
         content.addView(label(name, 20, textColor, true).apply {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            lines(1)
             setPadding(0, dp(6), 0, 0)
         })
         val status = row().apply { setPadding(0, dp(4), 0, 0) }
@@ -91,9 +87,9 @@ internal class AccountPanel(a: MainActivity) : Ui(a) {
             account.loading -> 0xFFF5B400.toInt() to "Connexion à Google en cours…"
             else -> muted to "Non connecté · tes J’aime restent sur ce téléphone"
         }
-        status.addView(View(a).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(dot) } },
+        status.addView(View(a).apply { background = oval(dot) },
             LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
-        status.addView(label(statusText, 14, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        status.addView(label(statusText, 14, muted).apply { lines(1) })
         content.addView(status)
 
         // Chiffres clés, tous stockés sur le téléphone.
@@ -110,7 +106,7 @@ internal class AccountPanel(a: MainActivity) : Ui(a) {
             val cell = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
             cell.addView(gradientText(label("$count", 20, textColor, true)).apply {
                 typeface = Typeface.create("sans-serif", Typeface.BOLD); gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2))
-            cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.CENTER },
+            cell.addView(label(caption, 12, muted).apply { lines(1); gravity = Gravity.CENTER },
                 LinearLayout.LayoutParams(-1, -2))
             stats.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
         }

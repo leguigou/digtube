@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.ColorDrawable
-import android.text.TextUtils
 import android.util.Size
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -130,8 +129,8 @@ internal class CaptureGallery(a: MainActivity, private val worker: ExecutorServi
                     entry.copy(source = source.copy(video = past.video.copy(explicitShort = past.short)))
                 else entry
             }
-            runOnUiThread {
-                if (isDestroyed || ticket != revision || grid !== list) return@runOnUiThread
+            a.onUi {
+                if (ticket != revision || grid !== list) return@onUi
                 val message = list.emptyView as LinearLayout
                 message.removeAllViews()
                 val incomplete = result == null || result.partial
@@ -207,8 +206,7 @@ internal class CaptureGallery(a: MainActivity, private val worker: ExecutorServi
         val top = row()
         top.addView(iconButton(Glyph.BACK, "Retour", Color.WHITE) { dialog.dismiss() })
         top.addView(label(title(entry.source), 16, Color.WHITE, true).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+            lines(2)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(iconButton(Glyph.TRASH, "Supprimer la capture", Color.WHITE) {
             confirmSheet(Glyph.TRASH, "Supprimer cette capture ?",
@@ -265,7 +263,6 @@ internal class CaptureGallery(a: MainActivity, private val worker: ExecutorServi
         }
     }
 }
-
 
 internal fun galleryColumns(current: Int, scale: Float): Int = when {
     scale >= 1.22f -> current - 1

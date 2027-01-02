@@ -4,17 +4,14 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.text.Editable
 import android.text.SpannableString
-import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -152,8 +149,7 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
                 }
                 if (leads.isNotEmpty()) break
             }
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 luckyBusy = false
                 val error = failure
                 if (error != null && leads.isEmpty()) {
@@ -227,19 +223,18 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
             val tile = row().apply {
                 setPadding(dp(12), dp(12), dp(4), dp(8))
                 background = ripple(Color.TRANSPARENT, 18)
-                isFocusable = true
-                setOnClickListener { a.channelsScreen.openChannel(channel) }
+                onTap { a.channelsScreen.openChannel(channel) }
             }
             box.addView(tile)
             tile.addView(a.avatars.avatar(profile.id, profile.name, 44, clickable = false), LinearLayout.LayoutParams(dp(44), dp(44)))
             val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
-            copy.addView(label(profile.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            copy.addView(label(profile.name, 16, textColor, true).apply { lines(1) })
             val details = listOfNotNull(profile.handle.ifBlank { null },
                 profile.subscribers?.let { countLabel(it, "abonné", "abonnés") }).joinToString(" · ")
-            if (details.isNotBlank()) copy.addView(label(details, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            if (details.isNotBlank()) copy.addView(label(details, 13, muted).apply { lines(1) })
             if (exact) copy.addView(label("✓ Correspondance exacte", 12, accent, true).apply { setPadding(0, dp(2), 0, 0) })
             else if (profile.description.isNotBlank()) copy.addView(label(profile.description.replace('\n', ' '), 12, muted).apply {
-                maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                lines(1) })
             tile.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
             val followed = library.isFollowed(channel.id)
             tile.addView(button(if (followed) "Abonné" else "S’abonner", !followed, if (followed) Glyph.CHECK else Glyph.PLUS) {
@@ -279,7 +274,7 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
         fun fill() {
             more.removeAllViews()
             if (profile.description.isNotBlank()) more.addView(label(profile.description.trim(), 13, muted).apply {
-                maxLines = 3; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(2), 0, dp(2), dp(8)) })
+                lines(3); setPadding(dp(2), 0, dp(2), dp(8)) })
             profile.videoCount?.let { more.addView(label(countLabel(it, "vidéo publiée", "vidéos publiées"), 12, muted, true)
                 .apply { setPadding(dp(2), 0, 0, dp(6)) }) }
             val videos = channelPreviews[profile.id]
@@ -289,8 +284,7 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
                     val catalog = Catalog(library.apiKey)
                     a.imageLoader.images.execute {
                         val found = runCatching { catalog.feed(profile.id).second }.getOrDefault(emptyList())
-                        a.runOnUiThread {
-                            if (a.isDestroyed) return@runOnUiThread
+                        a.onUi {
                             channelPreviews[profile.id] = found.take(12)
                             a.remember(found)
                             if (more.isAttachedToWindow && profile.id in expandedChannels) fill()
@@ -313,15 +307,14 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
                         val height = if (shortClip) dp(150) else dp(94)
                         item.addView(FrameLayout(a).apply {
                             background = rounded(surface, 12)
-                            outlineProvider = ViewOutlineProvider.BACKGROUND
-                            clipToOutline = true
+                            clipToBackground()
                             addView(a.imageLoader.thumbnail(video), FrameLayout.LayoutParams(-1, -1))
                             if (shortClip) addView(label("Short", 12, Color.WHITE, true).apply {
                                 background = rounded(0xAA000000.toInt(), 6); setPadding(dp(5), dp(1), dp(5), dp(1))
                             }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(5), 0, 0, dp(5)) })
                         }, LinearLayout.LayoutParams(width, height))
                         item.addView(label(video.title, 12, textColor, true).apply {
-                            maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(2), dp(5), dp(2), 0)
+                            lines(2); setPadding(dp(2), dp(5), dp(2), 0)
                         }, LinearLayout.LayoutParams(width, -2))
                         strip.addView(item, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(10) })
                     }
@@ -386,7 +379,7 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
         bar.addView(clear, LinearLayout.LayoutParams(dp(40), dp(40)))
         val go = FrameLayout(a).apply {
             background = RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL },
+                brandOval(),
                 null)
             elevation = dp(3).toFloat()
             contentDescription = "Chercher"
@@ -422,8 +415,7 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
                     setPadding(dp(12), dp(4), dp(2), dp(4))
                     minimumHeight = dp(48)
                     background = ripple(Color.TRANSPARENT, 12)
-                    isFocusable = true
-                    setOnClickListener { send(text) }
+                    onTap { send(text) }
                 }
                 line.addView(icon(if (text in recent) Glyph.HISTORY else Glyph.SEARCH, muted), LinearLayout.LayoutParams(dp(20), dp(20)))
                 // La partie déjà tapée reste normale, la complétion proposée est en gras.
@@ -432,8 +424,7 @@ internal class SearchScreen(a: MainActivity) : Ui(a) {
                 if (start < text.length) shown.setSpan(StyleSpan(Typeface.BOLD), start, text.length, 0)
                 line.addView(label("", 16, textColor).apply {
                     setText(shown)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
+                    lines(1)
                     setPadding(dp(14), 0, dp(8), 0)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 // Flèche « compléter » : recopie la suggestion dans le champ sans lancer la recherche.

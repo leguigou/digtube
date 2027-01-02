@@ -5,7 +5,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -105,16 +104,13 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
         fun rangeButton(text: String, set: Boolean, action: () -> Unit) = label(text, 14, if (set) accent else textColor, true).apply {
             gravity = Gravity.CENTER_VERTICAL
             minHeight = dp(42)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            lines(1)
             setPadding(dp(12), 0, dp(12), 0)
             background = RippleDrawable(ColorStateList.valueOf(0x263446a3),
                 GradientDrawable().apply { setColor(if (set) accentSurface else surface); cornerRadius = dp(PILL).toFloat()
                     setStroke(dp(1), if (set) accent else line) }, null)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.HISTORY, if (set) accent else muted, dp(16)), null, null, null)
-            compoundDrawablePadding = dp(6)
-            isFocusable = true
-            setOnClickListener { action() }
+            startGlyph(GlyphDrawable(Glyph.HISTORY, if (set) accent else muted, dp(16)), dp(6))
+            onTap { action() }
         }
         range.addView(rangeButton(watchFrom?.let { "Du ${it.format(format)}" } ?: "Date de début", watchFrom != null) {
             pick(watchFrom) { date -> watchFrom = date; if (watchTo?.isBefore(date) == true) watchTo = date; a.show(Screen.HISTORY) }
@@ -152,10 +148,7 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
             library.watchPage(filtered.subList(start, end)).forEach { entry ->
                 if (watchSort != 2) {
                     val title = historyDay(entry.at)
-                    if (title != group) {
-                        group = title
-                        rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-                    }
+                    group = dayHeader(rows, title, group)
                 }
                 val video = (a.knownVideos.get(entry.video.id) ?: entry.video).let { if (entry.short) it.copy(explicitShort = true) else it }
                 val note = buildString {
@@ -212,10 +205,7 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
         historyPages(entries.size) { rows, start, end ->
             entries.subList(start, end).forEach { entry ->
                 val title = historyDay(entry.at)
-                if (title != group) {
-                    group = title
-                    rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-                }
+                group = dayHeader(rows, title, group)
                 activityRow(rows, entry)
             }
         }
@@ -250,8 +240,7 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
             setPadding(dp(4), dp(8), dp(4), dp(8))
             background = ripple(Color.TRANSPARENT, 12)
             if (video || channel) {
-                isFocusable = true
-                setOnClickListener {
+                onTap {
                     if (video) a.playback.watch(a.knownVideos.get(entry.target) ?: Video(entry.target, title = entry.title,
                         explicitShort = entry.kind == "watch_short" || entry.kind == "save_short"), Screen.HISTORY)
                     else a.channelsScreen.openChannel(Channel(entry.target, entry.title.ifBlank { entry.target }))
@@ -265,7 +254,7 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
         }, LinearLayout.LayoutParams(dp(36), dp(36)))
         val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
         copy.addView(label(action, 14, textColor, true))
-        if (entry.title.isNotBlank()) copy.addView(label(entry.title, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        if (entry.title.isNotBlank()) copy.addView(label(entry.title, 13, muted).apply { lines(1) })
         line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         line.addView(label(DateFormat.getTimeInstance(DateFormat.SHORT, Locale.FRENCH)
             .format(Date(entry.at)), 12, muted))
@@ -293,10 +282,7 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
         historyPages(entries.size) { rows, start, end ->
             entries.subList(start, end).forEach { entry ->
                 val title = historyGroup(entry.at)
-                if (title != group) {
-                    group = title
-                    rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-                }
+                group = dayHeader(rows, title, group)
                 val time = if (entry.at > 0) DateFormat.getTimeInstance(DateFormat.SHORT, Locale.FRENCH)
                     .format(Date(entry.at)) else null
                 if (entry.video != null) {
@@ -322,10 +308,7 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
         historyPages(entries.size) { rows, start, end ->
             entries.subList(start, end).forEach { (video, at) ->
                 val title = historyGroup(at)
-                if (title != group) {
-                    group = title
-                    rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
-                }
+                group = dayHeader(rows, title, group)
                 val time = if (at > 0) DateFormat.getTimeInstance(DateFormat.SHORT, Locale.FRENCH).format(Date(at)) else null
                 a.videoCards.compactRow(rows, a.knownVideos.get(video.id) ?: video, Screen.HISTORY, showChannel = true, note = time?.let { "Écartée à $it" })
                 rows.getChildAt(rows.childCount - 1).setOnLongClickListener {
@@ -337,6 +320,12 @@ internal class HistoryScreen(a: MainActivity) : Ui(a) {
             }
         }
 
+    }
+
+    /** Titre de groupe (jour ou mois) avant la première ligne qui n’est plus dans le groupe [current]. */
+    private fun dayHeader(rows: LinearLayout, title: String, current: String): String {
+        if (title != current) rows.addView(label(title, 14, muted, true).apply { setPadding(dp(4), dp(14), 0, dp(4)) })
+        return title
     }
 
     private fun historyGroup(at: Long): String {

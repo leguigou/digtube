@@ -3,7 +3,6 @@ package fr.digtube
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
-import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -107,8 +106,8 @@ internal class HomeScreen(a: MainActivity) : Ui(a) {
                 val round = a.feedLoader.refreshRound
                 a.feedLoader.feedPool.execute {
                     val saved = a.feedLoader.channelIndex.preview()
-                    a.runOnUiThread {
-                        if (a.isDestroyed || expected != a.generation || round != a.feedLoader.refreshRound) return@runOnUiThread
+                    a.onUi {
+                        if (expected != a.generation || round != a.feedLoader.refreshRound) return@onUi
                         a.feedLoader.snapshotTried = true
                         if (saved.isEmpty()) {
                             a.feedLoader.fetchFeed(status) { videos -> renderFeed(shelf, videos) }
@@ -137,8 +136,8 @@ internal class HomeScreen(a: MainActivity) : Ui(a) {
         val round = Recommender.shuffleSeed xor a.feedLoader.refreshRound.toLong()
         Thread {
             val picks = runCatching { RelatedFeed.build(library, round, hidden) }.getOrDefault(emptyList())
-            a.runOnUiThread {
-                if (a.isDestroyed || relatedCache?.isEmpty() != true) return@runOnUiThread
+            a.onUi {
+                if (relatedCache?.isEmpty() != true) return@onUi
                 relatedCache = picks
                 picks.forEach { a.knownVideos.put(it.video.id, it.video) }
                 if (picks.isNotEmpty() && a.screen == Screen.HOME && shelf.isAttachedToWindow &&
@@ -188,14 +187,13 @@ internal class HomeScreen(a: MainActivity) : Ui(a) {
             val ring = FrameLayout(a).apply {
                 background = if (library.isChannelLiked(channel.id)) GradientDrawable(
                     GradientDrawable.Orientation.TL_BR, intArrayOf(accent, accentEnd)).apply { shape = GradientDrawable.OVAL }
-                    else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(line) }
+                    else oval(line)
                 setPadding(dp(2), dp(2), dp(2), dp(2))
             }
             ring.addView(a.avatars.avatar(channel.id, channel.name, 46, clickable = false), FrameLayout.LayoutParams(dp(46), dp(46)))
             cell.addView(ring, LinearLayout.LayoutParams(dp(50), dp(50)))
             cell.addView(label(channel.name, 12, textColor).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+                lines(1)
                 gravity = Gravity.CENTER
                 setPadding(0, dp(3), 0, 0)
             }, LinearLayout.LayoutParams(dp(58), -2))
@@ -210,7 +208,7 @@ internal class HomeScreen(a: MainActivity) : Ui(a) {
             background = ripple(Color.TRANSPARENT, 12)
             setOnClickListener { a.channelsScreen.channelsTab = ChannelsTab.FOLLOWED; a.show(Screen.CHANNELS) }
             addView(FrameLayout(context).apply {
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
+                background = oval(accentSurface)
                 addView(icon(Glyph.CHEVRON, accent), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
             }, LinearLayout.LayoutParams(dp(50), dp(50)))
             addView(label("Tout voir", 12, accent, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) },
@@ -535,8 +533,8 @@ internal class HomeScreen(a: MainActivity) : Ui(a) {
                 val rankedVideos = library.rank(found.distinctBy(Video::id).filterNot {
                     it.id in watchedIds || it.id in incomingIds
                 })
-                a.runOnUiThread {
-                    if (a.isDestroyed || round != a.feedLoader.refreshRound || homeCards !== renderCards || a.feedLoader.homeFeedShelf !== list) return@runOnUiThread
+                a.onUi {
+                    if (round != a.feedLoader.refreshRound || homeCards !== renderCards || a.feedLoader.homeFeedShelf !== list) return@onUi
                     feedSourceOffset += rss.size
                     if (topic != null) feedSearches++
                     feedOlder.putAll(nextCursors)

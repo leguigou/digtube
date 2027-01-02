@@ -50,7 +50,7 @@ internal object LikeEffect {
             palette = palette,
             muted = muted
         )
-        burst.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        burst.decorative()
         burst.elevation = 12f * view.resources.displayMetrics.density
         root.addView(burst, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         runFrames(if (liked) 950 else 520, { burst.progress = it; burst.invalidate() }) { root.removeView(burst) }
@@ -67,6 +67,13 @@ internal object LikeEffect {
                 if (t < 1f) choreographer.postFrameCallback(this) else onEnd()
             }
         })
+    }
+
+    /** Rebond d’un bouton : écrasé à [low] à l’instant [down], gonflé à [high] à l’instant [up], puis taille normale. */
+    fun squash(t: Float, down: Float, low: Float, up: Float, high: Float) = when {
+        t < down -> 1f - (1f - low) * (t / down)
+        t < up -> low + (high - low) * ((t - down) / (up - down))
+        else -> high - (high - 1f) * ((t - up) / (1f - up))
     }
 
     /** Valeur à l’instant [t] d’une suite d’images clés également espacées, adoucie entre deux clés. */

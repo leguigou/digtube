@@ -10,7 +10,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
-
 /** Réglages → Performances : mode diagnostic, export et mesures de l’historique. */
 internal class DiagnosticsPanel(a: MainActivity) : Ui(a) {
     val diagnosticMonitor by lazy { DiagnosticMonitor(a.window, ::diagnosticStorage, ::diagnosticLocation) }

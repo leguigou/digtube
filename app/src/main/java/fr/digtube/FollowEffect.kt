@@ -36,16 +36,12 @@ internal object FollowEffect {
         val density = view.resources.displayMetrics.density
         val burst = Burst(view.context, origin[0] - rootOrigin[0] + view.width / 2f, origin[1] - rootOrigin[1] + view.height / 2f,
             density, palette)
-        burst.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        burst.decorative()
         burst.elevation = 12f * density
         root.addView(burst, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // Petit saut du bouton.
         LikeEffect.runFrames(520, { t ->
-            val s = when {
-                t < .25f -> 1f - .12f * (t / .25f)
-                t < .6f -> .88f + .22f * ((t - .25f) / .35f)
-                else -> 1.1f - .1f * ((t - .6f) / .4f)
-            }
+            val s = LikeEffect.squash(t, .25f, .88f, .6f, 1.1f)
             view.scaleX = s; view.scaleY = s
         }) { view.scaleX = 1f; view.scaleY = 1f }
         LikeEffect.runFrames(1300, { burst.progress = it; burst.invalidate() }) { root.removeView(burst) }

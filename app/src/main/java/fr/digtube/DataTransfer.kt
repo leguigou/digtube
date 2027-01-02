@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.MediaStore
-import android.text.TextUtils
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -40,7 +39,7 @@ internal class DataTransfer(a: MainActivity) : Ui(a) {
                     setPadding(dp(4), dp(10), dp(4), dp(10))
                 }
                 cell.addView(gradientText(label("$count", 20, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
-                cell.addView(label(caption, 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                cell.addView(label(caption, 12, muted).apply { lines(1) })
                 line.addView(cell, LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) marginStart = dp(8) })
             }
             box.addView(line)
@@ -65,8 +64,7 @@ internal class DataTransfer(a: MainActivity) : Ui(a) {
         head.addView(label("Dernières actions", 16, textColor, true), LinearLayout.LayoutParams(0, -2, 1f))
         if (recent.isNotEmpty()) head.addView(label("Tout voir", 14, accent, true).apply {
             setPadding(dp(10), dp(8), dp(4), dp(8))
-            isFocusable = true
-            setOnClickListener { a.historyScreen.openHistory(2, Screen.SETTINGS) }
+            onTap { a.historyScreen.openHistory(2, Screen.SETTINGS) }
         })
         box.addView(head)
         if (recent.isEmpty()) box.addView(label("Aucune action enregistrée pour l’instant.", 13, muted).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
@@ -160,8 +158,7 @@ internal class DataTransfer(a: MainActivity) : Ui(a) {
                 val content = if (json) library.export() else "\uFEFF" + library.exportCsv()
                 a.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(content.toByteArray(Charsets.UTF_8)) }
             }
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 if (result.isSuccess) {
                     library.note(if (json) "export_json" else "export_csv", "Export ${if (json) "JSON" else "CSV"}")
                     notice("Données exportées.")

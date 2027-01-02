@@ -1,6 +1,5 @@
 package fr.digtube
 
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -31,7 +30,7 @@ internal class Offline(a: MainActivity) : Ui(a) {
             elevation = dp(12).toFloat()
         }
         box.addView(FrameLayout(a).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
+            background = oval(accentSurface)
             addView(icon(Glyph.REFRESH, accent), FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
         }, LinearLayout.LayoutParams(dp(60), dp(60)))
         box.addView(label("Connexion internet interrompue", 18, textColor, true).apply {
@@ -58,8 +57,7 @@ internal class Offline(a: MainActivity) : Ui(a) {
         box.addView(retry, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
         box.addView(label("Continuer hors ligne", 14, muted, true).apply {
             setPadding(dp(12), dp(12), dp(12), dp(4))
-            isFocusable = true
-            setOnClickListener { dismissOffline() }
+            onTap { dismissOffline() }
         })
         shade.addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { setMargins(dp(28), 0, dp(28), 0) })
         root.addView(shade, FrameLayout.LayoutParams(-1, -1))

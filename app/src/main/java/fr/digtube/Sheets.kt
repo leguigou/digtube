@@ -29,21 +29,16 @@ internal fun Ui.confirmSheet(glyph: Glyph, title: String, message: String, confi
     val dialog = Dialog(a)
     // [centered] : fenêtre au milieu de l’écran (confirmation importante) au lieu d’une feuille du bas.
     val shell = column().apply { if (centered) setPadding(dp(24), dp(24), dp(24), dp(24)) else setPadding(dp(8), 0, dp(8), dp(12)) }
-    val sheet = column().apply {
-        background = rounded(card, 24)
-        setPadding(dp(20), dp(20), dp(20), dp(16))
-        elevation = dp(6).toFloat()
-    }
+    val sheet = sheetCard().apply { setPadding(dp(20), dp(20), dp(20), dp(16)) }
     val head = row()
     head.addView(FrameLayout(a).apply {
-        background = if (danger) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(heart) }
-            else GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }
+        background = if (danger) oval(heart)
+            else brandOval()
         addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
     }, LinearLayout.LayoutParams(dp(44), dp(44)))
     head.addView(label(title, 18, textColor, true).apply {
         setPadding(dp(14), 0, 0, 0)
-        maxLines = 3
-        ellipsize = TextUtils.TruncateAt.END
+        lines(3)
         isAccessibilityHeading = true
     }, LinearLayout.LayoutParams(0, -2, 1f))
     sheet.addView(head)
@@ -89,12 +84,8 @@ internal fun Ui.confirmSheet(glyph: Glyph, title: String, message: String, confi
 
 internal fun Ui.optionSheet(title: String, options: List<Triple<Glyph, String, () -> Unit>>) {
     val dialog = Dialog(a)
-    val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
-    val sheet = column().apply {
-        background = rounded(card, 24)
-        setPadding(dp(12), dp(12), dp(12), dp(8))
-        elevation = dp(6).toFloat()
-    }
+    val sheet = sheetCard().apply { setPadding(dp(12), dp(12), dp(12), dp(8)) }
+    val shell = sheetShell(sheet, 12)
     sheet.addView(sheetHead(title, dialog), LinearLayout.LayoutParams(-1, -2))
     val list = column()
     options.forEach { (glyph, name, action) ->
@@ -102,8 +93,7 @@ internal fun Ui.optionSheet(title: String, options: List<Triple<Glyph, String, (
             minimumHeight = dp(52)
             background = ripple(Color.TRANSPARENT, 12)
             setPadding(dp(12), dp(4), dp(12), dp(4))
-            isFocusable = true
-            setOnClickListener { dialog.dismiss(); action() }
+            onTap { dialog.dismiss(); action() }
         }
         item.addView(icon(glyph, accent), LinearLayout.LayoutParams(dp(23), dp(23)))
         item.addView(label(name, 16, textColor).apply { setPadding(dp(16), 0, 0, 0) })
@@ -111,14 +101,9 @@ internal fun Ui.optionSheet(title: String, options: List<Triple<Glyph, String, (
     }
     sheet.addView(ScrollView(a).apply { addView(list) },
         LinearLayout.LayoutParams(-1, minOf(dp(56) * options.size, (a.frame.height * .63f).toInt())))
-    shell.addView(sheet)
     dialog.setContentView(shell)
     dialog.show()
-    dialog.window?.apply {
-        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        setLayout(-1, -2)
-        setGravity(Gravity.BOTTOM)
-    }
+    dialog.atBottom()
     a.motion.sheetMotion(dialog, shell)
 }
 
@@ -131,7 +116,7 @@ internal fun Ui.sheetHead(title: String, dialog: Dialog) = row().apply {
     }, LinearLayout.LayoutParams(0, -2, 1f))
     addView(FrameLayout(a).apply {
         background = RippleDrawable(ColorStateList.valueOf(0x263446a3),
-            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }, null)
+            oval(surface), null)
         contentDescription = "Fermer"
         isFocusable = true
         addView(icon(Glyph.CLOSE, textColor), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
@@ -169,7 +154,7 @@ internal fun Ui.choiceSheet(title: String, subtitle: String?, items: List<String
         LinearLayout.LayoutParams(dp(40), dp(5)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(12) })
     val head = row()
     head.addView(FrameLayout(a).apply {
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }
+        background = brandOval()
         addView(icon(Glyph.SPARK, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
     }, LinearLayout.LayoutParams(dp(40), dp(40)))
     val titles = column().apply { setPadding(dp(12), 0, 0, 0) }
@@ -194,13 +179,12 @@ internal fun Ui.choiceSheet(title: String, subtitle: String?, items: List<String
                 val initial = item.substringAfterLast('/').firstOrNull { it.isLetterOrDigit() }?.uppercaseChar() ?: '•'
                 addView(label(initial.toString(), 16, if (active) Color.WHITE else accent, true).apply {
                     gravity = Gravity.CENTER
-                    background = if (active) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd))
-                        .apply { shape = GradientDrawable.OVAL } else GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accentSurface) }
+                    background = if (active) brandOval() else oval(accentSurface)
                 }, LinearLayout.LayoutParams(dp(36), dp(36)))
                 val names = column().apply { setPadding(dp(12), 0, dp(8), 0) }
                 names.addView(label(item.substringAfterLast('/'), 16, if (active) accent else textColor, true).apply {
                     maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
-                if ('/' in item) names.addView(label(item.substringBeforeLast('/'), 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                if ('/' in item) names.addView(label(item.substringBeforeLast('/'), 12, muted).apply { lines(1) })
                 else if (active) names.addView(label("Modèle actuel", 12, accent))
                 addView(names, LinearLayout.LayoutParams(0, -2, 1f))
                 if (active) addView(icon(Glyph.CHECK, accent), LinearLayout.LayoutParams(dp(22), dp(22)))
@@ -210,8 +194,7 @@ internal fun Ui.choiceSheet(title: String, subtitle: String?, items: List<String
     }
     if (items.size > 6) sheet.addView(input(filterHint).apply {
         background = fieldBackground(22)
-        setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.SEARCH, muted, dp(20)), null, null, null)
-        compoundDrawablePadding = dp(10)
+        startGlyph(GlyphDrawable(Glyph.SEARCH, muted, dp(20)), dp(10))
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) = fill(text?.toString().orEmpty())
@@ -243,4 +226,23 @@ internal fun Ui.ask(title: String, hint: String, limit: Int, done: (String) -> U
     confirmSheet(Glyph.LINK, title, "", "Valider", extra = field) {
         field.text.toString().trim().takeIf(String::isNotBlank)?.let(done)
     }
+}
+
+/** Carte arrondie et ombrée des feuilles du bas. */
+internal fun Ui.sheetCard() = column().apply {
+    background = rounded(card, 24)
+    elevation = dp(6).toFloat()
+}
+
+/** Marge autour de la carte [sheet], qui semble flotter au-dessus du bas de l’écran. */
+internal fun Ui.sheetShell(sheet: View, bottom: Int) = column().apply {
+    setPadding(dp(8), 0, dp(8), dp(bottom))
+    addView(sheet)
+}
+
+/** Fenêtre transparente, sur toute la largeur, collée au bas de l’écran. */
+internal fun Dialog.atBottom(height: Int = -2) = window?.apply {
+    setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+    setLayout(-1, height)
+    setGravity(Gravity.BOTTOM)
 }

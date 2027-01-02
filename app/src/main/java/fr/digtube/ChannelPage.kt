@@ -154,8 +154,7 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
         val names = column().apply { setPadding(dp(16), 0, 0, 0) }
         names.addView(label(info.name.ifBlank { channel.name }, 20, textColor, true).apply {
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+            lines(2)
         })
         if (info.handle.isNotBlank()) names.addView(label(info.handle, 14, textColor, true).apply { setPadding(0, dp(2), 0, 0) })
         val stats = listOfNotNull(
@@ -193,7 +192,7 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
         actions.addView(iconButton(Glyph.MORE, "Options de la chaîne") {
             val hidden = library.hiddenChannels().any { it.id == info.channel.id }
             optionSheet(info.channel.name.ifBlank { "Chaîne" }, listOf(
-                Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}")) },
+                Triple(Glyph.EXTERNAL, "Ouvrir sur YouTube") { a.openExternal(Uri.parse("https://www.youtube.com/channel/${channel.id}")) },
                 if (hidden) Triple(Glyph.REFRESH, "Ne plus masquer la chaîne") { a.videoCards.unhideChannel(info.channel); renderHeader() }
                 else Triple(Glyph.CLOSE, "Masquer la chaîne") { a.videoCards.hideChannelFromPage(info.channel) }))
         }.apply { background = ripple(surface, PILL); layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)) })
@@ -320,14 +319,12 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
         if (selected != null) {
             val back = row().apply {
                 setPadding(0, dp(8), 0, dp(4))
-                isFocusable = true
-                setOnClickListener { playlist = null; renderContent() }
+                onTap { playlist = null; renderContent() }
             }
             back.addView(icon(Glyph.BACK, textColor), LinearLayout.LayoutParams(dp(22), dp(22)))
             back.addView(label(selected.title, 18, textColor, true).apply {
                 setPadding(dp(10), 0, 0, 0)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
+                lines(2)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             box.addView(back)
             val key = "playlist-${selected.id}"
@@ -398,7 +395,7 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
         })
         line.addView(cover, LinearLayout.LayoutParams(0, -2, .45f))
         val copy = column().apply { setPadding(dp(12), 0, 0, 0) }
-        copy.addView(label(item.title, 16, textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(item.title, 16, textColor, true).apply { lines(3) })
         copy.addView(label("Voir la playlist", 12, accent, true).apply { setPadding(0, dp(4), 0, 0) })
         line.addView(copy, LinearLayout.LayoutParams(0, -2, .55f))
         box.addView(line, LinearLayout.LayoutParams(-1, -2))
@@ -472,7 +469,7 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
                 // Comme les vidéos : la suite se charge seule en arrivant en bas (pas après un échec).
                 if (postsMoreError == null) a.pageScroll.setNearBottom { loadMorePosts() }
                 if (postsMoreError != null) box.addView(button("Voir les posts sur YouTube", glyph = Glyph.EXTERNAL) {
-                    a.browse(Uri.parse("https://www.youtube.com/channel/${channel.id}/posts"))
+                    a.openExternal(Uri.parse("https://www.youtube.com/channel/${channel.id}/posts"))
                 })
             }
         }
@@ -491,8 +488,8 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
                 val cursor = postsCursor ?: Catalog.postCursor(id) ?: catalog.posts(id).let { Catalog.postCursor(id) }
                 cursor?.let(catalog::morePosts) ?: (emptyList<Post>() to null)
             }
-            a.runOnUiThread {
-                if (a.isDestroyed || id != channel.id) return@runOnUiThread
+            a.onUi {
+                if (id != channel.id) return@onUi
                 postsMoreLoading = false
                 result.onSuccess { (found, next) ->
                     val known = posts.orEmpty()
@@ -519,13 +516,13 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
         if (post.authorAvatar.isNotBlank()) a.avatars.rememberAvatar(owner.id, post.authorAvatar)
         head.addView(a.avatars.avatar(owner.id, post.author.ifBlank { title }, 42, clickable = from != Screen.CHANNEL), LinearLayout.LayoutParams(dp(42), dp(42)))
         val names = column().apply { setPadding(dp(12), 0, 0, 0) }
-        names.addView(label(post.author.ifBlank { title }, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        names.addView(label(post.author.ifBlank { title }, 16, textColor, true).apply { lines(1) })
         if (post.published.isNotBlank()) names.addView(label(post.published, 13, muted))
         head.addView(names, LinearLayout.LayoutParams(0, -2, 1f))
         val menu = iconButton(Glyph.MORE, "Options du post")
         val link = "https://www.youtube.com/post/${post.id}"
         menu.setOnClickListener {
-            popup(menu, listOf("Partager" to { a.videoDetails.shareText(link) }, "Ouvrir sur YouTube" to { a.browse(Uri.parse(link)) }))
+            popup(menu, listOf("Partager" to { a.videoDetails.shareText(link) }, "Ouvrir sur YouTube" to { a.openExternal(Uri.parse(link)) }))
         }
         head.addView(menu)
         card.addView(head)
@@ -707,7 +704,7 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
                         frame.addView(label("${index + 1}/${images.size}", 13, Color.WHITE, true).apply {
                             background = rounded(0xb30b0c12.toInt(), 12)
                             setPadding(dp(10), dp(4), dp(10), dp(4))
-                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            decorative()
                         }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
                             setMargins(0, 0, dp(12), dp(12))
                         })
@@ -749,7 +746,7 @@ internal class ChannelPage(a: MainActivity) : Ui(a) {
             val counter = label("${index + 1}/${images.size}", 14, Color.WHITE, true).apply {
                 background = rounded(0xb30b0c12.toInt(), 18)
                 setPadding(dp(12), dp(6), dp(12), dp(6))
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                decorative()
             }
             root.addView(counter, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(18) })
             gallery.setOnScrollChangeListener { _, _, _, _, _ -> counter.text = "${currentPage(gallery) + 1}/${images.size}" }

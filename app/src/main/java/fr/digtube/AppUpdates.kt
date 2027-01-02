@@ -13,7 +13,6 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -208,19 +207,14 @@ internal class AppUpdates(private val context: Context) {
     }
 
     private fun <T> fetch(address: String, read: (Long, InputStream) -> T): T {
-        val connection = URL(address).openConnection() as HttpURLConnection
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 15_000
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.setRequestProperty("Accept-Encoding", "identity")
-        connection.setRequestProperty("Cache-Control", "no-cache")
-        try {
+        return http(address, 8_000, 15_000) { connection ->
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            connection.setRequestProperty("Cache-Control", "no-cache")
             val status = connection.responseCode
             if (status != HttpURLConnection.HTTP_OK) throw UpdateFailure("Le dépôt APK est indisponible (HTTP $status).")
-            return connection.inputStream.use { read(connection.contentLengthLong, it) }
-        } finally {
-            connection.disconnect()
+            connection.inputStream.use { read(connection.contentLengthLong, it) }
         }
     }
 

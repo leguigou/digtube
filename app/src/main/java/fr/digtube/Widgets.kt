@@ -14,6 +14,7 @@ import android.icu.text.CompactDecimalFormat
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.Button
 import android.widget.EditText
@@ -21,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -44,7 +46,7 @@ internal fun Ui.stripPlaceholder(count: Int): View {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(4), 0, dp(4), 0)
             addView(shimmer(View(context).apply {
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(surface) }
+                background = oval(surface)
             }), LinearLayout.LayoutParams(dp(50), dp(50)))
             addView(shimmer(View(context).apply { background = rounded(surface, PILL) }),
                 LinearLayout.LayoutParams(dp(40), dp(9)).apply { topMargin = dp(6); bottomMargin = dp(2) })
@@ -74,10 +76,8 @@ internal fun Ui.chipFlow(items: List<Pair<String, Glyph>>, action: (String) -> U
             setPadding(dp(12), 0, dp(14), 0)
             background = RippleDrawable(ColorStateList.valueOf(0x263446a3),
                 GradientDrawable().apply { setColor(surface); cornerRadius = dp(18).toFloat(); setStroke(dp(1), line) }, null)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, if (glyph == Glyph.SPARK) accent else muted, dp(16)), null, null, null)
-            compoundDrawablePadding = dp(6)
-            isFocusable = true
-            setOnClickListener { action(text) }
+            startGlyph(GlyphDrawable(glyph, if (glyph == Glyph.SPARK) accent else muted, dp(16)), dp(6))
+            onTap { action(text) }
         }
         val size = paint.measureText(shown).toInt() + dp(12 + 14 + 16 + 6 + 8)
         if (used > 0 && used + size > width) {
@@ -97,14 +97,13 @@ internal fun Ui.sectionLink(title: String, glyph: Glyph, detail: String? = null,
         setPadding(dp(12), dp(6), dp(12), dp(6))
         background = ripple(surface, 12)
         contentDescription = listOfNotNull(title, detail).joinToString(" · ")
-        isFocusable = true
-        setOnClickListener { open() }
+        onTap { open() }
     }
     link.addView(icon(glyph, accent), LinearLayout.LayoutParams(dp(23), dp(23)))
     link.addView(column().apply {
         setPadding(dp(12), 0, dp(8), 0)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(label(title, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        addView(label(title, 16, textColor, true).apply { lines(2) })
         detail?.let { addView(label(it, 13, muted)) }
     }, LinearLayout.LayoutParams(0, -2, 1f))
     link.addView(icon(Glyph.CHEVRON, muted), LinearLayout.LayoutParams(dp(18), dp(18)))
@@ -149,12 +148,10 @@ internal fun Ui.segmented(names: List<String>, selected: Int, minTouchHeight: In
         val active = index == selected
         bar.addView(label(name, 13, if (active) onAccent else textColor, true).apply {
             gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            lines(1)
             minHeight = dp(minTouchHeight)
             setPadding(dp(6), 0, dp(6), 0)
-            background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
-                .apply { cornerRadius = dp(PILL).toFloat() } else ripple(Color.TRANSPARENT, PILL)
+            background = if (active) brandRounded(PILL) else ripple(Color.TRANSPARENT, PILL)
             isFocusable = true
             isSelected = active
             setOnClickListener { if (!active) choose(index) }
@@ -182,8 +179,7 @@ internal fun Ui.pillAction(glyph: Glyph, text: String, ink: Int = textColor, act
         setPadding(dp(14), 0, dp(16), 0)
         background = ripple(surface, 18)
         isFocusable = true
-        setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, ink, dp(18)), null, null, null)
-        compoundDrawablePadding = dp(7)
+        startGlyph(GlyphDrawable(glyph, ink, dp(18)), dp(7))
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
         setOnClickListener { action(this) }
     }
@@ -258,15 +254,14 @@ internal fun Ui.tile(glyph: Glyph, name: String, action: () -> Unit) = column().
     a.motion.pressable(this)
     a.motion.cascade(this)
     addView(FrameLayout(context).apply {
-        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { cornerRadius = dp(12).toFloat() }
+        background = brandRounded(12, GradientDrawable.Orientation.TL_BR)
         addView(icon(glyph, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
     }, LinearLayout.LayoutParams(dp(42), dp(42)))
     addView(label(name, 13, textColor, true).apply {
         gravity = Gravity.CENTER
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
+        lines(1)
         setPadding(0, dp(8), 0, 0)
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        decorative()
     })
 }
 
@@ -277,8 +272,7 @@ internal fun Ui.sectionHeader(parent: LinearLayout, title: String, count: String
     head.addView(View(a), LinearLayout.LayoutParams(0, 1, 1f))
     if (more != null) head.addView(label("Tout voir", 14, accent, true).apply {
         setPadding(dp(10), dp(10), dp(4), dp(10))
-        isFocusable = true
-        setOnClickListener { more() }
+        onTap { more() }
     })
     parent.addView(head)
 }
@@ -321,7 +315,7 @@ internal class MediaFrame(context: Context, private val ratio: Float, private va
 internal fun Ui.icon(glyph: Glyph, ink: Int) = ImageView(a).apply {
     setImageDrawable(GlyphDrawable(glyph, ink))
     scaleType = ImageView.ScaleType.FIT_XY
-    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    decorative()
 }
 
 internal fun Ui.iconButton(glyph: Glyph, name: String, ink: Int = textColor,
@@ -401,7 +395,7 @@ internal fun Ui.funLoader(messages: List<String>, skeletons: Int = 0, compact: B
         card.addView(shimmer(MediaFrame(a, 16f / 9f).apply { background = rounded(tone, 18) }), LinearLayout.LayoutParams(-1, -2))
         val meta = row().apply { gravity = Gravity.TOP; setPadding(0, dp(12), 0, 0) }
         meta.addView(shimmer(View(a).apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(tone) }
+            background = oval(tone)
         }), LinearLayout.LayoutParams(dp(36), dp(36)))
         val lines = column().apply { setPadding(dp(12), dp(2), dp(40), 0) }
         lines.addView(shimmer(View(a).apply { background = rounded(tone, PILL) }), LinearLayout.LayoutParams(-1, dp(14)))
@@ -438,8 +432,7 @@ internal fun Ui.button(value: String, primary: Boolean = false, glyph: Glyph? = 
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         gravity = Gravity.CENTER
         // Un libellé de bouton tient toujours sur une ligne (évite « Se déconne / cter »).
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
+        lines(1)
         minHeight = dp(46)
         minimumHeight = dp(46)
         minWidth = dp(48)
@@ -447,13 +440,11 @@ internal fun Ui.button(value: String, primary: Boolean = false, glyph: Glyph? = 
         setPadding(dp(if (glyph != null) 16 else 20), 0, dp(20), 0)
         val ink = if (primary) onAccent else textColor
         setTextColor(ink)
-        val base = if (primary) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
-            .apply { cornerRadius = dp(PILL).toFloat() } else rounded(surface, PILL)
+        val base = if (primary) brandRounded(PILL) else rounded(surface, PILL)
         background = RippleDrawable(
             ColorStateList.valueOf(0x33ffffff), base, rounded(-1, PILL))
         if (glyph != null) {
-            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(glyph, ink, dp(18)), null, null, null)
-            compoundDrawablePadding = dp(8)
+            startGlyph(GlyphDrawable(glyph, ink, dp(18)), dp(8))
         }
         stateListAnimator = null
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(2), dp(5), dp(6), dp(5)) }
@@ -492,3 +483,38 @@ internal fun Ui.fieldBackground(radius: Int) = StateListDrawable().apply {
 
 internal fun Ui.notice(message: String, short: Boolean = false) =
     Toast.makeText(a, message, if (short) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+
+internal fun Ui.oval(color: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+
+/** Dégradé de la marque (fonds pleins), du coin haut gauche au coin bas droit. */
+private fun Ui.brandGradient(orientation: GradientDrawable.Orientation) = GradientDrawable(orientation, intArrayOf(fillStart, fillEnd))
+
+internal fun Ui.brandOval() = brandGradient(GradientDrawable.Orientation.TL_BR).apply { shape = GradientDrawable.OVAL }
+
+internal fun Ui.brandRounded(radius: Int, orientation: GradientDrawable.Orientation = GradientDrawable.Orientation.LEFT_RIGHT) =
+    brandGradient(orientation).apply { cornerRadius = dp(radius).toFloat() }
+
+/** [count] lignes au plus, puis « … ». */
+internal fun TextView.lines(count: Int) { maxLines = count; ellipsize = TextUtils.TruncateAt.END }
+
+internal fun TextView.startGlyph(glyph: GlyphDrawable, padding: Int) {
+    setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, null, null, null)
+    compoundDrawablePadding = padding
+}
+
+/** Vue qui réagit à l’appui et que l’on atteint aussi au clavier. */
+internal fun View.onTap(action: (View) -> Unit) { isFocusable = true; setOnClickListener(action) }
+
+/** Décor : ignoré par le lecteur d’écran. */
+internal fun View.decorative() { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+/** Coupe le contenu à la forme du fond (coins arrondis). */
+internal fun View.clipToBackground() { outlineProvider = ViewOutlineProvider.BACKGROUND; clipToOutline = true }
+
+/** [moved] pendant le glissement, [released] avec la valeur choisie au relâchement. */
+internal fun SeekBar.onSlide(moved: (Int) -> Unit, released: (Int) -> Unit) =
+    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) = moved(progress)
+        override fun onStartTrackingTouch(bar: SeekBar) = Unit
+        override fun onStopTrackingTouch(bar: SeekBar) = released(bar.progress)
+    })

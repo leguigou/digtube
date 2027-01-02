@@ -5,10 +5,8 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -63,8 +61,8 @@ internal class StorageSettings(a: MainActivity) : Ui(a) {
             val updates = Space.size(File(a.cacheDir, "updates"))
             val avatarIndex = Space.size(File(a.dataDir, "shared_prefs/channel_art.xml"))
             val personal = Space.size(File(a.dataDir, "shared_prefs/library.xml"))
-            a.runOnUiThread {
-                if (a.isDestroyed || !content.isAttachedToWindow) return@runOnUiThread
+            a.onUi {
+                if (!content.isAttachedToWindow) return@onUi
                 fun images(kind: ImageKind) = usage.getValue(kind).let { (bytes, count) ->
                     "$count image${if (count > 1) "s" else ""} · limite ${Space.label(a.imageLoader.imageStore.cap(kind))}" to bytes }
                 val rows = listOf(
@@ -126,8 +124,7 @@ internal class StorageSettings(a: MainActivity) : Ui(a) {
         content.addView(gradientText(label(Space.label(total), 28, textColor, true)).apply { typeface = Typeface.create("sans-serif", Typeface.BOLD) })
         val bar = row().apply {
             background = rounded(surface, PILL)
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
+            clipToBackground()
         }
         rows.filter { it.bytes > 0 }.forEach { item ->
             bar.addView(View(a).apply { setBackgroundColor(item.color) },
@@ -147,7 +144,7 @@ internal class StorageSettings(a: MainActivity) : Ui(a) {
             }, LinearLayout.LayoutParams(dp(38), dp(38)))
             val copy = column().apply { setPadding(dp(12), 0, dp(8), 0) }
             val titleRow = row()
-            titleRow.addView(label(item.title, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END },
+            titleRow.addView(label(item.title, 16, textColor, true).apply { lines(2) },
                 LinearLayout.LayoutParams(0, -2, 1f))
             titleRow.addView(label(if (item.bytes > 0) Space.label(item.bytes) else "—", 14, item.color, true).apply { setPadding(dp(6), 0, 0, 0) })
             copy.addView(titleRow)
@@ -187,8 +184,7 @@ internal class StorageSettings(a: MainActivity) : Ui(a) {
         val mine = row().apply {
             background = rounded(accentSurface, 18)
             setPadding(dp(12), dp(10), dp(6), dp(10))
-            isFocusable = true
-            setOnClickListener { a.settingsScreen.openSettings(SettingsPage.DATA) }
+            onTap { a.settingsScreen.openSettings(SettingsPage.DATA) }
         }
         mine.addView(icon(Glyph.HEART_FILLED, accent), LinearLayout.LayoutParams(dp(20), dp(20)))
         val copy = column().apply { setPadding(dp(12), 0, dp(6), 0) }

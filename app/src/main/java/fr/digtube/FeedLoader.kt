@@ -1,6 +1,5 @@
 package fr.digtube
 
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.util.Log
 import android.view.Gravity
@@ -249,13 +248,10 @@ internal class FeedLoader(a: MainActivity) : Ui(a) {
         val caption = if (added == 0) "Afficher le fil actualisé"
             else "↑  $added nouvelle${if (added > 1) "s" else ""} vidéo${if (added > 1) "s" else ""}"
         val pill = label(caption, 14, onAccent, true).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd)).apply {
-                cornerRadius = dp(18).toFloat()
-            }
+            background = brandRounded(18)
             setPadding(dp(18), dp(10), dp(18), dp(10))
             elevation = dp(8).toFloat()
-            isFocusable = true
-            setOnClickListener {
+            onTap {
                 apply()
                 a.pageScroll.readingOrigin?.smoothScrollTo(0, 0)
             }

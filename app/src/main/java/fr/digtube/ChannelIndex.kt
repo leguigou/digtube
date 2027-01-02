@@ -247,7 +247,6 @@ internal class ChannelIndex(context: Context) {
         if (item.has("views")) item.getLong("views") else null)
 }
 
-
 /** Intervalle en fonction des goûts locaux et de la dernière publication connue. */
 internal fun checkInterval(manual: Boolean, favourite: Boolean, followed: Boolean, recentViews: Int,
                            lastUpload: String, now: Long): Long {

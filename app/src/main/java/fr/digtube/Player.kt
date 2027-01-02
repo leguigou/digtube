@@ -9,7 +9,6 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
 import android.text.SpannableStringBuilder
-import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.Rational
@@ -317,8 +316,7 @@ internal class Player(a: MainActivity) : Ui(a) {
         // Comme sur YouTube : vues · date · hashtags puis « plus », qui ouvre la description complète.
         val attribution = label("", 13, muted).apply {
             setPadding(0, dp(4), 0, dp(12))
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+            lines(2)
             isFocusable = true
             background = ripple(Color.TRANSPARENT, 6)
         }
@@ -355,8 +353,7 @@ internal class Player(a: MainActivity) : Ui(a) {
         creator.addView(creatorSlot, LinearLayout.LayoutParams(dp(42), dp(42)))
         val name = label(video.channel.ifBlank { "YouTube" }, 16, textColor, true).apply {
             setPadding(dp(12), 0, dp(6), 0)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            lines(1)
             setOnClickListener {
                 if (YouTubeLinks.isChannelId(current.channelId)) a.channelsScreen.openChannel(Channel(current.channelId, current.channel))
             }
@@ -465,7 +462,7 @@ internal class Player(a: MainActivity) : Ui(a) {
             }.map(Video::id)
             if (found.isEmpty()) return@execute
             library.addVertical(found)
-            a.runOnUiThread { if (!a.isDestroyed) upNextRefresh?.invoke() }
+            a.onUi { upNextRefresh?.invoke() }
         }
     }
 

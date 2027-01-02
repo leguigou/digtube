@@ -70,8 +70,8 @@ internal class UpdatePanel(a: MainActivity) : Ui(a) {
             autoChecked = true
             worker.execute {
                 val found = runCatching { updates.restoreDownloaded() ?: updates.check()?.let { it to null } }.getOrNull()
-                a.runOnUiThread {
-                    if (a.isDestroyed || busy || available != null) return@runOnUiThread
+                a.onUi {
+                    if (busy || available != null) return@onUi
                     if (found != null) {
                         available = found.first
                         apk = found.second
@@ -99,9 +99,7 @@ internal class UpdatePanel(a: MainActivity) : Ui(a) {
         box.visibility = View.VISIBLE
         val white = Color.WHITE
         val card = column().apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)
-            ).apply { cornerRadius = dp(24).toFloat() }
+            background = brandRounded(24, GradientDrawable.Orientation.TL_BR)
             elevation = dp(2).toFloat()
             setPadding(dp(16), dp(14), dp(8), dp(12))
         }
@@ -143,8 +141,7 @@ internal class UpdatePanel(a: MainActivity) : Ui(a) {
                 minHeight = dp(42)
                 setPadding(dp(20), 0, dp(20), 0)
                 background = ripple(white, PILL)
-                isFocusable = true
-                setOnClickListener {
+                onTap {
                     if (verified != null) install(verified) else { installAfterDownload = true; download(candidate) }
                 }
             }

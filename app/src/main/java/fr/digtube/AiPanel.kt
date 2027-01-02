@@ -15,12 +15,10 @@ import android.net.Uri
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
-import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -98,8 +96,8 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
                         "Tu n’as pas vu la vidéo. Ne déduis aucun fait absent du texte. Réponds uniquement en JSON " +
                         "avec une clé texte contenant ta réponse.", source, maxTokens = if (translate) 3400 else 950, jsonObject = true)
                 }.mapCatching(DiscoveryProtocol::description)
-                a.runOnUiThread {
-                    if (a.isDestroyed || active !== provider) return@runOnUiThread
+                a.onUi {
+                    if (active !== provider) return@onUi
                     active = null
                     output.text = result.getOrElse { (it as? AiFailure)?.message ?: "Réponse indisponible." }
                 }
@@ -149,7 +147,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
             setOnClickListener { dialog?.dismiss(); a.settingsScreen.openSettings(SettingsPage.AI) }
         }
         titles.addView(label("Assistant IA", 20, textColor, true).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
-        subtitle = label("", 12, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        subtitle = label("", 12, muted).apply { lines(1) }
         titles.addView(subtitle)
         head.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(iconButton(Glyph.HISTORY, "Discussions locales", muted) { conversations() })
@@ -214,7 +212,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
         pill.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
         send = FrameLayout(a).apply {
             background = RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply { shape = GradientDrawable.OVAL }, null)
+                brandOval(), null)
             contentDescription = "Envoyer à l’IA"
             isFocusable = true
             addView(icon(Glyph.SEND, Color.WHITE), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
@@ -226,8 +224,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
         box.addView(label("Données envoyées · Discussions sur cet appareil", 12, muted).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, 0)
-            isFocusable = true
-            setOnClickListener { showSent = !showSent; render(); scroll?.post { scroll?.scrollTo(0, 0) } }
+            onTap { showSent = !showSent; render(); scroll?.post { scroll?.scrollTo(0, 0) } }
         }, LinearLayout.LayoutParams(-1, -2))
         return box
     }
@@ -279,8 +276,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
         if (picture != null) {
             row.addView(FrameLayout(a).apply {
                 background = rounded(surface, 12)
-                outlineProvider = ViewOutlineProvider.BACKGROUND
-                clipToOutline = true
+                clipToBackground()
                 addView(ImageView(a).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(picture) }, FrameLayout.LayoutParams(-1, -1))
             }, LinearLayout.LayoutParams(dp(48), dp(48)))
             row.addView(label("Image jointe", 13, muted).apply { setPadding(dp(10), 0, dp(4), 0) }, LinearLayout.LayoutParams(0, -2, 1f))
@@ -304,8 +300,8 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
                 val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
                 bitmap to "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
             }
-            a.runOnUiThread {
-                if (a.isDestroyed || current != attachmentTicket) return@runOnUiThread
+            a.onUi {
+                if (current != attachmentTicket) return@onUi
                 result.onSuccess { (bitmap, data) -> preview = bitmap; image = data }
                     .onFailure { notice("Impossible de lire cette image.") }
                 render()
@@ -378,8 +374,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
                 val item = row().apply {
                     background = ripple(card, 18)
                     setPadding(dp(16), dp(14), dp(12), dp(14))
-                    isFocusable = true
-                    setOnClickListener {
+                    onTap {
                         mode = when (glyph) {
                             Glyph.CHANNELS -> AiMode.CHANNELS
                             Glyph.SHORTS -> AiMode.SHORTS
@@ -497,8 +492,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
             val channel = Channel(v.channelId, v.channel.ifBlank { v.channelId })
             head.addView(a.avatars.avatar(channel.id, channel.name, 32, clickable = false), LinearLayout.LayoutParams(dp(32), dp(32)))
             head.addView(label(channel.name, 14, textColor, true).apply {
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
+                lines(2)
                 setPadding(dp(8), 0, dp(6), 0)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             head.setOnClickListener { dialog?.dismiss(); a.channelsScreen.openChannel(channel) }
@@ -513,8 +507,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
         hit.subscribers?.let { box.addView(label(countLabel(it, "abonné", "abonnés"), 12, muted)) }
         val row = row().apply {
             setPadding(0, dp(8), 0, dp(6))
-            isFocusable = true
-            setOnClickListener { dialog?.dismiss(); a.libraryScreen.watchDiscovery(v, list) }
+            onTap { dialog?.dismiss(); a.libraryScreen.watchDiscovery(v, list) }
         }
         row.addView(FrameLayout(a).apply {
             background = rounded(surface, 12)
@@ -522,7 +515,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
             addView(a.imageLoader.thumbnail(v), FrameLayout.LayoutParams(-1, -1))
         }, LinearLayout.LayoutParams(dp(if (v.explicitShort) 74 else 122), dp(if (v.explicitShort) 102 else 70)))
         val info = column().apply { setPadding(dp(10), 0, 0, 0) }
-        info.addView(label(v.label, 14, textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+        info.addView(label(v.label, 14, textColor, true).apply { lines(3) })
         val meta = listOfNotNull("Short".takeIf { v.explicitShort }, v.seconds?.let { "%d:%02d".format(it/60, it%60) },
             v.published.take(10).takeIf { it.isNotBlank() }).joinToString(" · ")
         if (meta.isNotEmpty()) info.addView(label(meta, 12, muted))
@@ -673,10 +666,15 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
                 render()
             }
         }
+        start(current, "Recherche interrompue. Vérifie ta connexion.") { discovery.run(question, text, picture, requestedMode) }
+    }
+
+    /** Lance [ask] hors du fil d’affichage, puis ajoute la réponse à la discussion (ou affiche l’échec). */
+    private fun start(current: Int, interrupted: String, ask: () -> AiTurn) {
         job = Thread {
-            val outcome = runCatching { discovery.run(question, text, picture, requestedMode) }
-            a.runOnUiThread {
-                if (a.isDestroyed || current != ticket) return@runOnUiThread
+            val outcome = runCatching(ask)
+            a.onUi {
+                if (current != ticket) return@onUi
                 job = null
                 client = null
                 busy = false
@@ -689,9 +687,7 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
                     history.save(chatId, turns) { saved ->
                         if (saved.isFailure) a.runOnUiThread { notice("Discussion non enregistrée sur ce téléphone.") }
                     }
-                }.onFailure { failure ->
-                    error = (failure as? AiFailure)?.message ?: "Recherche interrompue. Vérifie ta connexion."
-                }
+                }.onFailure { error = (it as? AiFailure)?.message ?: interrupted }
                 render()
             }
         }.also { it.start() }
@@ -737,27 +733,6 @@ internal class AiPanel(a: MainActivity) : Ui(a) {
                 render()
             }
         }
-        job = Thread {
-            val outcome = runCatching { agent.run(question, previous) }
-            a.runOnUiThread {
-                if (a.isDestroyed || current != ticket) return@runOnUiThread
-                job = null
-                client = null
-                busy = false
-                pending = null
-                outcome.onSuccess { answer ->
-                    a.remember(answer.hits.map { it.video })
-                    turns = (turns + answer).takeLast(8)
-                    image = null
-                    preview = null
-                    history.save(chatId, turns) { saved ->
-                        if (saved.isFailure) a.runOnUiThread { notice("Discussion non enregistrée sur ce téléphone.") }
-                    }
-                }.onFailure { failure ->
-                    error = (failure as? AiFailure)?.message ?: "L’assistant s’est interrompu. Vérifie ta connexion."
-                }
-                render()
-            }
-        }.also { it.start() }
+        start(current, "L’assistant s’est interrompu. Vérifie ta connexion.") { agent.run(question, previous) }
     }
 }

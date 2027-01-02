@@ -17,7 +17,6 @@ import android.icu.text.CompactDecimalFormat
 import android.icu.text.RelativeDateTimeFormatter
 import android.text.Spannable
 import android.text.SpannableStringBuilder
-import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
@@ -119,7 +118,7 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
         })
         val copy = column().apply {
             setOnClickListener { openVideo() }
-            addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+            addView(label(video.label, 16, textColor, true).apply { lines(2) })
             // La raison (« Pour toi »…) tient en fin de ligne d’infos, en couleur, au lieu d’une pastille sur sa propre ligne.
             val meta = SpannableStringBuilder(metadata(video))
             fun tag(text: String, color: Int) {
@@ -136,7 +135,7 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
             if (short != null && !(channelLiked && short == "Chaîne aimée")) tag("✦ $short", accent)
             addView(label("", 13, muted).apply {
                 text = meta
-                maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(2), 0, 0)
+                lines(2); setPadding(0, dp(2), 0, 0)
                 if (reason != null) {
                     // Le détail (« Parce que tu as aimé … ») reste accessible d’un appui.
                     contentDescription = "$meta. $reason"
@@ -173,7 +172,7 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
             setPadding(0, dp(6), dp(6), 0)
         }
         fun overlayButton(glyph: Glyph, text: String, action: () -> Unit) = iconButton(glyph, text, Color.WHITE) { action() }.apply {
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x73000000) }
+            background = oval(0x73000000)
             foreground = ripple(Color.TRANSPARENT, PILL)
         }
         val sound = overlayButton(Glyph.MUTED, "Activer le son de l’aperçu") { a.playback.feedPreview.toggleSound(cover) }
@@ -327,9 +326,9 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
         newBadge(cover, video, small = true)
         line.addView(cover, LinearLayout.LayoutParams(0, -2, .45f))
         val copy = column().apply { setPadding(dp(12), 0, 0, 0) }
-        copy.addView(label(video.label, 16, textColor, true).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(video.label, 16, textColor, true).apply { lines(3) })
         val meta = metadata(video, withChannel = showChannel)
-        if (meta.isNotBlank()) copy.addView(label(meta, 12, muted).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(3), 0, 0) })
+        if (meta.isNotBlank()) copy.addView(label(meta, 12, muted).apply { lines(2); setPadding(0, dp(3), 0, 0) })
         if (note != null) copy.addView(label(note, 12, accent, true).apply { setPadding(0, dp(3), 0, 0) })
         line.addView(copy, LinearLayout.LayoutParams(0, -2, .55f))
         val side = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
@@ -344,8 +343,7 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
             val catalog = Catalog(library.apiKey)
             a.imageLoader.images.execute {
                 runCatching { catalog.details(video) }.getOrNull()?.let { details ->
-                    a.runOnUiThread {
-                        if (a.isDestroyed) return@runOnUiThread
+                    a.onUi {
                         val resolved = details.copy(explicitShort = video.explicitShort)
                         a.knownVideos.put(resolved.id, resolved)
                         library.enrichLike(resolved)
@@ -374,7 +372,7 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
             tag = NEW_BADGE
             background = rounded(0xcc0b0c12.toInt(), 6)
             setPadding(dp(if (small) 6 else 9), dp(if (small) 1 else 3), dp(if (small) 6 else 9), dp(if (small) 1 else 3))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             val margin = dp(if (small) 6 else 9)
             setMargins(margin, margin, 0, 0)
@@ -516,9 +514,8 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
             })
             views?.let { count ->
                 addView(label(viewsLabel(count), 13, Color.WHITE, true).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    lines(1)
+                    decorative()
                 }, LayoutParams(-1, -2, Gravity.BOTTOM).apply {
                     marginStart = dp(10)
                     marginEnd = dp(if (badge != null) 44 else 10)
@@ -559,14 +556,13 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
         val shade = View(a).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(Color.TRANSPARENT, 0xE90B0C12.toInt()))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
         }
         tile.addView(shade, FrameLayout.LayoutParams(-1, dp(102), Gravity.BOTTOM))
         newBadge(tile, video)
         val title = label(video.label, 16, Color.WHITE, true).apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            lines(2)
+            decorative()
         }
         val footer = ShortFooter(video, title)
         tile.addView(footer, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
@@ -575,8 +571,7 @@ internal class VideoCards(a: MainActivity) : Ui(a) {
             addView(icon(if (liked) Glyph.HEART_FILLED else Glyph.HEART, if (liked) heart else Color.WHITE),
                 FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
             contentDescription = a.videoDetails.likeLabel(video.id)
-            isFocusable = true
-            setOnClickListener {
+            onTap {
                 val now = library.toggleLike(video)
                 (getChildAt(0) as ImageView).setImageDrawable(GlyphDrawable(if (now) Glyph.HEART_FILLED else Glyph.HEART, if (now) heart else Color.WHITE))
                 contentDescription = a.videoDetails.likeLabel(video.id)

@@ -106,8 +106,7 @@ internal class NavigationBar(a: MainActivity) : Ui(a) {
                 gravity = Gravity.CENTER
                 minimumHeight = dp(52)
                 contentDescription = destination.title
-                isFocusable = true
-                setOnClickListener { tapTab(destination) }
+                onTap { tapTab(destination) }
             }
             var iconView: ImageView? = null
             var ring: FrameLayout? = null
@@ -119,7 +118,7 @@ internal class NavigationBar(a: MainActivity) : Ui(a) {
                 tab.addView(ring, LinearLayout.LayoutParams(dp(32), dp(32)))
             } else {
                 val holder = FrameLayout(a)
-                iconView = ImageView(a).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+                iconView = ImageView(a).apply { decorative() }
                 holder.addView(iconView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
                 tab.addView(holder, LinearLayout.LayoutParams(dp(26), dp(26)))
             }
@@ -127,7 +126,7 @@ internal class NavigationBar(a: MainActivity) : Ui(a) {
                 maxLines = 1
                 setPadding(dp(8), 0, dp(2), 0)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                decorative()
             }
             tab.addView(caption)
             bar.addView(tab, LinearLayout.LayoutParams(0, dp(52), 1f).apply { if (tabs.first().first != destination) marginStart = dp(4) })
@@ -219,11 +218,10 @@ internal class NavigationBar(a: MainActivity) : Ui(a) {
         capsuleTabs.forEach { part ->
             val active = part.destination == selected
             part.tab.isSelected = active
-            part.tab.background = if (active) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(fillStart, fillEnd))
-                .apply { cornerRadius = dp(PILL).toFloat() } else ripple(Color.TRANSPARENT, PILL)
+            part.tab.background = if (active) brandRounded(PILL) else ripple(Color.TRANSPARENT, PILL)
             part.icon?.setImageDrawable(GlyphDrawable(part.glyph, if (active) Color.WHITE else muted, dp(24)))
             part.ring?.let(::refreshCapsuleAvatar)
-            part.ring?.background = if (active) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) } else null
+            part.ring?.background = if (active) oval(Color.WHITE) else null
             part.caption.visibility = if (active) View.VISIBLE else View.GONE
             (part.tab.layoutParams as? LinearLayout.LayoutParams)?.let { it.weight = if (active) 2.3f else 1f; part.tab.layoutParams = it }
         }
@@ -248,8 +246,7 @@ internal class NavigationBar(a: MainActivity) : Ui(a) {
                 background = ripple(Color.TRANSPARENT, 12)
                 contentDescription = destination.title
                 isSelected = active
-                isFocusable = true
-                setOnClickListener { openTab(destination) }
+                onTap { openTab(destination) }
             }
             val pill = FrameLayout(a).apply {
                 if (active) background = rounded(accentSurface, 18)
@@ -269,7 +266,7 @@ internal class NavigationBar(a: MainActivity) : Ui(a) {
             tab.addView(pill, LinearLayout.LayoutParams(dp(55), dp(29)))
             tab.addView(label(destination.title, 12, ink, active).apply {
                 gravity = Gravity.CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                decorative()
             })
             nav.addView(tab, if (compact) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(-1, -2))
         }

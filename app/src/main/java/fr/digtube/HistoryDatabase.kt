@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import androidx.core.database.sqlite.transaction
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -69,15 +70,11 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
 
     fun applyImpressions(counts: Map<String, Int>) {
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             counts.forEach { (id, count) ->
                 db.execSQL("INSERT OR REPLACE INTO impressions VALUES(?,?)", arrayOf(id, count))
             }
             db.execSQL("DELETE FROM impressions WHERE rowid NOT IN (SELECT rowid FROM impressions ORDER BY rowid DESC LIMIT 3000)")
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -124,8 +121,7 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
     /** Importe les lignes absentes en une transaction (reprise des anciennes données). */
     fun migrateLegacy(entries: List<HistoryEntry>, positions: Map<String, Pair<Int, Long>>) {
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             // Une interruption entre la transaction et le marqueur de préférences peut laisser les deux copies.
             entries.forEach { entry ->
                 db.insertWithOnConflict("watched", null, values(entry), SQLiteDatabase.CONFLICT_IGNORE)
@@ -134,9 +130,6 @@ internal class HistoryDatabase(context: Context, private val measure: (String, (
                 db.insertWithOnConflict("resume", null, resumeValues(id, position.first, position.second),
                     SQLiteDatabase.CONFLICT_IGNORE)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

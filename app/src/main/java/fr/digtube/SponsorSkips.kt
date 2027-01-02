@@ -38,8 +38,8 @@ internal class SponsorSkips(a: MainActivity) : Ui(a) {
                     if (duration < library.sponsorMinMinutes * 60.0) return
                     a.netPool.execute {
                         val found = runCatching { SponsorBlock.fetch(video.id) }.getOrDefault(emptyList())
-                        a.runOnUiThread {
-                            if (a.isDestroyed || a.playback.direct !== player) return@runOnUiThread
+                        a.onUi {
+                            if (a.playback.direct !== player) return@onUi
                             val usable = SponsorBlock.usable(found, duration)
                             segments = usable
                             // Réponse lente : un passage commencé depuis le début de la lecture reste à sauter.
@@ -116,9 +116,7 @@ internal class SponsorSkips(a: MainActivity) : Ui(a) {
         val seconds = (segment.end - segment.start).toLong()
         val pill = label("Sponsor passé (${a.videoCards.durationLabel(seconds)}) · Revenir", 13, Color.WHITE, true).apply {
             tag = SPONSOR_PILL
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply {
-                cornerRadius = dp(18).toFloat()
-            }
+            background = brandRounded(18, GradientDrawable.Orientation.TL_BR)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             elevation = dp(4).toFloat()
             isFocusable = true

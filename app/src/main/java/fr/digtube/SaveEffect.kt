@@ -27,11 +27,7 @@ internal object SaveEffect {
         if (!LikeEffect.animate()) return
         val density = button.resources.displayMetrics.density
         LikeEffect.runFrames(380, { t ->
-            val scale = when {
-                t < .25f -> 1f - .25f * (t / .25f)
-                t < .6f -> .75f + .35f * ((t - .25f) / .35f)
-                else -> 1.1f - .1f * ((t - .6f) / .4f)
-            }
+            val scale = LikeEffect.squash(t, .25f, .75f, .6f, 1.1f)
             button.scaleX = scale
             button.scaleY = scale
             button.translationY = if (t < .25f) 3f * density * t / .25f else 3f * density * maxOf(0f, 1f - (t - .25f) / .35f)
@@ -85,7 +81,7 @@ internal object SaveEffect {
             translationX = startX
             translationY = startY
             elevation = 16f * resources.displayMetrics.density
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
             clipToOutline = true
         }
         root.addView(ghost, ViewGroup.LayoutParams(source.width, source.height))
@@ -111,7 +107,7 @@ internal object SaveEffect {
         val origin = IntArray(2).also(anchor::getLocationInWindow)
         val rootOrigin = IntArray(2).also(root::getLocationInWindow)
         val burst = make((origin[0] - rootOrigin[0] + anchor.width / 2f) to (origin[1] - rootOrigin[1] + anchor.height / 2f))
-        burst.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        burst.decorative()
         burst.elevation = 14f * anchor.resources.displayMetrics.density
         root.addView(burst, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         LikeEffect.runFrames(durationMs, { burst.progress = it; burst.invalidate() }) { root.removeView(burst) }

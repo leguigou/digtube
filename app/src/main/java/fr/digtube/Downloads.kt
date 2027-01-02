@@ -4,17 +4,13 @@ import android.app.Dialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaMuxer
 import android.net.Uri
 import android.provider.MediaStore
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -58,24 +54,18 @@ internal class Downloads(a: MainActivity) : Ui(a) {
     fun open(video: Video) {
         if (running?.isAlive == true) { notice("Un téléchargement est déjà en cours."); return }
         val dialog = Dialog(a)
-        val shell = column().apply { setPadding(dp(8), 0, dp(8), dp(12)) }
-        val sheet = column().apply {
-            background = rounded(card, 24)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            elevation = dp(6).toFloat()
-        }
-        shell.addView(sheet)
+        val sheet = sheetCard().apply { setPadding(dp(18), dp(16), dp(18), dp(16)) }
+        val shell = sheetShell(sheet, 12)
 
         // En-tête : miniature, titre, chaîne et durée, fermer.
         val head = row().apply { gravity = Gravity.TOP }
         head.addView(FrameLayout(a).apply {
             background = rounded(surface, 12)
-            outlineProvider = ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
+            clipToBackground()
             addView(a.imageLoader.thumbnail(video), FrameLayout.LayoutParams(-1, -1))
         }, LinearLayout.LayoutParams(dp(112), dp(63)))
         val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
-        copy.addView(label(video.label, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(video.label, 16, textColor, true).apply { lines(2) })
         val meta = label(listOfNotNull(video.channel.ifBlank { null }, video.seconds?.takeIf { it > 0 }?.let(::clock)).joinToString(" · "), 12, muted)
         copy.addView(meta)
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
@@ -101,18 +91,13 @@ internal class Downloads(a: MainActivity) : Ui(a) {
             "(hors YouTube Premium) et les vidéos restent protégées par le droit d’auteur.", 12, muted).apply { setPadding(0, dp(12), 0, 0) })
 
         dialog.setContentView(shell)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, -2)
-            setGravity(Gravity.BOTTOM)
-        }
+        dialog.atBottom()
         a.motion.sheetMotion(dialog, shell)
         dialog.show()
 
         Thread {
             val info = runCatching { Extraction.stream(video.id) }
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 progress.isIndeterminate = false
                 progress.visibility = View.GONE
                 info.onFailure { status.text = if (YouTubeGuard.isBotCheck(it)) YouTubeGuard.MESSAGE
@@ -129,8 +114,7 @@ internal class Downloads(a: MainActivity) : Ui(a) {
                     choices.forEach { choice ->
                         val row = row().apply {
                             setPadding(dp(14), dp(10), dp(14), dp(10))
-                            isFocusable = true
-                            setOnClickListener { selected = choice; paint() }
+                            onTap { selected = choice; paint() }
                         }
                         row.addView(icon(if (choice.audioOnly) Glyph.SOUND else Glyph.PLAY, accent), LinearLayout.LayoutParams(dp(20), dp(20)))
                         row.addView(label(choice.label, 16, textColor, true).apply { setPadding(dp(12), 0, 0, 0) },
@@ -284,7 +268,7 @@ internal class Downloads(a: MainActivity) : Ui(a) {
                 }
             }
             temporary.forEach { it.delete() }
-            a.runOnUiThread { if (!a.isDestroyed) done(outcome) }
+            a.onUi { done(outcome) }
         }.also { it.start() }
     }
 

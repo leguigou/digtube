@@ -44,7 +44,6 @@ internal class Studio(a: MainActivity) : Ui(a) {
     private var speed = 1f
     private var playback: MediaPlayer? = null
 
-
     fun attach(container: LinearLayout) {
         detach()
         parent = container
@@ -155,8 +154,8 @@ internal class Studio(a: MainActivity) : Ui(a) {
                 val times = runCatching { presentationTimes(uri, frames) }.getOrNull()
                 Clip(uri, frames, duration, times)
             }
-            a.runOnUiThread {
-                if (ticket != generation || a.isDestroyed) return@runOnUiThread
+            a.onUi {
+                if (ticket != generation) return@onUi
                 busy = false
                 result.onSuccess {
                     releaseViews()
@@ -262,8 +261,8 @@ internal class Studio(a: MainActivity) : Ui(a) {
                     it.getFrameAtIndex(frame) ?: error("Cette image ne peut pas être décodée sur cet appareil.")
                 }
             }
-            a.runOnUiThread {
-                if (ticket != generation || a.isDestroyed) return@runOnUiThread
+            a.onUi {
+                if (ticket != generation) return@onUi
                 busy = false
                 bitmap = result.getOrNull()
                 still?.setImageBitmap(bitmap)
@@ -303,8 +302,8 @@ internal class Studio(a: MainActivity) : Ui(a) {
                     if (cropped !== image) cropped.recycle()
                 }
             }
-            a.runOnUiThread {
-                if (ticket != generation || a.isDestroyed) return@runOnUiThread
+            a.onUi {
+                if (ticket != generation) return@onUi
                 busy = false
                 controls()
                 notice(if (result.isSuccess) "Image enregistrée dans tes captures." else "Impossible d’enregistrer l’image.")

@@ -1,7 +1,6 @@
 package fr.digtube
 
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -171,11 +170,9 @@ internal class PlayerGestures(a: MainActivity) : Ui(a) {
             // Au toucher, une pastille au dégradé de la marque (violet → rose) s’allume derrière l’icône.
             background = null
             val glow = View(context).apply {
-                background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fillStart, fillEnd)).apply {
-                    shape = GradientDrawable.OVAL
-                }
+                background = brandOval()
                 alpha = 0f
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                decorative()
             }
             addView(glow, 0, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER))
             fun stop() {

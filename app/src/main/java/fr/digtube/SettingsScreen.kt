@@ -250,7 +250,7 @@ internal class SettingsScreen(a: MainActivity) : Ui(a) {
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(ImageView(context).apply {
                 setImageResource(art)
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                decorative()
             }, LinearLayout.LayoutParams(dp(if (compact) 62 else 96), dp(68)))
             addView(icon(Glyph.CHEVRON, tint), LinearLayout.LayoutParams(dp(18), dp(18)))
             setOnClickListener { open() }
@@ -299,8 +299,7 @@ internal class SettingsScreen(a: MainActivity) : Ui(a) {
         )
         val search = input("Rechercher un réglage").apply {
             background = rounded(card, 18)
-            setCompoundDrawablesRelativeWithIntrinsicBounds(GlyphDrawable(Glyph.SEARCH, muted, dp(20)), null, null, null)
-            compoundDrawablePadding = dp(10)
+            startGlyph(GlyphDrawable(Glyph.SEARCH, muted, dp(20)), dp(10))
             imeOptions = EditorInfo.IME_ACTION_DONE
             setPadding(dp(16), dp(12), dp(48), dp(12))
         }
@@ -503,13 +502,7 @@ internal class SettingsScreen(a: MainActivity) : Ui(a) {
                 contentDescription = title
                 progressTintList = ColorStateList.valueOf(a.getColor(R.color.slider))
                 thumbTintList = ColorStateList.valueOf(a.getColor(R.color.slider))
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                        amount.text = level(progress)
-                    }
-                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                    override fun onStopTrackingTouch(bar: SeekBar) { save(apply(bar.progress)) }
-                })
+                onSlide({ amount.text = level(progress) }) { progress -> save(apply(progress)) }
             }, LinearLayout.LayoutParams(-1, dp(40)))
         }
         slider("Chaînes que j’aime", "Met en avant les chaînes marquées d’un ♥.", tuning.channelLikes) { tuning.copy(channelLikes = it) }
@@ -577,13 +570,7 @@ internal class SettingsScreen(a: MainActivity) : Ui(a) {
             contentDescription = "Durée maximale d’un Short"
             progressTintList = ColorStateList.valueOf(a.getColor(R.color.slider))
             thumbTintList = ColorStateList.valueOf(a.getColor(R.color.slider))
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                    shortAmount.text = shortLabel(progress * 15)
-                }
-                override fun onStartTrackingTouch(bar: SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: SeekBar) { library.shortMaxSeconds = bar.progress * 15 }
-            })
+            onSlide({ shortAmount.text = shortLabel(progress * 15) }) { progress -> library.shortMaxSeconds = progress * 15 }
         }, LinearLayout.LayoutParams(-1, dp(40)))
         val interests = library.recommender().topInterests(6)
         if (interests.isNotEmpty()) {

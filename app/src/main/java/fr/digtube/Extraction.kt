@@ -3,8 +3,6 @@ package fr.digtube
 import android.os.SystemClock
 import android.text.Html
 import android.util.LruCache
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -253,16 +251,13 @@ private object HttpDownloader : Downloader() {
 
     override fun execute(request: Request): Response {
         YouTubeGuard.pace(request.url())
-        val connection = URL(request.url()).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
-        connection.requestMethod = request.httpMethod()
-        connection.setRequestProperty("User-Agent", AGENT)
-        request.headers().forEach { (name, values) ->
-            connection.setRequestProperty(name, null)
-            values.forEach { connection.addRequestProperty(name, it) }
-        }
-        try {
+        return http(request.url(), 15_000, 30_000) { connection ->
+            connection.requestMethod = request.httpMethod()
+            connection.setRequestProperty("User-Agent", AGENT)
+            request.headers().forEach { (name, values) ->
+                connection.setRequestProperty(name, null)
+                values.forEach { connection.addRequestProperty(name, it) }
+            }
             request.dataToSend()?.let { data ->
                 connection.doOutput = true
                 connection.outputStream.use { it.write(data) }
@@ -276,10 +271,8 @@ private object HttpDownloader : Downloader() {
                 PaidPromotions.inspect(request.url(), body)
                 if (request.url().contains("/youtubei/v1/player")) checking.get()?.inspect(request.dataToSend(), body)
             }
-            return Response(code, connection.responseMessage, connection.headerFields.entries.filter { it.key != null }.associate { it.key!! to it.value },
+            Response(code, connection.responseMessage, connection.headerFields.entries.filter { it.key != null }.associate { it.key!! to it.value },
                 body, connection.url.toString())
-        } finally {
-            connection.disconnect()
         }
     }
 }

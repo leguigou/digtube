@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Handler
 import android.os.Looper
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -57,10 +56,8 @@ internal class DirectControls(
     private val time = a.ui.label("", 14, Color.WHITE, true).apply { pill(this) }
     private val chapter = a.ui.label("", 14, Color.WHITE, true).apply {
         pill(this)
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.END
-        isFocusable = true
-        setOnClickListener { chapterList() }
+        lines(1)
+        onTap { chapterList() }
     }
     private val fullscreen = round(Glyph.FULLSCREEN, "Plein écran", 44) { onFullscreen(); handler.post { render() } }
     private val portrait = round(Glyph.PORTRAIT, "Lire comme un Short, en plein écran vertical", 44) { onPortrait?.invoke() }.apply {

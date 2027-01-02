@@ -5,7 +5,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.SystemClock
 import android.text.Editable
-import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -263,13 +262,10 @@ internal class ChannelsScreen(a: MainActivity) : Ui(a) {
             fun append(channel: Channel) {
                 val line = row().apply {
                     setPadding(dp(4), dp(5), 0, dp(5))
-                    background = ripple(Color.TRANSPARENT, 18)
-                    isFocusable = true
-                    setOnClickListener { openChannel(channel) }
+                    opensChannel(channel, 18)
                 }
-                line.addView(a.avatars.avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
                 val copy = column().apply { setPadding(dp(12), 0, dp(6), 0) }
-                copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+                copy.addView(label(channel.name, 16, textColor, true).apply { lines(1) })
                 if (library.isChannelLiked(channel.id)) copy.addView(label("♥ Aimée", 12, heart))
                 line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(label("Abonné ✓", 13, textColor, true).apply {
@@ -329,23 +325,27 @@ internal class ChannelsScreen(a: MainActivity) : Ui(a) {
         })
     }
 
+    /** L’appui ouvre la chaîne ; son image de profil commence la ligne. */
+    private fun LinearLayout.opensChannel(channel: Channel, radius: Int) {
+        background = ripple(Color.TRANSPARENT, radius)
+        onTap { openChannel(channel) }
+        addView(a.avatars.avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
+    }
+
     /** Ligne de chaîne : image de profil et nom cliquables, cœur et bouton Suivre. */
     fun channelRow(parent: LinearLayout, channel: Channel, subtitle: String? = null) {
         val line = row().apply {
             setPadding(dp(4), dp(6), 0, dp(6))
-            background = ripple(Color.TRANSPARENT, 18)
-            isFocusable = true
-            setOnClickListener { openChannel(channel) }
+            opensChannel(channel, 18)
         }
-        line.addView(a.avatars.avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
-        copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(channel.name, 16, textColor, true).apply { lines(1) })
         val state = listOfNotNull(
             "♥ Aimée".takeIf { library.isChannelLiked(channel.id) },
             "Suivie".takeIf { library.isFollowed(channel.id) },
             subtitle
         ).joinToString(" · ")
-        if (state.isNotBlank()) copy.addView(label(state, 13, muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+        if (state.isNotBlank()) copy.addView(label(state, 13, muted).apply { lines(1) })
         line.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         line.addView(a.avatars.channelHeart(channel))
         line.addView(iconButton(Glyph.CHEVRON, "Ouvrir", muted) { openChannel(channel) })
@@ -449,8 +449,7 @@ internal class ChannelsScreen(a: MainActivity) : Ui(a) {
                         })
                     }
                 }
-                a.runOnUiThread {
-                    if (a.isDestroyed) return@runOnUiThread
+                a.onUi {
                     channelDiscoveryBusy = false
                     val relevant = a.screen == Screen.CHANNELS && channelsTab == ChannelsTab.SUGGESTED
                     result.onSuccess { page ->
@@ -479,14 +478,11 @@ internal class ChannelsScreen(a: MainActivity) : Ui(a) {
             background = rounded(card, 18)
         }
         val head = row().apply {
-            background = ripple(Color.TRANSPARENT, 12)
-            isFocusable = true
-            setOnClickListener { openChannel(channel) }
+            opensChannel(channel, 12)
         }
-        head.addView(a.avatars.avatar(channel.id, channel.name, 40, clickable = false), LinearLayout.LayoutParams(dp(40), dp(40)))
         val copy = column().apply { setPadding(dp(10), 0, dp(4), 0) }
-        copy.addView(label(channel.name, 16, textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-        copy.addView(label(detail ?: suggestion.reason.label, 13, muted).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END })
+        copy.addView(label(channel.name, 16, textColor, true).apply { lines(2) })
+        copy.addView(label(detail ?: suggestion.reason.label, 13, muted).apply { lines(3) })
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(head)
 
