@@ -1,11 +1,14 @@
 package fr.digtube
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.SweepGradient
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
@@ -26,7 +29,7 @@ internal object LikeEffect {
     @Volatile var force = true
 
     /** Les animations décoratives doivent-elles jouer ? Oui si Android les permet ou si l’utilisateur les force. */
-    fun animate() = force || android.animation.ValueAnimator.areAnimatorsEnabled()
+    fun animate() = force || ValueAnimator.areAnimatorsEnabled()
 
     fun play(view: View, liked: Boolean, palette: IntArray, muted: Int) {
         view.performHapticFeedback(if (liked) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.CLOCK_TICK)
@@ -47,7 +50,7 @@ internal object LikeEffect {
             palette = palette,
             muted = muted
         )
-        burst.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        burst.decorative()
         burst.elevation = 12f * view.resources.displayMetrics.density
         root.addView(burst, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         runFrames(if (liked) 950 else 520, { burst.progress = it; burst.invalidate() }) { root.removeView(burst) }
@@ -55,15 +58,22 @@ internal object LikeEffect {
 
     /** Animation sur l’horloge réelle (Choreographer), insensible à l’échelle de durée des animations d’Android. */
     fun runFrames(durationMs: Long, onFrame: (Float) -> Unit, onEnd: () -> Unit = {}) {
-        val start = android.os.SystemClock.uptimeMillis()
-        val choreographer = android.view.Choreographer.getInstance()
-        choreographer.postFrameCallback(object : android.view.Choreographer.FrameCallback {
+        val start = SystemClock.uptimeMillis()
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback(object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
-                val t = ((android.os.SystemClock.uptimeMillis() - start) / durationMs.toFloat()).coerceIn(0f, 1f)
+                val t = ((SystemClock.uptimeMillis() - start) / durationMs.toFloat()).coerceIn(0f, 1f)
                 onFrame(t)
                 if (t < 1f) choreographer.postFrameCallback(this) else onEnd()
             }
         })
+    }
+
+    /** Rebond d’un bouton : écrasé à [low] à l’instant [down], gonflé à [high] à l’instant [up], puis taille normale. */
+    fun squash(t: Float, down: Float, low: Float, up: Float, high: Float) = when {
+        t < down -> 1f - (1f - low) * (t / down)
+        t < up -> low + (high - low) * ((t - down) / (up - down))
+        else -> high - (high - 1f) * ((t - up) / (1f - up))
     }
 
     /** Valeur à l’instant [t] d’une suite d’images clés également espacées, adoucie entre deux clés. */

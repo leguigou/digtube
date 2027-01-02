@@ -2,20 +2,26 @@ package fr.digtube
 
 import android.app.Dialog
 import android.content.ContentValues
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
+import android.content.Intent
+import android.content.res.ColorStateList
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaMuxer
 import android.net.Uri
 import android.provider.MediaStore
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.io.File
+import java.io.FileDescriptor
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -24,18 +30,13 @@ import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.VideoStream
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.ByteBuffer
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Téléchargement d’une vidéo (choix de la définition) ou du son seul, dans Films/DigTube ou Musique/DigTube.
  * Les flux viennent de NewPipeExtractor ; YouTube fournit l’image et le son séparément au-delà de 360p :
  * ils sont téléchargés puis assemblés sur le téléphone (MediaMuxer), sans réencodage.
  */
-internal class Downloads(private val a: MainActivity) {
+internal class Downloads(a: MainActivity) : Ui(a) {
 
     /** Un choix proposé : image (+ son à assembler), ou flux déjà combiné, ou son seul. */
     private class Choice(
@@ -51,63 +52,52 @@ internal class Downloads(private val a: MainActivity) {
     private var running: Thread? = null
 
     fun open(video: Video) {
-        if (running?.isAlive == true) { a.notice("Un téléchargement est déjà en cours."); return }
+        if (running?.isAlive == true) { notice("Un téléchargement est déjà en cours."); return }
         val dialog = Dialog(a)
-        val shell = a.column().apply { setPadding(a.dp(8), 0, a.dp(8), a.dp(12)) }
-        val sheet = a.column().apply {
-            background = a.rounded(a.card, 24)
-            setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16))
-            elevation = a.dp(6).toFloat()
-        }
-        shell.addView(sheet)
+        val sheet = sheetCard().apply { setPadding(dp(18), dp(16), dp(18), dp(16)) }
+        val shell = sheetShell(sheet, 12)
 
         // En-tête : miniature, titre, chaîne et durée, fermer.
-        val head = a.row().apply { gravity = Gravity.TOP }
+        val head = row().apply { gravity = Gravity.TOP }
         head.addView(FrameLayout(a).apply {
-            background = a.rounded(a.surface, 12)
-            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            clipToOutline = true
-            addView(a.thumbnail(video), FrameLayout.LayoutParams(-1, -1))
-        }, LinearLayout.LayoutParams(a.dp(112), a.dp(63)))
-        val copy = a.column().apply { setPadding(a.dp(12), 0, a.dp(4), 0) }
-        copy.addView(a.label(video.label, 16, a.textColor, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-        val meta = a.label(listOfNotNull(video.channel.ifBlank { null }, video.seconds?.takeIf { it > 0 }?.let(::clock)).joinToString(" · "), 12, a.muted)
+            background = rounded(surface, 12)
+            clipToBackground()
+            addView(a.imageLoader.thumbnail(video), FrameLayout.LayoutParams(-1, -1))
+        }, LinearLayout.LayoutParams(dp(112), dp(63)))
+        val copy = column().apply { setPadding(dp(12), 0, dp(4), 0) }
+        copy.addView(label(video.label, 16, textColor, true).apply { lines(2) })
+        val meta = label(listOfNotNull(video.channel.ifBlank { null }, video.seconds?.takeIf { it > 0 }?.let(::clock)).joinToString(" · "), 12, muted)
         copy.addView(meta)
         head.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(a.iconButton(Glyph.CLOSE, "Fermer", a.muted) { dialog.dismiss() })
+        head.addView(iconButton(Glyph.CLOSE, "Fermer", muted) { dialog.dismiss() })
         sheet.addView(head)
 
-        sheet.addView(a.label("Télécharger", 18, a.textColor, true).apply { setPadding(0, a.dp(14), 0, a.dp(6)) })
-        val options = a.column()
+        sheet.addView(label("Télécharger", 18, textColor, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        val options = column()
         sheet.addView(options)
-        val status = a.label("Recherche des formats disponibles…", 13, a.muted).apply { setPadding(0, a.dp(8), 0, a.dp(4)) }
+        val status = label("Recherche des formats disponibles…", 13, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         sheet.addView(status)
         val progress = ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             isIndeterminate = true
-            progressTintList = android.content.res.ColorStateList.valueOf(0xFFFF0033.toInt())
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(a.accent)
+            progressTintList = ColorStateList.valueOf(0xFFFF0033.toInt())
+            indeterminateTintList = ColorStateList.valueOf(accent)
             visibility = View.VISIBLE
         }
-        sheet.addView(progress, LinearLayout.LayoutParams(-1, a.dp(8)).apply { topMargin = a.dp(4) })
-        val actions = a.row().apply { gravity = Gravity.END; setPadding(0, a.dp(12), 0, 0) }
+        sheet.addView(progress, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(4) })
+        val actions = row().apply { gravity = Gravity.END; setPadding(0, dp(12), 0, 0) }
         sheet.addView(actions)
-        sheet.addView(a.label("Pour un usage personnel uniquement. Le téléchargement est contraire aux conditions de YouTube " +
-            "(hors YouTube Premium) et les vidéos restent protégées par le droit d’auteur.", 12, a.muted).apply { setPadding(0, a.dp(12), 0, 0) })
+        sheet.addView(label("Pour un usage personnel uniquement. Le téléchargement est contraire aux conditions de YouTube " +
+            "(hors YouTube Premium) et les vidéos restent protégées par le droit d’auteur.", 12, muted).apply { setPadding(0, dp(12), 0, 0) })
 
         dialog.setContentView(shell)
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, -2)
-            setGravity(Gravity.BOTTOM)
-        }
-        a.sheetMotion(dialog, shell)
+        dialog.atBottom()
+        a.motion.sheetMotion(dialog, shell)
         dialog.show()
 
         Thread {
             val info = runCatching { Extraction.stream(video.id) }
-            a.runOnUiThread {
-                if (a.isDestroyed) return@runOnUiThread
+            a.onUi {
                 progress.isIndeterminate = false
                 progress.visibility = View.GONE
                 info.onFailure { status.text = if (YouTubeGuard.isBotCheck(it)) YouTubeGuard.MESSAGE
@@ -119,25 +109,24 @@ internal class Downloads(private val a: MainActivity) {
                     var selected = choices.first()
                     val rows = ArrayList<Pair<Choice, View>>()
                     fun paint() = rows.forEach { (choice, row) ->
-                        row.background = a.rounded(if (choice === selected) a.accentSurface else a.surface, 12)
+                        row.background = rounded(if (choice === selected) accentSurface else surface, 12)
                     }
                     choices.forEach { choice ->
-                        val row = a.row().apply {
-                            setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
-                            isFocusable = true
-                            setOnClickListener { selected = choice; paint() }
+                        val row = row().apply {
+                            setPadding(dp(14), dp(10), dp(14), dp(10))
+                            onTap { selected = choice; paint() }
                         }
-                        row.addView(a.icon(if (choice.audioOnly) Glyph.SOUND else Glyph.PLAY, a.accent), LinearLayout.LayoutParams(a.dp(20), a.dp(20)))
-                        row.addView(a.label(choice.label, 16, a.textColor, true).apply { setPadding(a.dp(12), 0, 0, 0) },
+                        row.addView(icon(if (choice.audioOnly) Glyph.SOUND else Glyph.PLAY, accent), LinearLayout.LayoutParams(dp(20), dp(20)))
+                        row.addView(label(choice.label, 16, textColor, true).apply { setPadding(dp(12), 0, 0, 0) },
                             LinearLayout.LayoutParams(0, -2, 1f))
-                        row.addView(a.label(choice.detail, 13, a.muted))
-                        options.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(6) })
+                        row.addView(label(choice.detail, 13, muted))
+                        options.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
                         rows += choice to row
                     }
                     paint()
                     val cancel = AtomicBoolean(false)
                     lateinit var start: TextView
-                    start = a.button("Télécharger", true, Glyph.DOWNLOAD) {
+                    start = button("Télécharger", true, Glyph.DOWNLOAD) {
                         if (running?.isAlive == true) {
                             // Le même bouton sert à annuler pendant le téléchargement.
                             cancel.set(true); return@button
@@ -158,17 +147,17 @@ internal class Downloads(private val a: MainActivity) {
                             result.onSuccess { (uri, place) ->
                                 progress.progress = 1000
                                 status.text = "Enregistré dans $place."
-                                a.notice("Téléchargé dans $place.", short = true)
+                                notice("Téléchargé dans $place.", short = true)
                                 actions.removeAllViews()
-                                actions.addView(a.button("Ouvrir", false, Glyph.PLAY) {
+                                actions.addView(button("Ouvrir", false, Glyph.PLAY) {
                                     runCatching {
-                                        a.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                                        a.startActivity(Intent(Intent.ACTION_VIEW).apply {
                                             setDataAndType(uri, a.contentResolver.getType(uri))
-                                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         })
-                                    }.onFailure { a.notice("Aucune application ne peut ouvrir ce fichier.") }
+                                    }.onFailure { notice("Aucune application ne peut ouvrir ce fichier.") }
                                 })
-                                actions.addView(start, LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(8) })
+                                actions.addView(start, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
                             }.onFailure { failure ->
                                 progress.visibility = View.GONE
                                 status.text = if (failure is InterruptedException) "Téléchargement annulé."
@@ -279,7 +268,7 @@ internal class Downloads(private val a: MainActivity) {
                 }
             }
             temporary.forEach { it.delete() }
-            a.runOnUiThread { if (!a.isDestroyed) done(outcome) }
+            a.onUi { done(outcome) }
         }.also { it.start() }
     }
 
@@ -335,7 +324,7 @@ internal class Downloads(private val a: MainActivity) {
     }
 
     /** Assemble image et son sans réencodage, en entrelaçant les échantillons par horodatage. */
-    private fun mux(files: List<File>, target: java.io.FileDescriptor, format: Int) {
+    private fun mux(files: List<File>, target: FileDescriptor, format: Int) {
         val muxer = MediaMuxer(target, format)
         val extractors = files.map { file -> MediaExtractor().apply { setDataSource(file.path); selectTrack(0) } }
         try {
@@ -381,8 +370,8 @@ internal class Downloads(private val a: MainActivity) {
     }
 
     private fun size(bytes: Long): String = when {
-        bytes >= 1024L * 1024 * 1024 -> "%.1f Go".format(java.util.Locale.FRENCH, bytes / 1024.0 / 1024 / 1024)
-        bytes >= 1024L * 1024 -> "%.1f Mo".format(java.util.Locale.FRENCH, bytes / 1024.0 / 1024)
+        bytes >= 1024L * 1024 * 1024 -> "%.1f Go".format(Locale.FRENCH, bytes / 1024.0 / 1024 / 1024)
+        bytes >= 1024L * 1024 -> "%.1f Mo".format(Locale.FRENCH, bytes / 1024.0 / 1024)
         else -> "${bytes / 1024} ko"
     }
 

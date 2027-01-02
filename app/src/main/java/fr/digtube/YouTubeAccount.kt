@@ -14,9 +14,9 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
-import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 internal data class YouTubeProfile(
     val channels: List<Channel>,
@@ -27,7 +27,6 @@ internal data class YouTubeProfile(
 
 internal class YouTubeAccount(private val activity: Activity, private val changed: () -> Unit) {
     companion object {
-        const val AUTHORIZE = 41
         private const val READ_ONLY = "https://www.googleapis.com/auth/youtube.readonly"
     }
 
@@ -97,7 +96,7 @@ internal class YouTubeAccount(private val activity: Activity, private val change
                     }
                     resolving = true
                     runCatching {
-                        activity.startIntentSenderForResult(consent.intentSender, AUTHORIZE, null, 0, 0, 0)
+                        activity.startIntentSenderForResult(consent.intentSender, Requests.AUTHORIZE, null, 0, 0, 0)
                     }.onFailure {
                         finish("Google n’a pas pu ouvrir la demande d’accès.",
                             diagnostic("Étape : ouverture de l’écran de consentement", describe(it)))

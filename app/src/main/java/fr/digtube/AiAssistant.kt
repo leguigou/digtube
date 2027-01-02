@@ -1,9 +1,12 @@
 package fr.digtube
 
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URL
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** Réglages de l’assistant IA, stockés uniquement sur le téléphone (la clé n’est jamais exportée). */
 data class AiConfig(
@@ -57,7 +60,7 @@ internal class AiOutputFailure(message: String) : AiFailure(message)
 /** Client minimal pour toute API compatible OpenAI : DeepSeek, OpenAI, Mistral, LM Studio, Ollama… */
 internal class AiClient(private val config: AiConfig) {
     private val base = config.url.trim().trimEnd('/')
-    private val directDeepSeek = runCatching { java.net.URI(base) }.getOrNull()?.let { uri ->
+    private val directDeepSeek = runCatching { URI(base) }.getOrNull()?.let { uri ->
         uri.scheme.equals("https", ignoreCase = true) && uri.host.equals("api.deepseek.com", ignoreCase = true)
     } == true
 
@@ -108,12 +111,7 @@ internal class AiClient(private val config: AiConfig) {
             .put("messages", messages)
         if (tools.length() > 0) body.put("tools", tools)
         if (directDeepSeek) body.put("thinking", JSONObject().put("type", "disabled"))
-        val json = request("$base/chat/completions", body, 180_000)
-        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: throw AiFailure("Réponse inattendue du fournisseur.")
-        if (choice.optString("finish_reason") == "length") {
-            throw AiOutputFailure("La réponse du modèle a été interrompue avant la fin.")
-        }
-        return choice.optJSONObject("message") ?: throw AiFailure("Réponse inattendue du fournisseur.")
+        return answer(body)
     }
 
     private fun complete(messages: JSONArray, maxTokens: Int, jsonObject: Boolean): String {
@@ -126,14 +124,18 @@ internal class AiClient(private val config: AiConfig) {
             body.put("thinking", JSONObject().put("type", "disabled"))
             if (jsonObject) body.put("response_format", JSONObject().put("type", "json_object"))
         }
+        return (answer(body).opt("content") as? String)?.takeIf(String::isNotBlank)
+            ?: throw AiOutputFailure("Le modèle n’a pas donné de réponse finale.")
+    }
+
+    /** Envoie [body] et rend le message du modèle, s’il est complet. */
+    private fun answer(body: JSONObject): JSONObject {
         val json = request("$base/chat/completions", body, 180_000)
         val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: throw AiFailure("Réponse inattendue du fournisseur.")
         if (choice.optString("finish_reason") == "length") {
             throw AiOutputFailure("La réponse du modèle a été interrompue avant la fin.")
         }
-        val message = choice.optJSONObject("message") ?: throw AiFailure("Réponse inattendue du fournisseur.")
-        return (message.opt("content") as? String)?.takeIf(String::isNotBlank)
-            ?: throw AiOutputFailure("Le modèle n’a pas donné de réponse finale.")
+        return choice.optJSONObject("message") ?: throw AiFailure("Réponse inattendue du fournisseur.")
     }
 
     private fun request(url: String, body: JSONObject?, readTimeout: Int): JSONObject {
@@ -174,9 +176,9 @@ internal class AiClient(private val config: AiConfig) {
             return runCatching { JSONObject(text) }.getOrElse { throw AiFailure("Réponse illisible du fournisseur.") }
         } catch (failure: AiFailure) {
             throw failure
-        } catch (failure: java.net.SocketTimeoutException) {
+        } catch (failure: SocketTimeoutException) {
             throw AiFailure("Le serveur n’a pas répondu à temps.", "Un modèle local peut être lent : réessaie ou choisis un modèle plus petit.")
-        } catch (failure: java.io.IOException) {
+        } catch (failure: IOException) {
             throw AiFailure("Connexion impossible au serveur.", "${failure.javaClass.simpleName}: ${failure.message}. " +
                 "Pour LM Studio, active « Serve on Local Network » et vérifie que le téléphone est sur le même Wi-Fi.")
         } finally {

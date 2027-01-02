@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.SystemClock
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.abs
@@ -51,7 +52,7 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        startedAt = android.os.SystemClock.uptimeMillis()
+        startedAt = SystemClock.uptimeMillis()
         invalidate()
     }
 
@@ -65,7 +66,7 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
     override fun onDraw(canvas: Canvas) {
         // Horloge réelle plutôt qu’un ValueAnimator : l’animation tourne même si Android a réduit ou coupé les
         // animations (accessibilité, économie d’énergie). Elle s’arrête d’elle-même quand la vue quitte l’écran.
-        phase = ((android.os.SystemClock.uptimeMillis() - startedAt) % 2400) / 2400f
+        phase = ((SystemClock.uptimeMillis() - startedAt) % 2400) / 2400f
         if (isAttachedToWindow && LikeEffect.animate()) postInvalidateOnAnimation()
         val cx = width / 2f
         val ground = height - dp(16f)
@@ -116,7 +117,7 @@ internal class FunLoader(context: Context, private val palette: IntArray, privat
      * se dessinent l’un après l’autre sur un cycle de 5 s, puis s’estompent avant de recommencer.
      */
     private fun constellation(canvas: Canvas, cx: Float, cy: Float) {
-        val t = (android.os.SystemClock.uptimeMillis() - startedAt) / 1000f
+        val t = (SystemClock.uptimeMillis() - startedAt) / 1000f
         val turn = t * 6f
         val points = stars.map { (angle, distance, _) ->
             val a = Math.toRadians((angle + turn).toDouble())

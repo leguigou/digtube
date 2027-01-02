@@ -1,14 +1,15 @@
 package fr.digtube
 
+import android.content.Context
 import android.util.AtomicFile
 import android.util.LruCache
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 /** Cache partagé par l’Accueil et l’onglet Posts. Les fichiers contiennent des métadonnées et des URL. */
 internal class ChannelPostsCache(
-    context: android.content.Context,
+    context: Context,
     private val fetch: (String) -> List<Post> = Catalog("")::posts,
     private val now: () -> Long = System::currentTimeMillis
 ) {

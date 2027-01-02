@@ -48,4 +48,14 @@ class DiagnosticStatsTest {
         assertEquals(99, days.getJSONObject("2026-10-25").getInt("images"))
         assertEquals(25, report.getJSONObject("counts").getInt("peakPssKiB"))
     }
+
+    @Test fun updateStartsFromEmptyMeasures() {
+        val saved = DiagnosticStats().apply { add("uiFrames", 5) }.snapshot().toString()
+        fun frames(savedVersion: Long) = restoredStats(saved, savedVersion, 134).snapshot().getJSONObject("counts").optLong("uiFrames")
+        assertEquals(5, frames(134))
+        assertEquals(0, frames(133))
+        // Mesures d’avant l’enregistrement du numéro de version.
+        assertEquals(0, frames(0))
+        assertEquals(0, restoredStats("illisible", 134, 134).snapshot().getJSONObject("counts").length())
+    }
 }

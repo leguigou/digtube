@@ -2,10 +2,14 @@ package fr.digtube
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -16,8 +20,7 @@ import android.widget.VideoView
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-internal class Studio(private val activity: MainActivity) {
-    companion object { const val OPEN_VIDEO = 40 }
+internal class Studio(a: MainActivity) : Ui(a) {
 
     private data class Clip(val uri: Uri, val frames: Int, val durationMs: Long, val timesUs: LongArray?)
     private val worker = Executors.newSingleThreadExecutor()
@@ -39,8 +42,7 @@ internal class Studio(private val activity: MainActivity) {
         private set
     val canZoom get() = !busy && bitmap != null && still?.visibility == View.VISIBLE
     private var speed = 1f
-    private var playback: android.media.MediaPlayer? = null
-
+    private var playback: MediaPlayer? = null
 
     fun attach(container: LinearLayout) {
         detach()
@@ -51,17 +53,17 @@ internal class Studio(private val activity: MainActivity) {
     private fun render() {
         val container = parent ?: return
         container.removeAllViews()
-        activity.section(container, "Image par image", "Ouvre une vidéo locale pour parcourir ses images et exporter celle que tu choisis.")
-        container.addView(activity.button("Ouvrir une vidéo locale", true) { picker() })
-        activity.gap(container)
+        section(container, "Image par image", "Ouvre une vidéo locale pour parcourir ses images et exporter celle que tu choisis.")
+        container.addView(button("Ouvrir une vidéo locale", true) { picker() })
+        gap(container)
         val current = clip ?: return
-        container.addView(activity.label("À la pause, pince et déplace deux doigts pour cadrer le PNG.", 13, activity.muted))
-        val canvas = FrameLayout(activity).apply { setBackgroundColor(android.graphics.Color.BLACK) }
-        val picture = ImageView(activity).apply {
+        container.addView(label("À la pause, pince et déplace deux doigts pour cadrer le PNG.", 13, muted))
+        val canvas = FrameLayout(a).apply { setBackgroundColor(Color.BLACK) }
+        val picture = ImageView(a).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Image sélectionnée de la vidéo"
         }
-        val player = VideoView(activity).apply {
+        val player = VideoView(a).apply {
             visibility = View.INVISIBLE
             setOnPreparedListener {
                 playback = it
@@ -74,20 +76,20 @@ internal class Studio(private val activity: MainActivity) {
             }
             setOnErrorListener { _, _, _ ->
 
-                activity.notice("Cette vidéo ne peut pas être lue en continu. Essaie les commandes image par image.")
+                notice("Cette vidéo ne peut pas être lue en continu. Essaie les commandes image par image.")
                 true
             }
         }
         canvas.addView(player, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         canvas.addView(picture, FrameLayout.LayoutParams(-1, -1))
-        container.addView(canvas, LinearLayout.LayoutParams(-1, activity.dp(220)))
+        container.addView(canvas, LinearLayout.LayoutParams(-1, dp(220)))
         zoom = FrameZoom(canvas, picture) { bitmap }
         still = picture
         preview = player
         player.setVideoURI(current.uri)
-        position = activity.label("", 16, activity.muted)
+        position = label("", 16, muted)
         container.addView(position)
-        val seek = SeekBar(activity).apply {
+        val seek = SeekBar(a).apply {
             max = current.frames - 1
             progress = index
             contentDescription = "Choisir le numéro de l’image"
@@ -99,26 +101,26 @@ internal class Studio(private val activity: MainActivity) {
                 }
             })
             setOnKeyListener { _, _, event ->
-                if (event.action == android.view.KeyEvent.ACTION_UP && progress != index) select(progress)
+                if (event.action == KeyEvent.ACTION_UP && progress != index) select(progress)
                 false
             }
         }
         slider = seek
         container.addView(seek)
-        val transport = activity.row()
-        prev = activity.button("Image −1") { step(-1) }
-        play = activity.button("Lire / Pause") { togglePlayback() }
-        next = activity.button("Image +1") { step(1) }
+        val transport = row()
+        prev = button("Image −1") { step(-1) }
+        play = button("Lire / Pause") { togglePlayback() }
+        next = button("Image +1") { step(1) }
         listOf(prev, play, next).forEach {
-            transport.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = activity.dp(4) })
+            transport.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
         }
         container.addView(transport)
-        val tools = activity.row()
-        save = activity.button("Exporter en PNG", true) { export() }
+        val tools = row()
+        save = button("Exporter en PNG", true) { export() }
         tools.addView(save)
-        tools.addView(activity.button("Vitesse") {
+        tools.addView(button("Vitesse") {
             val rates = listOf(.25f to "0,25×", .5f to "0,5×", 1f to "1×", 1.5f to "1,5×", 2f to "2×")
-            activity.optionSheet("Vitesse de lecture", rates.map { (rate, name) ->
+            optionSheet("Vitesse de lecture", rates.map { (rate, name) ->
                 Triple(if (rate == speed) Glyph.CHECK else Glyph.PLAY, name) {
                     speed = rate
                     applySpeed()
@@ -134,7 +136,7 @@ internal class Studio(private val activity: MainActivity) {
             type = "video/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        activity.startActivityForResult(intent, OPEN_VIDEO)
+        a.startActivityForResult(intent, Requests.OPEN_VIDEO)
     }
 
     fun open(uri: Uri, startFrame: Int = 0) {
@@ -152,8 +154,8 @@ internal class Studio(private val activity: MainActivity) {
                 val times = runCatching { presentationTimes(uri, frames) }.getOrNull()
                 Clip(uri, frames, duration, times)
             }
-            activity.runOnUiThread {
-                if (ticket != generation || activity.isDestroyed) return@runOnUiThread
+            a.onUi {
+                if (ticket != generation) return@onUi
                 busy = false
                 result.onSuccess {
                     releaseViews()
@@ -162,7 +164,7 @@ internal class Studio(private val activity: MainActivity) {
                     render()
                 }.onFailure {
                     controls()
-                    activity.notice("Vidéo locale inaccessible. Elle a pu être déplacée ou supprimée.")
+                    notice("Vidéo locale inaccessible. Elle a pu être déplacée ou supprimée.")
                 }
             }
         }
@@ -172,9 +174,9 @@ internal class Studio(private val activity: MainActivity) {
         if (expected > 1_000_000) return null
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(activity, uri, null)
+            extractor.setDataSource(a, uri, null)
             val track = (0 until extractor.trackCount).firstOrNull {
-                extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
             } ?: return null
             extractor.selectTrack(track)
             val times = LongArray(expected)
@@ -234,7 +236,7 @@ internal class Studio(private val activity: MainActivity) {
             val wasPlaying = player.isPlaying
             player.playbackParams = player.playbackParams.setSpeed(speed)
             if (!wasPlaying) player.pause()
-        }.onFailure { activity.notice("Vitesse non prise en charge par ce lecteur.") }
+        }.onFailure { notice("Vitesse non prise en charge par ce lecteur.") }
     }
 
     private fun select(frame: Int) {
@@ -259,8 +261,8 @@ internal class Studio(private val activity: MainActivity) {
                     it.getFrameAtIndex(frame) ?: error("Cette image ne peut pas être décodée sur cet appareil.")
                 }
             }
-            activity.runOnUiThread {
-                if (ticket != generation || activity.isDestroyed) return@runOnUiThread
+            a.onUi {
+                if (ticket != generation) return@onUi
                 busy = false
                 bitmap = result.getOrNull()
                 still?.setImageBitmap(bitmap)
@@ -294,17 +296,17 @@ internal class Studio(private val activity: MainActivity) {
             val result = runCatching {
                 val cropped = crop?.extract(image) ?: image
                 try {
-                    activity.savePicture(cropped, "DigTube-image-$frame-${source.created}.png", source)
-                    runCatching { activity.contentResolver.takePersistableUriPermission(current.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    a.captureTools.savePicture(cropped, "DigTube-image-$frame-${source.created}.png", source)
+                    runCatching { a.contentResolver.takePersistableUriPermission(current.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                 } finally {
                     if (cropped !== image) cropped.recycle()
                 }
             }
-            activity.runOnUiThread {
-                if (ticket != generation || activity.isDestroyed) return@runOnUiThread
+            a.onUi {
+                if (ticket != generation) return@onUi
                 busy = false
                 controls()
-                activity.notice(if (result.isSuccess) "Image enregistrée dans tes captures." else "Impossible d’enregistrer l’image.")
+                notice(if (result.isSuccess) "Image enregistrée dans tes captures." else "Impossible d’enregistrer l’image.")
             }
         }
     }
@@ -312,7 +314,7 @@ internal class Studio(private val activity: MainActivity) {
     private fun <T> retrieve(uri: Uri, block: (MediaMetadataRetriever) -> T): T {
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(activity, uri)
+            retriever.setDataSource(a, uri)
             return block(retriever)
         } finally {
             retriever.release()

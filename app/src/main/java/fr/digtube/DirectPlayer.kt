@@ -1,20 +1,24 @@
 package fr.digtube
 
-import android.view.View
-
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import java.util.concurrent.FutureTask
 import org.schabi.newpipe.extractor.stream.StreamInfo
 
-internal typealias PreviewTask = java.util.concurrent.FutureTask<Result<DirectMedia>>
+internal typealias PreviewTask = FutureTask<Result<DirectMedia>>
 
 /**
  * Lecteur « flux direct » : récupère les fichiers audio et vidéo de YouTube avec NewPipeExtractor et les lit
@@ -59,13 +63,13 @@ internal class DirectPlayer(
         keepScreenOn = mode != Mode.PREVIEW
         // Pas d’apparition automatique des commandes (et du voile noir) à chaque recherche image par image.
         controllerAutoShow = false
-        setBackgroundColor(android.graphics.Color.BLACK)
+        setBackgroundColor(Color.BLACK)
         resizeMode = videoResizeMode(mode, mode == Mode.SHORT && a.library.shortsFillHeight)
         if (mode != Mode.WATCH) {
             useController = false
-            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setShutterBackgroundColor(Color.TRANSPARENT)
         }
-        if (mode == Mode.PREVIEW) setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        if (mode == Mode.PREVIEW) setBackgroundColor(Color.TRANSPARENT)
     }
     var muted: Boolean
         get() = exo.volume == 0f
@@ -121,7 +125,7 @@ internal class DirectPlayer(
         if (released) return
         val ms = (seconds.coerceAtLeast(0.0) * 1000).toLong()
         if (frames != null) frames.seekPosition(ms) else {
-            exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+            exo.setSeekParameters(SeekParameters.EXACT)
             exo.seekTo(ms)
         }
     }
@@ -129,7 +133,7 @@ internal class DirectPlayer(
     fun scrub(seconds: Double) {
         if (released) return
         frames?.clearSelection()
-        exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+        exo.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         exo.seekTo((seconds.coerceAtLeast(0.0) * 1000).toLong())
     }
     private val handler = Handler(Looper.getMainLooper())
@@ -166,7 +170,7 @@ internal class DirectPlayer(
                 fail("Lecture directe impossible (${error.errorCodeName}).")
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                a.updatePictureInPicture()
+                a.playback.updatePictureInPicture()
                 if (!released) onPlayingChanged(isPlaying)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -177,10 +181,10 @@ internal class DirectPlayer(
                 frames?.frameRendered()
                 if (!firstFrame) return
                 firstFrame = false
-                val elapsed = android.os.SystemClock.elapsedRealtime() - (selectedAt ?: startTime)
+                val elapsed = SystemClock.elapsedRealtime() - (selectedAt ?: startTime)
                 Diagnostics.duration("firstFrame_${mode.name}", elapsed.toDouble())
                 Diagnostics.duration("source_${mode.name}", (sourceReadyTime - startTime).toDouble())
-                Diagnostics.duration("decoder_${mode.name}", (android.os.SystemClock.elapsedRealtime() - sourceReadyTime).toDouble())
+                Diagnostics.duration("decoder_${mode.name}", (SystemClock.elapsedRealtime() - sourceReadyTime).toDouble())
                 if (mode == Mode.SHORT) {
                     val state = when (prepared?.prebuffered) {
                         true -> "ready"
@@ -188,8 +192,8 @@ internal class DirectPlayer(
                         null -> "cold"
                     }
                     Diagnostics.duration("shortFirst_$state", elapsed.toDouble())
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    android.util.Log.d("DigTubePlayback",
+                    val now = SystemClock.elapsedRealtime()
+                    Log.d("DigTubePlayback",
                         "Short staged=${prepared != null} buffered=${prepared?.prebuffered == true} " +
                             "source_ms=${sourceReadyTime - startTime} first_frame_ms=${now - (selectedAt ?: startTime)}")
                 }
@@ -229,7 +233,7 @@ internal class DirectPlayer(
 
     /** L’ouverture de la fiche garde les URL récentes, le lecteur principal choisit sa propre qualité. */
     fun openPreviewPosition(): Double {
-        if (mode == Mode.PREVIEW && android.os.SystemClock.elapsedRealtime() - startTime < 45_000) {
+        if (mode == Mode.PREVIEW && SystemClock.elapsedRealtime() - startTime < 45_000) {
             info?.let { Extraction.reuseStream(video.id, it) }
         }
         return position
@@ -240,7 +244,7 @@ internal class DirectPlayer(
     private var firstFrame = true
 
     fun start() {
-        startTime = android.os.SystemClock.elapsedRealtime()
+        startTime = SystemClock.elapsedRealtime()
         if (prepared != null) {
             startMedia(prepared)
             return
@@ -267,7 +271,7 @@ internal class DirectPlayer(
     }
 
     private fun startMedia(media: DirectMedia) {
-        sourceReadyTime = android.os.SystemClock.elapsedRealtime()
+        sourceReadyTime = SystemClock.elapsedRealtime()
         info = media.info
         quality = media.quality
         captionsLanguage = media.captionLanguage

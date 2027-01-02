@@ -3,6 +3,8 @@ package fr.digtube
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
@@ -46,7 +48,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
 
     private fun displayed() {
         if (stepStarted == 0L) return
-        Diagnostics.duration("frameStep", (android.os.SystemClock.elapsedRealtime() - stepStarted).toDouble())
+        Diagnostics.duration("frameStep", (SystemClock.elapsedRealtime() - stepStarted).toDouble())
         stepStarted = 0L
     }
     var revision = 0L
@@ -74,7 +76,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         revision++
         allowWarm = true
         speculativeBudget = 2
-        stepStarted = android.os.SystemClock.elapsedRealtime()
+        stepStarted = SystemClock.elapsedRealtime()
         warmDirection = count.compareTo(0)
         main.removeCallbacks(warmNeighbor)
         cancelWaiter()
@@ -139,7 +141,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         updateRenderDelay()
         seek = request
         if (!request.speculative && request.direction != 0) {
-            android.util.Log.d("DigTubePlayback", "Frame seek direction=${request.direction} from_us=${request.originUs} target_ms=${request.ms}")
+            Log.d("DigTubePlayback", "Frame seek direction=${request.direction} from_us=${request.originUs} target_ms=${request.ms}")
         }
         // ExoPlayer ne signale pas de nouveau rendu si un préchargement l’a déjà
         // positionné sur la milliseconde demandée. Révéler cette image sous la surimpression.
@@ -234,7 +236,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         seek = null
         settledUs = us
         if (!request.speculative && request.direction != 0) {
-            android.util.Log.d("DigTubePlayback", "Frame displayed pts_us=$us")
+            Log.d("DigTubePlayback", "Frame displayed pts_us=$us")
         }
         if (!request.speculative) {
             selectedUs = us
@@ -298,7 +300,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
     private val timeout = Runnable {
         if (seek?.speculative == false) {
             Diagnostics.count("frameSeekTimeouts")
-            android.util.Log.d("DigTubePlayback", "Frame seek timed out ms=${seek?.ms} latest_us=${times.latest} pos=${exo.currentPosition}")
+            Log.d("DigTubePlayback", "Frame seek timed out ms=${seek?.ms} latest_us=${times.latest} pos=${exo.currentPosition}")
         }
         val speculative = seek?.speculative == true
         seek = null
@@ -354,7 +356,7 @@ internal class PausedFrames(private val exo: ExoPlayer, private val view: Player
         val host = surface.parent as? FrameLayout ?: return false
         val still = overlay ?: ImageView(view.context).apply {
             scaleType = ImageView.ScaleType.FIT_XY
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            decorative()
             host.addView(this, host.indexOfChild(surface) + 1, FrameLayout.LayoutParams(-1, -1))
             this@PausedFrames.overlay = this
         }

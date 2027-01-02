@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 internal enum class ProfileImage(val request: Int, val edge: Int) {
-    AVATAR(71, 512), BANNER(72, 1600);
+    AVATAR(Requests.PROFILE_AVATAR, 512), BANNER(Requests.PROFILE_BANNER, 1600);
 
     fun dimensions(width: Int, height: Int): Pair<Int, Int> {
         val scale = minOf(1.0, edge.toDouble() / maxOf(width, height))

@@ -1,8 +1,11 @@
 package fr.digtube
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -11,8 +14,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.preload.BasePreloadManager
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
 import androidx.media3.exoplayer.source.preload.PreloadException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import org.schabi.newpipe.extractor.stream.StreamInfo
 
 @OptIn(UnstableApi::class)
 internal fun directLoadControl(backBuffer: Boolean): DefaultLoadControl = DefaultLoadControl.Builder()
@@ -37,8 +42,8 @@ internal class ShortPreload(private val context: Context, private val onRemoved:
     private val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "digtube-short-preload").apply { isDaemon = true }
     }
-    private val network = context.getSystemService(android.net.ConnectivityManager::class.java)
-    private val durations = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    private val network = context.getSystemService(ConnectivityManager::class.java)
+    private val durations = ConcurrentHashMap<Int, Long>()
     private val builder = DefaultPreloadManager.Builder(context) {
         DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, durations[it] ?: 1_000L)
     }.setLoadControl(directLoadControl(true))
@@ -48,8 +53,8 @@ internal class ShortPreload(private val context: Context, private val onRemoved:
     private val resolved = mutableSetOf<String>()
     // L’ancien lecteur est libéré avant take() : garder aussi celui qu’on vient de quitter
     // le temps de vérifier si le geste revient sur son prédécesseur.
-    private val previous = WarmSlots<org.schabi.newpipe.extractor.stream.StreamInfo>(2) {
-        android.os.SystemClock.elapsedRealtime()
+    private val previous = WarmSlots<StreamInfo>(2) {
+        SystemClock.elapsedRealtime()
     }
     private var lastSelection = 0L
     private var rapid = false
@@ -78,14 +83,14 @@ internal class ShortPreload(private val context: Context, private val onRemoved:
     fun player(): ExoPlayer = builder.buildExoPlayer()
 
     private fun wifi() = network?.getNetworkCapabilities(network.activeNetwork)
-        ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
     fun prepare(ids: List<String>, quality: Int, bufferedMs: Long, remainingMs: Long) {
         if (closed || pending != null || ids.isEmpty() || YouTubeGuard.blocked) return
         val metered = network?.isActiveNetworkMetered != false
-        if (rapid && android.os.SystemClock.elapsedRealtime() - lastSelection >= 3_000) rapid = false
+        if (rapid && SystemClock.elapsedRealtime() - lastSelection >= 3_000) rapid = false
         val duration = shortBufferTarget(bufferedMs, remainingMs, metered,
-            network?.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED, rapid)
+            network?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED, rapid)
         val unmeteredWifi = !metered && wifi()
         val extended = unmeteredWifi && canWarmSecond(metered, rapid, bufferedMs, remainingMs)
         val targets = ids.take(if (extended) 2 else 1).map { Target(it, quality) }
@@ -161,12 +166,12 @@ internal class ShortPreload(private val context: Context, private val onRemoved:
         }
     }
 
-    fun rememberPrevious(id: String, info: org.schabi.newpipe.extractor.stream.StreamInfo) {
+    fun rememberPrevious(id: String, info: StreamInfo) {
         if (!closed) previous.put(id, info)
     }
 
     fun take(id: String, quality: Int, fromStart: Boolean): DirectMedia? {
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
         rapid = lastSelection != 0L && now - lastSelection < 1_500
         val first = lastSelection == 0L
         lastSelection = now

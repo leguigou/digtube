@@ -1,9 +1,13 @@
 package fr.digtube
 
 import android.app.Dialog
+import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.text.Html
+import android.text.InputFilter
+import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
@@ -11,12 +15,12 @@ import android.text.method.LinkMovementMethod
 import android.text.style.ClickableSpan
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** Transcription d’une vidéo à partir de ses sous-titres WebVTT (YouTube). Sans appel réseau : testable. */
 internal object VideoTranscript {
@@ -136,7 +140,7 @@ internal object VideoChatText {
  * transcription (sous-titres) ; jamais l’historique ni les goûts. Les moments cités sont cliquables.
  * Les discussions des 10 dernières vidéos restent en mémoire le temps de la session.
  */
-internal class VideoChat(private val a: MainActivity) {
+internal class VideoChat(a: MainActivity) : Ui(a) {
     private class Session {
         var context: String? = null
         var transcript = false
@@ -152,53 +156,49 @@ internal class VideoChat(private val a: MainActivity) {
     }
 
     fun open(video: Video, seek: (Double) -> Unit) {
-        val config = a.library.ai
+        val config = library.ai
         if (!config.ready) {
-            a.notice("Configure d’abord l’assistant IA dans Réglages.")
-            a.openSettings(MainActivity.SettingsPage.AI)
+            notice("Configure d’abord l’assistant IA dans Réglages.")
+            a.settingsScreen.openSettings(SettingsPage.AI)
             return
         }
         val session = sessions.getOrPut(video.id) { Session() }
         val dialog = Dialog(a)
-        val shell = a.column().apply { setPadding(a.dp(8), 0, a.dp(8), a.dp(8)) }
-        val sheet = a.column().apply {
-            background = a.rounded(a.card, 24)
-            setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(10))
-            elevation = a.dp(6).toFloat()
-        }
-        sheet.addView(a.sheetHead("Questions sur cette vidéo", dialog), LinearLayout.LayoutParams(-1, -2))
-        val source = a.label("", 12, a.muted).apply { setPadding(a.dp(12), 0, a.dp(12), a.dp(6)) }
+        val sheet = sheetCard().apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
+        val shell = sheetShell(sheet, 8)
+        sheet.addView(sheetHead("Questions sur cette vidéo", dialog), LinearLayout.LayoutParams(-1, -2))
+        val source = label("", 12, muted).apply { setPadding(dp(12), 0, dp(12), dp(6)) }
         sheet.addView(source)
-        val messages = a.column().apply { setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(8)) }
+        val messages = column().apply { setPadding(dp(4), dp(4), dp(4), dp(8)) }
         val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; addView(messages) }
         sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        sheet.addView(a.label("Vérifie les réponses : une IA peut se tromper.", 12, a.muted).apply {
+        sheet.addView(label("Vérifie les réponses : une IA peut se tromper.", 12, muted).apply {
             gravity = Gravity.CENTER
-            setPadding(0, a.dp(4), 0, a.dp(6))
+            setPadding(0, dp(4), 0, dp(6))
         }, LinearLayout.LayoutParams(-1, -2))
 
         val field = EditText(a).apply {
             hint = "Poser une question…"
-            setTextColor(a.textColor)
-            setHintTextColor(a.muted)
+            setTextColor(textColor)
+            setHintTextColor(muted)
             textSize = 16f
             background = null
             maxLines = 4
-            filters = arrayOf(android.text.InputFilter.LengthFilter(1500))
-            setPadding(a.dp(14), a.dp(10), a.dp(6), a.dp(10))
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf(InputFilter.LengthFilter(1500))
+            setPadding(dp(14), dp(10), dp(6), dp(10))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
-        val composer = a.row().apply {
-            background = a.rounded(a.surface, 24)
-            setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4))
+        val composer = row().apply {
+            background = rounded(surface, 24)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         composer.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
         lateinit var render: () -> Unit
         fun ask(question: String) {
             val text = question.trim()
             if (text.isEmpty() || session.busy) return
-            (a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            (a.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                 .hideSoftInputFromWindow(field.windowToken, 0)
             field.setText("")
             session.turns += "user" to text
@@ -211,11 +211,11 @@ internal class VideoChat(private val a: MainActivity) {
             Thread {
                 val answer = runCatching {
                     val context = session.context ?: build(video, session).also { session.context = it }
-                    a.runOnUiThread { if (!a.isDestroyed) source.text = sourceLine(session, config) }
+                    a.onUi { source.text = sourceLine(session, config) }
                     client.converse(VideoChatText.system(context, session.transcript), turns)
                 }
-                a.runOnUiThread {
-                    if (a.isDestroyed || session.client !== client) return@runOnUiThread
+                a.onUi {
+                    if (session.client !== client) return@onUi
                     session.client = null
                     session.busy = false
                     answer.onSuccess { session.turns += "assistant" to VideoChatText.clean(it) }
@@ -232,14 +232,14 @@ internal class VideoChat(private val a: MainActivity) {
             }.start()
         }
         val send = FrameLayout(a).apply {
-            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
-                GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(a.fillStart, a.fillEnd)).apply { shape = GradientDrawable.OVAL }, null)
+            background = RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                brandOval(), null)
             contentDescription = "Envoyer la question"
             isFocusable = true
-            addView(a.icon(Glyph.SEND, Color.WHITE), FrameLayout.LayoutParams(a.dp(20), a.dp(20), Gravity.CENTER))
+            addView(icon(Glyph.SEND, Color.WHITE), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
             setOnClickListener { ask(field.text.toString()) }
         }
-        composer.addView(send, LinearLayout.LayoutParams(a.dp(44), a.dp(44)))
+        composer.addView(send, LinearLayout.LayoutParams(dp(44), dp(44)))
         sheet.addView(composer, LinearLayout.LayoutParams(-1, -2))
 
         render = {
@@ -247,22 +247,22 @@ internal class VideoChat(private val a: MainActivity) {
             if (session.turns.isEmpty()) suggestions(video).forEach { (glyph, text) ->
                 messages.addView(suggestion(glyph, text) {
                     if (glyph == Glyph.PLAY) { dialog.dismiss(); a.aiPanel.explore(video) } else ask(text)
-                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = a.dp(8) })
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
             }
             session.turns.forEach { (role, text) ->
                 messages.addView(if (role == "user") question(text) else answer(text, session.duration, seek),
-                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = a.dp(10) })
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
             }
-            if (session.busy) messages.addView(a.label(if (session.context == null) "Lecture de la vidéo…" else "Réflexion…", 14, a.muted)
-                .apply { setPadding(a.dp(8), a.dp(4), 0, a.dp(4)) })
-            session.error?.let { messages.addView(a.label(it, 14, a.accent).apply { setPadding(a.dp(8), a.dp(4), 0, a.dp(4)) }) }
+            if (session.busy) messages.addView(label(if (session.context == null) "Lecture de la vidéo…" else "Réflexion…", 14, muted)
+                .apply { setPadding(dp(8), dp(4), 0, dp(4)) })
+            session.error?.let { messages.addView(label(it, 14, accent).apply { setPadding(dp(8), dp(4), 0, dp(4)) }) }
             send.alpha = if (session.busy) .4f else 1f
             scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
         }
         source.text = sourceLine(session, config)
         render()
 
-        shell.addView(sheet, LinearLayout.LayoutParams(-1, -1))
+        sheet.layoutParams = LinearLayout.LayoutParams(-1, -1)
         dialog.setContentView(shell)
         dialog.setOnDismissListener {
             // Question en cours abandonnée : elle n’apparaît pas sans réponse à la réouverture.
@@ -270,13 +270,8 @@ internal class VideoChat(private val a: MainActivity) {
             session.client?.cancel(); session.client = null; session.busy = false
         }
         dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setLayout(-1, (a.resources.displayMetrics.heightPixels * .78f).toInt())
-            setGravity(Gravity.BOTTOM)
-            setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        }
-        a.sheetMotion(dialog, shell)
+        dialog.atBottom((a.resources.displayMetrics.heightPixels * .78f).toInt())?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        a.motion.sheetMotion(dialog, shell)
     }
 
     private fun sourceLine(session: Session, config: AiConfig): String = when {
@@ -290,7 +285,7 @@ internal class VideoChat(private val a: MainActivity) {
         val about = Extraction.loadAbout(video.id)
         session.duration = about?.duration ?: 0
         val description = about?.let {
-            if (it.html) android.text.Html.fromHtml(it.description, android.text.Html.FROM_HTML_MODE_LEGACY).toString() else it.description
+            if (it.html) Html.fromHtml(it.description, Html.FROM_HTML_MODE_LEGACY).toString() else it.description
         } ?: video.description
         val transcript = about?.captions?.let(VideoTranscript::pick)?.let { track ->
             runCatching { VideoTranscript.compact(VideoTranscript.parse(download(track.url))) }.getOrDefault("")
@@ -300,13 +295,8 @@ internal class VideoChat(private val a: MainActivity) {
     }
 
     private fun download(url: String): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 20_000
-        return try {
+        return http(url, 10_000, 20_000) { connection ->
             if (connection.responseCode !in 200..299) "" else connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -320,35 +310,35 @@ internal class VideoChat(private val a: MainActivity) {
             (Glyph.PLAY to "Recommande du contenu associé")
     }
 
-    private fun suggestion(glyph: Glyph, text: String, action: () -> Unit) = a.row().apply {
-        background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x263446a3),
-            a.rounded(Color.TRANSPARENT, 18).apply { setStroke(a.dp(1), a.line) }, null)
-        setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(14))
+    private fun suggestion(glyph: Glyph, text: String, action: () -> Unit) = row().apply {
+        background = RippleDrawable(ColorStateList.valueOf(0x263446a3),
+            rounded(Color.TRANSPARENT, 18).apply { setStroke(dp(1), line) }, null)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
         isFocusable = true
-        addView(a.icon(glyph, a.textColor), LinearLayout.LayoutParams(a.dp(20), a.dp(20)).apply { marginEnd = a.dp(14) })
-        addView(a.label(text, 16, a.textColor), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(icon(glyph, textColor), LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(14) })
+        addView(label(text, 16, textColor), LinearLayout.LayoutParams(0, -2, 1f))
         setOnClickListener { action() }
     }
 
     private fun question(text: String) = FrameLayout(a).apply {
-        addView(a.label(text, 16, a.textColor).apply {
-            background = a.rounded(a.accentSurface, 18)
-            setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10))
+        addView(label(text, 16, textColor).apply {
+            background = rounded(accentSurface, 18)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             setTextIsSelectable(true)
-        }, FrameLayout.LayoutParams(-2, -2, Gravity.END).apply { marginStart = a.dp(48) })
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.END).apply { marginStart = dp(48) })
     }
 
-    private fun answer(text: String, duration: Long, seek: (Double) -> Unit) = a.label("", 16, a.textColor).apply {
+    private fun answer(text: String, duration: Long, seek: (Double) -> Unit) = label("", 16, textColor).apply {
         val spans = SpannableString(text)
         VideoChatText.stamps(text, duration).forEach { (range, seconds) ->
             spans.setSpan(object : ClickableSpan() {
                 override fun onClick(widget: View) = seek(seconds)
-                override fun updateDrawState(paint: TextPaint) { paint.color = a.accent; paint.isUnderlineText = false }
+                override fun updateDrawState(paint: TextPaint) { paint.color = accent; paint.isUnderlineText = false }
             }, range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         setText(spans)
         setLineSpacing(0f, 1.15f)
         movementMethod = LinkMovementMethod.getInstance()
-        setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(2))
+        setPadding(dp(8), dp(2), dp(8), dp(2))
     }
 }

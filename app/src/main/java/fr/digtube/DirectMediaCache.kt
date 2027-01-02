@@ -1,12 +1,13 @@
 package fr.digtube
 
 import android.content.Context
+import android.util.Base64
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.Cache
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
@@ -31,7 +32,7 @@ internal object DirectMediaCache {
                 .setCacheKeyFactory { spec ->
                     val bytes = MessageDigest.getInstance("SHA-256")
                         .digest((spec.key ?: spec.uri.toString()).toByteArray(Charsets.UTF_8))
-                    android.util.Base64.encodeToString(bytes, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+                    Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP)
                 }
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         }.getOrDefault(upstream)

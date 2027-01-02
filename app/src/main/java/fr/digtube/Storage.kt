@@ -3,8 +3,13 @@ package fr.digtube
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.system.Os
+import android.util.Base64
+import android.util.LruCache
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 
 internal enum class MediaBudget(val label: String, val mb: Int) {
     ECO("Économique", 100), BALANCED("Équilibré", 200), LARGE("Performance", 500);
@@ -80,9 +85,9 @@ internal class ImageStore(context: Context) {
 
     /** Les requêtes simultanées pour la même ressource partagent la lecture et le téléchargement. */
     private val locks = Array(32) { Any() }
-    private val identical = android.util.LruCache<String, File>(512)
+    private val identical = LruCache<String, File>(512)
 
-    fun cached(kind: ImageKind, url: String, edge: Int, memory: android.util.LruCache<String, Bitmap>): Bitmap? {
+    fun cached(kind: ImageKind, url: String, edge: Int, memory: LruCache<String, Bitmap>): Bitmap? {
         memory.get("${kind.folder}/$edge/$url")?.let { return it }
         if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) {
             if (edge < 768) memory.get("${kind.folder}/768/$url")?.let { return it }
@@ -91,18 +96,23 @@ internal class ImageStore(context: Context) {
         return null
     }
 
-    fun load(kind: ImageKind, url: String, edge: Int, memory: android.util.LruCache<String, Bitmap>,
+    fun load(kind: ImageKind, url: String, edge: Int, memory: LruCache<String, Bitmap>,
              fetch: () -> ByteArray?): Bitmap? = synchronized(locks[url.hashCode() and 31]) {
         val key = "${kind.folder}/$edge/$url"
         cached(kind, url, edge, memory)?.let { Diagnostics.count("imageMemory"); return it }
         val bitmap = read(kind, url, edge)?.also { Diagnostics.count("imageDisk") } ?: run {
             Diagnostics.count("imageMiss")
             val bytes = fetch() ?: return null
-            val diskEdge = if (kind == ImageKind.AVATARS) 128 else maxOf(edge, 1280)
+            val diskEdge = when (kind) {
+                ImageKind.AVATARS -> 128
+                // Fichier d’origine gardé tel quel : décoder directement à la taille demandée.
+                ImageKind.MEDIA -> edge
+                else -> maxOf(edge, 1280)
+            }
             val decoded = decode(kind, bytes, diskEdge) ?: return null
             // Seules les miniatures sont réduites sur disque. Originaux des posts et planches conservés.
-            val stored = if (diskEdge < MAX_SIDE && bytes.size > 24 * 1024) {
-                val buffer = java.io.ByteArrayOutputStream()
+            val stored = if (kind != ImageKind.MEDIA && diskEdge < MAX_SIDE && bytes.size > 24 * 1024) {
+                val buffer = ByteArrayOutputStream()
                 if (decoded.compress(Bitmap.CompressFormat.WEBP_LOSSY, 88, buffer) && buffer.size() < bytes.size)
                     buffer.toByteArray() else bytes
             } else bytes
@@ -122,11 +132,12 @@ internal class ImageStore(context: Context) {
         return fit(image, edge)
     }
 
+    /** Libère [image] tout de suite quand une version réduite la remplace. */
     private fun fit(image: Bitmap, edge: Int): Bitmap {
         val longest = maxOf(image.width, image.height)
         if (longest <= edge) return image
         return Bitmap.createScaledBitmap(image, maxOf(1, image.width * edge / longest),
-            maxOf(1, image.height * edge / longest), true)
+            maxOf(1, image.height * edge / longest), true).also { if (it !== image) image.recycle() }
     }
 
     /**
@@ -135,7 +146,7 @@ internal class ImageStore(context: Context) {
      * 49 Mpx occupait 195 Mo et Android refusait de la dessiner (plantage « trying to draw too large bitmap »).
      */
     fun decodeOptions(kind: ImageKind, width: Int = 0, height: Int = 0, edge: Int = MAX_SIDE) = BitmapFactory.Options().apply {
-        if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        if (kind == ImageKind.VIDEOS || kind == ImageKind.SHORTS) inPreferredConfig = Bitmap.Config.RGB_565
         var sample = 1
         if (width > 0 && height > 0) {
             while (maxOf(width, height) / sample > MAX_SIDE || (width.toLong() / sample) * (height / sample) > MAX_PIXELS) sample *= 2
@@ -149,13 +160,13 @@ internal class ImageStore(context: Context) {
             val target = File(dir(kind), name(url))
             val previous = target.length()
             val temporary = File(target.path + ".tmp")
-            val digest = android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes),
-                android.util.Base64.NO_WRAP)
+            val digest = Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes),
+                Base64.NO_WRAP)
             val same = identical.get(digest)
             if (same != null && same.isFile && same != target && same.length() == bytes.size.toLong() &&
                 same.readBytes().contentEquals(bytes)) {
                 // Les deux chemins restent indépendants lors des évictions.
-                runCatching { android.system.Os.link(same.path, temporary.path) }
+                runCatching { Os.link(same.path, temporary.path) }
                     .getOrElse { temporary.delete(); temporary.writeBytes(bytes) }
             } else {
                 temporary.delete()
@@ -217,8 +228,8 @@ internal object Space {
 
     fun label(bytes: Long): String = when {
         bytes < 1024 -> "$bytes o"
-        bytes < 1024L * 1024 -> "%.0f Ko".format(java.util.Locale.FRENCH, bytes / 1024.0)
-        bytes < 1024L * 1024 * 1024 -> "%.1f Mo".format(java.util.Locale.FRENCH, bytes / 1024.0 / 1024.0)
-        else -> "%.2f Go".format(java.util.Locale.FRENCH, bytes / 1024.0 / 1024.0 / 1024.0)
+        bytes < 1024L * 1024 -> "%.0f Ko".format(Locale.FRENCH, bytes / 1024.0)
+        bytes < 1024L * 1024 * 1024 -> "%.1f Mo".format(Locale.FRENCH, bytes / 1024.0 / 1024.0)
+        else -> "%.2f Go".format(Locale.FRENCH, bytes / 1024.0 / 1024.0 / 1024.0)
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
 
@@ -27,7 +28,7 @@ internal class ScrubBar(
         color = 0xFFFFFFFF.toInt()
         textAlign = Paint.Align.CENTER
         textSize = dp(15).toFloat()
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        typeface = Typeface.DEFAULT_BOLD
     }
     var fraction = 0f
         private set
